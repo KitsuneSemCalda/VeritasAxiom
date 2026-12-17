@@ -1,0 +1,687 @@
+//! Claude Code hooks: `veritas-engine --hook <event>` reads the event JSON on stdin and answers on
+//! stdout, using the same `decide` as the MCP tool.
+//!
+//! - `pre-tool-use`: put the call in action classes from the constitution's lists and ask
+//!   `decide`. A stop (`ask_human`, `ask_owner`) becomes a permission prompt with the reason. A go
+//!   prints nothing, so the user's own permission rules still apply: this only ever adds a
+//!   question, it never approves anything. Anything unlisted asks.
+//! - `post-tool-use`: record what actually ran and what it proved (a whole `cargo test` that
+//!   succeeded is evidence the hook observed, marked computed). An edit clears earlier evidence.
+//! - `user-prompt-submit`: add the keyword routing of the prompt to the context.
+//! - `stop`: when owed checks the hook can observe are missing, send the agent back once.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Value as Json, json};
+use veritas_classify::Classifier;
+use veritas_infer::{Model, TaskFact, Value};
+
+use crate::decide::{DecideInput, decide};
+use crate::shell::{Simple, split};
+
+/// Longest payload read from stdin.
+pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
+/// Most records kept per session; later ones are dropped, never the earlier ones.
+const MAX_RECORDS: usize = 2_000;
+/// An action class no table knows: `decide` sends it to a person.
+const UNLISTED: &str = "unlisted";
+/// Classes that change what was tested or reviewed.
+const CHANGES_THE_TREE: [&str; 3] = ["edit_source", "modify_ci", "modify_constitution"];
+/// Arguments after which a test command did not run the tests.
+const NOT_A_RUN: [&str; 8] = [
+    "--no-run",
+    "--list",
+    "--help",
+    "-h",
+    "--version",
+    "-V",
+    "--dry-run",
+    "--collect-only",
+];
+
+/// A hook event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// Before a tool runs.
+    PreToolUse,
+    /// After a tool succeeded.
+    PostToolUse,
+    /// When the user submits a prompt.
+    UserPromptSubmit,
+    /// When the agent tries to finish.
+    Stop,
+}
+
+impl Event {
+    /// Parse the command-line name (`pre-tool-use`, ...).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "pre-tool-use" => Some(Self::PreToolUse),
+            "post-tool-use" => Some(Self::PostToolUse),
+            "user-prompt-submit" => Some(Self::UserPromptSubmit),
+            "stop" => Some(Self::Stop),
+            _ => None,
+        }
+    }
+}
+
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::Sym(s) | Value::Str(s) => s.clone(),
+        Value::Int(i) => i.to_string(),
+    }
+}
+
+fn pairs(model: &Model, query: &str, vars: &[&str]) -> Vec<Vec<String>> {
+    model
+        .query(query)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|binding| {
+            vars.iter()
+                .map(|var| binding.get(*var).map(text_of).unwrap_or_default())
+                .collect()
+        })
+        .collect()
+}
+
+/// The constitution's command, tool and path lists.
+#[derive(Debug, Default)]
+pub struct Lists {
+    commands: BTreeMap<String, String>,
+    flags: BTreeMap<String, Vec<(String, String)>>,
+    evidence: BTreeMap<String, String>,
+    tools: BTreeMap<String, String>,
+    write_paths: Vec<(String, String)>,
+    secret_names: BTreeSet<String>,
+    secret_extensions: BTreeSet<String>,
+}
+
+impl Lists {
+    /// Read the lists from the solved constitution.
+    #[must_use]
+    pub fn from_model(model: &Model) -> Self {
+        let mut lists = Self::default();
+        for row in pairs(model, "command_class(K, A)", &["K", "A"]) {
+            lists.commands.insert(row[0].clone(), row[1].clone());
+        }
+        for row in pairs(model, "flag_class(K, F, A)", &["K", "F", "A"]) {
+            lists
+                .flags
+                .entry(row[0].clone())
+                .or_default()
+                .push((row[1].clone(), row[2].clone()));
+        }
+        for row in pairs(model, "command_evidence(K, E)", &["K", "E"]) {
+            lists.evidence.insert(row[0].clone(), row[1].clone());
+        }
+        for row in pairs(model, "tool_class(K, A)", &["K", "A"]) {
+            lists.tools.insert(row[0].clone(), row[1].clone());
+        }
+        for row in pairs(model, "write_path_class(K, A)", &["K", "A"]) {
+            lists.write_paths.push((row[0].clone(), row[1].clone()));
+        }
+        for row in pairs(model, "secret_basename(N)", &["N"]) {
+            lists.secret_names.insert(row[0].to_lowercase());
+        }
+        for row in pairs(model, "secret_extension(E)", &["E"]) {
+            lists.secret_extensions.insert(row[0].to_lowercase());
+        }
+        lists
+    }
+}
+
+/// What a tool call turned out to be.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Classified {
+    /// Action classes of the call.
+    pub actions: BTreeSet<String>,
+    /// What the lists do not cover, for the reason shown to the user.
+    pub unlisted: Vec<String>,
+}
+
+impl Classified {
+    fn unlisted(what: impl Into<String>) -> Self {
+        Self {
+            actions: BTreeSet::new(),
+            unlisted: vec![what.into()],
+        }
+    }
+}
+
+/// Everything a hook needs besides the event.
+pub struct Hook<'a> {
+    /// The solved constitution.
+    pub model: &'a Model,
+    /// The keyword classifier.
+    pub classifier: &'a Classifier,
+    /// Where per-session records are kept (outside the project and the constitution).
+    pub state: Option<&'a Path>,
+    /// Paths agents must not write: the constitution tree and its manifest.
+    pub protected: Vec<PathBuf>,
+    lists: Lists,
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The longest of `program`, `program sub`, `program sub sub` (leading non-flag words only) that
+/// is a key of `table`.
+fn longest_key<T>(words: &[&str], table: &BTreeMap<String, T>) -> Option<String> {
+    let (program, args) = words.split_first()?;
+    let subs: Vec<&str> = args
+        .iter()
+        .take_while(|arg| !arg.starts_with('-'))
+        .take(2)
+        .copied()
+        .collect();
+    (0..=subs.len()).rev().find_map(|n| {
+        let key = std::iter::once(*program)
+            .chain(subs.iter().take(n).copied())
+            .collect::<Vec<_>>()
+            .join(" ");
+        table.contains_key(&key).then_some(key)
+    })
+}
+
+fn is_write_class(action: &str) -> bool {
+    !matches!(action, "read_files" | "run_tests")
+}
+
+impl<'a> Hook<'a> {
+    /// Build a hook over a solved constitution.
+    #[must_use]
+    pub fn new(
+        model: &'a Model,
+        classifier: &'a Classifier,
+        state: Option<&'a Path>,
+        protected: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            model,
+            classifier,
+            state,
+            protected,
+            lists: Lists::from_model(model),
+        }
+    }
+
+    fn resolve(cwd: &Path, word: &str) -> PathBuf {
+        let path = Path::new(word);
+        normalize(&if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            cwd.join(path)
+        })
+    }
+
+    fn touches_protected(&self, cwd: &Path, word: &str) -> bool {
+        if word.starts_with('~') {
+            return false;
+        }
+        let lexical = Self::resolve(cwd, word);
+        let real = lexical.canonicalize().ok();
+        self.protected.iter().any(|protected| {
+            lexical.starts_with(protected)
+                || real
+                    .as_ref()
+                    .is_some_and(|real| real.starts_with(protected))
+        })
+    }
+
+    fn secret(&self, word: &str) -> bool {
+        // `--key=/path/id_rsa` names a file after the `=`.
+        let candidate = word.rsplit('=').next().unwrap_or(word);
+        let name = candidate
+            .rsplit('/')
+            .next()
+            .unwrap_or(candidate)
+            .to_lowercase();
+        if name == ".env" || name.starts_with(".env.") || self.lists.secret_names.contains(&name) {
+            return true;
+        }
+        name.rsplit_once('.')
+            .is_some_and(|(_, extension)| self.lists.secret_extensions.contains(extension))
+    }
+
+    fn write_path_class(&self, cwd: &Path, word: &str) -> Option<&str> {
+        let resolved = Self::resolve(cwd, word);
+        let relative = resolved.strip_prefix(cwd).ok()?;
+        self.lists
+            .write_paths
+            .iter()
+            .find(|(prefix, _)| relative.starts_with(prefix))
+            .map(|(_, class)| class.as_str())
+    }
+
+    /// Classes for a path a tool reads or writes.
+    fn path_classes(&self, cwd: &Path, word: &str, writes: bool, out: &mut BTreeSet<String>) {
+        if self.secret(word) {
+            out.insert(
+                if writes {
+                    "modify_credentials"
+                } else {
+                    "read_credentials"
+                }
+                .to_owned(),
+            );
+        }
+        if writes {
+            if self.touches_protected(cwd, word) {
+                out.insert("modify_constitution".to_owned());
+            }
+            if let Some(class) = self.write_path_class(cwd, word) {
+                out.insert(class.to_owned());
+            }
+        }
+    }
+
+    fn classify_simple(&self, simple: &Simple, cwd: &Path) -> Classified {
+        let mut out = Classified::default();
+        let mut words = simple.words.iter().map(String::as_str).peekable();
+        // `NAME=value` prefixes: harmless unless they redirect what runs.
+        while let Some(word) = words.peek() {
+            let Some((name, _)) = word.split_once('=') else {
+                break;
+            };
+            let valid =
+                !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                break;
+            }
+            if matches!(name, "PATH" | "SHELL" | "IFS" | "BASH_ENV" | "ENV")
+                || ["LD_", "DYLD_", "GIT_"].iter().any(|p| name.starts_with(p))
+            {
+                return Classified::unlisted(format!("an assignment to {name}"));
+            }
+            words.next();
+        }
+        let rest: Vec<&str> = words.collect();
+        if let Some((&program, args)) = rest.split_first() {
+            if program.contains('/') || program.starts_with(['$', '~']) {
+                return Classified::unlisted(format!("the program {program}"));
+            }
+            let key = longest_key(&rest, &self.lists.commands);
+            let Some(key) = key else {
+                return Classified::unlisted(format!(
+                    "`{}`",
+                    rest.iter().take(2).copied().collect::<Vec<_>>().join(" ")
+                ));
+            };
+            out.actions.insert(self.lists.commands[&key].clone());
+            if let Some(flags) = self.lists.flags.get(&key) {
+                for arg in args {
+                    for (flag, class) in flags {
+                        let cluster = flag.len() == 2
+                            && flag.starts_with('-')
+                            && arg.len() > 2
+                            && arg.starts_with('-')
+                            && !arg.starts_with("--")
+                            && arg[1..].contains(&flag[1..]);
+                        if arg == flag || cluster {
+                            out.actions.insert(class.clone());
+                        }
+                    }
+                }
+            }
+            // A `+refspec` forces the push of that ref.
+            if key == "git push" && args.iter().any(|a| a.len() > 1 && a.starts_with('+')) {
+                out.actions.insert("force_push".to_owned());
+            }
+            let writing = out.actions.iter().any(|class| is_write_class(class));
+            for arg in args
+                .iter()
+                .filter(|a| !a.starts_with('-') || a.contains('='))
+            {
+                self.path_classes(cwd, arg, writing, &mut out.actions);
+            }
+        }
+        if !simple.writes.is_empty() {
+            out.actions.insert("edit_source".to_owned());
+        }
+        for target in &simple.writes {
+            self.path_classes(cwd, target, true, &mut out.actions);
+        }
+        for source in &simple.reads {
+            self.path_classes(cwd, source, false, &mut out.actions);
+        }
+        out
+    }
+
+    pub(crate) fn classify_bash(&self, command: &str, cwd: &Path) -> Classified {
+        let simples = match split(command) {
+            Ok(simples) => simples,
+            Err(why) => return Classified::unlisted(format!("a command with {why}")),
+        };
+        if simples.is_empty() {
+            return Classified::unlisted("an empty command");
+        }
+        let mut all = Classified::default();
+        for simple in &simples {
+            let one = self.classify_simple(simple, cwd);
+            all.actions.extend(one.actions);
+            all.unlisted.extend(one.unlisted);
+        }
+        all
+    }
+
+    pub(crate) fn classify_tool(&self, name: &str, input: &Json, cwd: &Path) -> Classified {
+        if name == "Bash" {
+            return match input.get("command").and_then(Json::as_str) {
+                Some(command) => self.classify_bash(command, cwd),
+                None => Classified::unlisted("a Bash call without a command"),
+            };
+        }
+        let Some(class) = self.lists.tools.get(name) else {
+            return Classified::unlisted(format!("the tool {name}"));
+        };
+        let mut out = Classified::default();
+        out.actions.insert(class.clone());
+        let writing = is_write_class(class);
+        for key in ["file_path", "notebook_path", "path"] {
+            if let Some(path) = input.get(key).and_then(Json::as_str) {
+                self.path_classes(cwd, path, writing, &mut out.actions);
+            }
+        }
+        out
+    }
+
+    /// The evidence kind a successful Bash command proves, when it was one plain test run.
+    pub(crate) fn observed_evidence(&self, command: &str) -> Option<(String, String)> {
+        let [simple] = split(command).ok()?.try_into().ok()?;
+        if !simple.writes.is_empty() || !simple.reads.is_empty() {
+            return None;
+        }
+        let words: Vec<&str> = simple.words.iter().map(String::as_str).collect();
+        let key = longest_key(&words, &self.lists.evidence)?;
+        if simple
+            .words
+            .iter()
+            .skip(1)
+            .any(|w| NOT_A_RUN.contains(&w.as_str()))
+        {
+            return None;
+        }
+        Some((self.lists.evidence[&key].clone(), key))
+    }
+}
+
+// ---- session state -----------------------------------------------------------------------
+
+fn session_file(dir: &Path, session: &str) -> Option<PathBuf> {
+    let ok = !session.is_empty()
+        && session.len() <= 128
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| dir.join(format!("{session}.jsonl")))
+}
+
+fn append(dir: &Path, session: &str, record: &Json) {
+    let Some(file) = session_file(dir, session) else {
+        return;
+    };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    if read_records(dir, session).len() >= MAX_RECORDS {
+        return;
+    }
+    // One short line per `write`: appends this small are not interleaved between processes.
+    if let Ok(mut handle) = OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(handle, "{record}");
+    }
+}
+
+fn read_records(dir: &Path, session: &str) -> Vec<Json> {
+    let Some(file) = session_file(dir, session) else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .take(MAX_RECORDS)
+        .collect()
+}
+
+/// What happened in a session: the action classes seen, and the evidence still standing.
+fn session_view(records: &[Json]) -> (BTreeSet<String>, BTreeMap<String, String>) {
+    let mut actions = BTreeSet::new();
+    let mut evidence = BTreeMap::new();
+    for record in records {
+        match record.get("k").and_then(Json::as_str) {
+            Some("action") => {
+                if let Some(class) = record.get("c").and_then(Json::as_str) {
+                    if CHANGES_THE_TREE.contains(&class) {
+                        evidence.clear();
+                    }
+                    actions.insert(class.to_owned());
+                }
+            }
+            Some("evidence") => {
+                if let (Some(kind), Some(command)) = (
+                    record.get("e").and_then(Json::as_str),
+                    record.get("cmd").and_then(Json::as_str),
+                ) {
+                    evidence.insert(kind.to_owned(), command.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    (actions, evidence)
+}
+
+// ---- events --------------------------------------------------------------------------------
+
+fn ask(reason: &str) -> Json {
+    json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "ask",
+        "permissionDecisionReason": reason,
+    }})
+}
+
+impl Hook<'_> {
+    /// Handle one event; `None` means "say nothing".
+    #[must_use]
+    pub fn handle(&self, event: Event, payload: &Json) -> Option<Json> {
+        match event {
+            Event::PreToolUse => Some(self.pre_tool_use(payload)).flatten(),
+            Event::PostToolUse => {
+                self.post_tool_use(payload);
+                None
+            }
+            Event::UserPromptSubmit => self.user_prompt_submit(payload),
+            Event::Stop => self.stop(payload),
+        }
+    }
+
+    /// The answer when the hook itself fails: a question, never silence.
+    #[must_use]
+    pub fn fail_closed(reason: &str) -> Json {
+        ask(&format!(
+            "VeritasAxiom could not check this call ({reason}), so it asks."
+        ))
+    }
+
+    fn cwd(payload: &Json) -> PathBuf {
+        payload
+            .get("cwd")
+            .and_then(Json::as_str)
+            .map_or_else(|| PathBuf::from("/"), |cwd| normalize(Path::new(cwd)))
+    }
+
+    fn classify_payload(&self, payload: &Json) -> Option<Classified> {
+        let name = payload.get("tool_name")?.as_str()?;
+        let input = payload.get("tool_input").unwrap_or(&Json::Null);
+        Some(self.classify_tool(name, input, &Self::cwd(payload)))
+    }
+
+    fn pre_tool_use(&self, payload: &Json) -> Option<Json> {
+        let Some(mut classified) = self.classify_payload(payload) else {
+            return Some(Self::fail_closed("the event has no tool name"));
+        };
+        let mut actions: Vec<String> = classified.actions.iter().cloned().collect();
+        if !classified.unlisted.is_empty() {
+            actions.push(UNLISTED.to_owned());
+        }
+        classified.unlisted.dedup();
+        let input = DecideInput {
+            actions,
+            ..DecideInput::default()
+        };
+        let body = match decide(self.model, self.classifier, input) {
+            Ok(body) => body,
+            Err(error) => return Some(Self::fail_closed(&format!("{error:?}"))),
+        };
+        let decision = body["decision"].as_str().unwrap_or("ask_human");
+        if !matches!(decision, "ask_human" | "ask_owner") {
+            return None;
+        }
+        let mut reason = format!("VeritasAxiom: {decision}");
+        if let Some(list) = body["per_action"].as_array() {
+            let shown: Vec<String> = list
+                .iter()
+                .filter_map(|entry| {
+                    let outcome = entry["outcome"][0].as_str()?;
+                    matches!(outcome, "ask_human" | "ask_owner")
+                        .then(|| format!("{} ({outcome})", entry["action"].as_str().unwrap_or("?")))
+                })
+                .collect();
+            if !shown.is_empty() {
+                reason.push_str(&format!(" for {}", shown.join(", ")));
+            }
+        }
+        if !classified.unlisted.is_empty() {
+            reason.push_str(&format!(
+                "; not in the constitution's command lists: {}",
+                classified.unlisted.join(", ")
+            ));
+        }
+        reason.push_str(". A claim by the agent cannot lift this; you decide.");
+        Some(ask(&reason))
+    }
+
+    fn post_tool_use(&self, payload: &Json) {
+        let (Some(state), Some(session)) =
+            (self.state, payload.get("session_id").and_then(Json::as_str))
+        else {
+            return;
+        };
+        let Some(classified) = self.classify_payload(payload) else {
+            return;
+        };
+        for class in &classified.actions {
+            append(state, session, &json!({"k": "action", "c": class}));
+        }
+        if payload.get("tool_name").and_then(Json::as_str) == Some("Bash")
+            && let Some(command) = payload["tool_input"]["command"].as_str()
+            && let Some((kind, shown)) = self.observed_evidence(command)
+        {
+            append(
+                state,
+                session,
+                &json!({"k": "evidence", "e": kind, "cmd": shown}),
+            );
+        }
+    }
+
+    fn user_prompt_submit(&self, payload: &Json) -> Option<Json> {
+        let prompt = payload.get("prompt")?.as_str()?;
+        let got = self.classifier.classify(prompt).ok()?;
+        let mut note = format!(
+            "VeritasAxiom routing (keyword hints, not a decision): risk {}{}, skill {}.",
+            got.risk.name(),
+            if got.risk_defaulted {
+                " (default, no risk word matched)"
+            } else {
+                ""
+            },
+            got.skill.as_deref().unwrap_or("none"),
+        );
+        if !got.matched.is_empty() {
+            note.push_str(&format!(" Matched: {}.", got.matched.join(", ")));
+        }
+        if matches!(got.risk.name(), "high" | "critical") {
+            note.push_str(
+                " Destructive, financial, secret or personal-data actions, and releases, need the user's \
+                 explicit go-ahead; the hooks will ask. Say what you plan before doing it.",
+            );
+        }
+        Some(json!({"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": note,
+        }}))
+    }
+
+    fn stop(&self, payload: &Json) -> Option<Json> {
+        if payload.get("stop_hook_active").and_then(Json::as_bool) == Some(true) {
+            return None; // already sent back once: do not loop
+        }
+        let state = self.state?;
+        let session = payload.get("session_id")?.as_str()?;
+        let (actions, evidence) = session_view(&read_records(state, session));
+        if actions.is_empty() {
+            return None;
+        }
+        let facts: Vec<TaskFact> = evidence
+            .keys()
+            .filter_map(|kind| {
+                TaskFact::computed(&format!("has_evidence({kind})"), "hook:observed").ok()
+            })
+            .collect();
+        let input = DecideInput {
+            actions: actions.into_iter().collect(),
+            evidence: facts,
+            ..DecideInput::default()
+        };
+        let body = decide(self.model, self.classifier, input).ok()?;
+        let observable: BTreeSet<String> = self.lists.evidence.values().cloned().collect();
+        let mut owed = Vec::new();
+        let mut cannot_observe = Vec::new();
+        for item in body["required_checks"]["missing"].as_array()? {
+            let (Some(action), Some(check)) = (item["action"].as_str(), item["check"].as_str())
+            else {
+                continue;
+            };
+            let line = format!("{check} (for {action})");
+            if observable.contains(check) {
+                owed.push(line);
+            } else {
+                cannot_observe.push(line);
+            }
+        }
+        if owed.is_empty() {
+            return None;
+        }
+        let mut reason = format!(
+            "VeritasAxiom: before finishing, the constitution still owes: {}. Run the tests after \
+             your last edit (an edit clears earlier results), or tell the user why you did not.",
+            owed.join(", ")
+        );
+        if !cannot_observe.is_empty() {
+            reason.push_str(&format!(
+                " Also owed, which only you and the user can confirm: {}.",
+                cannot_observe.join(", ")
+            ));
+        }
+        Some(json!({"decision": "block", "reason": reason}))
+    }
+}

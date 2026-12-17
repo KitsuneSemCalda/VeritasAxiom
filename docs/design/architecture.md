@@ -95,6 +95,18 @@ Datalog-style (no function symbols, stratified negation) with a step budget on e
 anything beyond that needs an explicit decision. The calculation engine carries the same step
 budget, uses decimal arithmetic for money and does no IO.
 
+### Hooks
+
+`veritas-engine --hook <event> [--state <dir>]` reads a Claude Code hook payload on stdin and
+shares `decide` with the MCP tool (`decide.rs`). Decisions taken with the user: events are
+PreToolUse, PostToolUse, UserPromptSubmit and Stop; an unknown command asks; the initial command
+lists are written by the assistant in `constitution/COMMANDS.md` and only the operator changes them;
+a stop becomes `permissionDecision: "ask"`; evidence is what PostToolUse observed, marked computed
+by the hook. The shell splitter (`shell.rs`) refuses what it cannot follow, and a refusal is an
+unknown command. Per-session state is append-only JSONL, keyed by a validated session id.
+Payload formats were captured from a real session, not assumed: Bash responses carry no exit code,
+and failures arrive as a separate `PostToolUseFailure` event (not handled, so no evidence).
+
 ## Classifier requirements (from the Jev article, akitaonrails.com 2026-10-03)
 
 Jev is a hosted, closed classifier: text plus closed-answer questions in, a probability per option out.

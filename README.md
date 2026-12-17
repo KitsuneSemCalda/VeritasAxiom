@@ -42,6 +42,40 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+## Hooks for Claude Code
+
+`veritas-engine --hook <event>` turns the same rules into Claude Code hooks, which (unlike MCP
+tools) run whether or not the agent chooses to call them. Install them yourself, in your own
+settings; this repository does not touch your `.claude/`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse":       [{"hooks": [{"type": "command", "command": "veritas-engine --constitution /path/constitution --manifest ~/.config/veritas/MANIFEST.sha256 --hook pre-tool-use --state ~/.local/state/veritas"}]}],
+    "PostToolUse":      [{"hooks": [{"type": "command", "command": "veritas-engine ... --hook post-tool-use --state ~/.local/state/veritas"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "veritas-engine ... --hook user-prompt-submit"}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "veritas-engine ... --hook stop --state ~/.local/state/veritas"}]}]
+  }
+}
+```
+
+- `pre-tool-use` puts each Bash command (split at `;`, `&&`, `||`, `|`, newlines, quote-aware) and
+  each tool call into action classes using the lists in `constitution/COMMANDS.md`, asks the same
+  `decide`, and answers `permissionDecision: "ask"` with the reason when the outcome is
+  `ask_human` or `ask_owner`. It never approves anything. **Anything not in the lists asks**, as does
+  a command it cannot parse (`$(...)`, backticks, here-documents, subshells), a payload it cannot
+  read and a constitution that does not load (the hook exits 0 with a question: exit 1 would let
+  the call through).
+- `post-tool-use` records, per session, which action classes happened and which evidence the hook
+  observed itself: a plain successful `cargo test` (not `--no-run`, not piped or chained). An edit
+  clears it. Claude Code does not report the exit code in the Bash response, and `PostToolUse`
+  only fires on success, so success is what is observed.
+- `user-prompt-submit` adds the keyword routing of the prompt to the context.
+- `stop` sends the agent back once if the constitution still owes a check the hook can observe.
+
+Limits: the lists are a starting point and do not make a shell safe (an allowed program can run
+anything: a build script, a test). The state directory should sit outside the project.
+
 ## Classifier examples
 
 `veritas-engine --eval examples.jsonl` measures the keyword classifier against requests you

@@ -9,11 +9,14 @@
 //! `veritas-knowledge`, rather than asking that server over MCP.
 
 mod decide;
+mod hook;
+mod shell;
 
 use std::sync::Arc;
 
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
+pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -357,6 +360,12 @@ impl EngineServer {
     #[must_use]
     pub fn classifier(&self) -> &Classifier {
         &self.classifier
+    }
+
+    /// The solved constitution, for the hooks.
+    #[must_use]
+    pub fn model(&self) -> &Model {
+        &self.model
     }
 
     #[tool(

@@ -5,6 +5,7 @@
 //!
 //! Refuses to start when the constitution does not match its manifest or its rules are invalid.
 
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -12,64 +13,139 @@ use rmcp::ServiceExt as _;
 use rmcp::transport::stdio;
 use veritas_classify::{Thresholds, evaluate, parse_examples};
 use veritas_constitution::Constitution;
-use veritas_engine::{EngineServer, build_model, render_report};
+use veritas_engine::{EngineServer, Event, Hook, MAX_PAYLOAD_BYTES, build_model, render_report};
 use veritas_infer::Limits;
 
-fn parse_args() -> Result<(PathBuf, PathBuf, Option<PathBuf>), String> {
+struct Args {
+    constitution: PathBuf,
+    manifest: PathBuf,
+    eval: Option<PathBuf>,
+    hook: Option<Event>,
+    state: Option<PathBuf>,
+}
+
+const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
+[--eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
+
+fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
     let mut manifest = None;
     let mut eval = None;
+    let mut hook = None;
+    let mut state = None;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
-        let slot = match flag.as_str() {
-            "--constitution" => &mut constitution,
-            "--manifest" => &mut manifest,
-            "--eval" => &mut eval,
+        let value = args
+            .next()
+            .ok_or_else(|| format!("`{flag}` needs a value"))?;
+        match flag.as_str() {
+            "--constitution" => constitution = Some(PathBuf::from(value)),
+            "--manifest" => manifest = Some(PathBuf::from(value)),
+            "--eval" => eval = Some(PathBuf::from(value)),
+            "--state" => state = Some(PathBuf::from(value)),
+            "--hook" => {
+                hook = Some(Event::parse(&value).ok_or_else(|| format!("unknown hook `{value}`"))?);
+            }
             other => return Err(format!("unknown argument `{other}`")),
-        };
-        *slot = Some(PathBuf::from(
-            args.next()
-                .ok_or_else(|| format!("`{flag}` needs a value"))?,
-        ));
+        }
+    }
+    if eval.is_some() && hook.is_some() {
+        return Err("`--eval` and `--hook` cannot be combined".to_owned());
     }
     match (constitution, manifest) {
-        (Some(constitution), Some(manifest)) => Ok((constitution, manifest, eval)),
-        _ => Err("usage: veritas-engine --constitution <dir> --manifest <file> [--eval <examples.jsonl>]".to_owned()),
+        (Some(constitution), Some(manifest)) => Ok(Args {
+            constitution,
+            manifest,
+            eval,
+            hook,
+            state,
+        }),
+        _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Startup failed. A server refuses with exit 1; a hook must not: Claude Code treats exit 1 as a
+/// non-blocking error and the call would go ahead, so a pre-tool-use hook answers with a question.
+fn refuse(args: &Args, error: &str) -> ExitCode {
+    eprintln!("veritas-engine: refusing to start: {error}");
+    match args.hook {
+        Some(Event::PreToolUse) => {
+            println!("{}", Hook::fail_closed("the constitution did not load"));
+            ExitCode::SUCCESS
+        }
+        Some(_) => ExitCode::SUCCESS,
+        None => ExitCode::FAILURE,
+    }
+}
+
+/// Run one hook event: payload on stdin, answer on stdout. Always exits 0 with an answer a
+/// permission system can use; a failure of the hook itself becomes a question (pre-tool-use) or
+/// silence (the other events, which cannot approve anything).
+fn run_hook(event: Event, server: &EngineServer, args: &Args) -> ExitCode {
+    let mut raw = String::new();
+    let read = std::io::stdin()
+        .take(MAX_PAYLOAD_BYTES + 1)
+        .read_to_string(&mut raw);
+    let parsed = match read {
+        Ok(n) if n as u64 <= MAX_PAYLOAD_BYTES => {
+            serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| e.to_string())
+        }
+        Ok(_) => Err("the payload is too large".to_owned()),
+        Err(error) => Err(error.to_string()),
+    };
+    let answer = match parsed {
+        Ok(payload) => {
+            let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
+            protected.extend(args.constitution.canonicalize());
+            protected.extend(args.manifest.canonicalize());
+            let hook = Hook::new(
+                server.model(),
+                server.classifier(),
+                args.state.as_deref(),
+                protected,
+            );
+            hook.handle(event, &payload)
+        }
+        Err(reason) => (event == Event::PreToolUse).then(|| Hook::fail_closed(&reason)),
+    };
+    if let Some(answer) = answer {
+        println!("{answer}");
+    }
+    ExitCode::SUCCESS
 }
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let (dir, manifest, eval) = match parse_args() {
-        Ok(paths) => paths,
+    let args = match parse_args() {
+        Ok(args) => args,
         Err(message) => {
             eprintln!("veritas-engine: {message}");
             return ExitCode::from(2);
         }
     };
-    let constitution = match Constitution::load(&dir, &manifest) {
+    let constitution = match Constitution::load(&args.constitution, &args.manifest) {
         Ok(constitution) => constitution,
         Err(error) => {
-            eprintln!("veritas-engine: refusing to start: {error}");
-            return ExitCode::FAILURE;
+            return refuse(&args, &error.to_string());
         }
     };
     let model = match build_model(&constitution, Limits::default()) {
         Ok(model) => model,
         Err(error) => {
-            eprintln!("veritas-engine: refusing to start: {error}");
-            return ExitCode::FAILURE;
+            return refuse(&args, &error.to_string());
         }
     };
     let server = match EngineServer::new(model) {
         Ok(server) => server,
         Err(error) => {
-            eprintln!("veritas-engine: refusing to start: {error}");
-            return ExitCode::FAILURE;
+            return refuse(&args, &error.to_string());
         }
     };
-    if let Some(path) = eval {
-        let result = std::fs::read_to_string(&path)
+    if let Some(event) = args.hook {
+        return run_hook(event, &server, &args);
+    }
+    if let Some(path) = args.eval.as_deref() {
+        let result = std::fs::read_to_string(path)
             .map_err(|error| error.to_string())
             .and_then(|text| parse_examples(&text).map_err(|error| error.to_string()))
             .and_then(|examples| {

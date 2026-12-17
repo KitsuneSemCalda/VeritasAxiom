@@ -184,7 +184,8 @@ tool `constitution_get`, and with `--library <dir>` the tools `library_query`, `
 `veritas-calc` (pure exact decimals, money, dates, aggregates; no IO, no clock, no floats) and
 `veritas-classify` (lexical skill and risk classifier fed by `keyword/3` facts, plus an evaluation
 harness) and `veritas-engine` (stdio MCP server: tools `decide`, `infer`, `infer_explain`, `route` and
-`calc`, over the rules in the constitution's `veritas` blocks, and `--eval <jsonl>`; refuses to start on a bad manifest, an invalid block or an
+`calc`, over the rules in the constitution's `veritas` blocks, `--eval <jsonl>`, and `--hook <event>`
+for Claude Code hooks (lists in `constitution/COMMANDS.md`; a hook never exits 1, which would fail open); refuses to start on a bad manifest, an invalid block or an
 exhausted budget) exist: every
 crate in the design is written. Not ported from ai-memory because they depend on its domain types:
 `git.rs`, `markdown.rs`, `okf_index.rs`, `ids.rs`, `trust.rs`. Its `fts_query.rs` and `WriterHandle`

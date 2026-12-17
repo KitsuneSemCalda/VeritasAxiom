@@ -8,6 +8,7 @@ members = [
     "crates/veritas-engine",
     "crates/veritas-infer",
     "crates/veritas-knowledge",
+    "crates/veritas-library",
 ]
 
 [workspace.package]
@@ -24,12 +25,15 @@ veritas-classify = { path = "crates/veritas-classify", version = "0.1.0" }
 veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.0" }
 veritas-infer = { path = "crates/veritas-infer", version = "0.1.0" }
 veritas-docs = { path = "crates/veritas-docs", version = "0.1.0" }
+veritas-library = { path = "crates/veritas-library", version = "0.1.0" }
 sha2 = "0.10"
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Frontmatter YAML. Each crate opts into the half it uses.
 serde-saphyr = { version = "1.3", default-features = false }
 tempfile = "3"
+# SQLite is compiled in (`bundled`) so FTS5 and the version are the same on every platform.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
 schemars = "1"

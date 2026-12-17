@@ -11,14 +11,16 @@ packs, not Rust code.
 
 ## Servers
 
-Two MCP servers; the engine server queries the knowledge server.
+Two MCP servers. The engine server loads and verifies the constitution itself; querying the
+knowledge server over MCP instead is deferred.
 
 | Binary | Serves | Tools (draft) |
 |---|---|---|
 | `veritas-knowledge` | constitution (read-only) and knowledge library (writable, with attribution) | `constitution_get`, `library_query`, `library_write`, `skill_get` |
 | `veritas-engine` | the engines | `route`, `infer`, `infer_explain`, `calc` |
 
-Supported clients in v1: Claude Code, Codex, and any generic MCP client (stdio + streamable HTTP).
+Target clients: Claude Code, Codex, and any generic MCP client. Only stdio is implemented and only
+Claude Code has been exercised; streamable HTTP is not built.
 Agent-specific install helpers cover Claude Code and Codex only.
 
 ## Crates
@@ -27,8 +29,8 @@ Agent-specific install helpers cover Claude Code and Codex only.
 |---|---|
 | `veritas-docs` | confined atomic writes, tree validation, frontmatter (git optional, added later) |
 | `veritas-constitution` | loads `.constitution/*.md` as typed rules; never written by the agent |
-| `veritas-library` | knowledge library: markdown source of truth, SQLite FTS5 index (rebuildable), single-writer actor |
-| `veritas-infer` | Prolog-like engine, backward and forward chaining, proof trace |
+| `veritas-library` | knowledge library: markdown source of truth, quarantined agent proposals, SQLite FTS5 index (rebuildable) |
+| `veritas-infer` | Datalog engine: forward chaining, stratified negation, step budget, proof trace (no backward chaining) |
 | `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates), expression language on top later |
 | `veritas-classify` | lexical classifier: request text to skill and risk level, from `keyword/3` facts; evaluation harness |
 | `veritas-knowledge`, `veritas-engine` | the two MCP server binaries |
@@ -41,8 +43,9 @@ Agent-specific install helpers cover Claude Code and Codex only.
 
 ## Inference
 
-Backward chaining answers a query by unification and backtracking and returns the proof trace.
-Forward chaining derives everything derivable from the facts, used for conformance checks.
+Forward chaining derives everything derivable from the facts; a query is then answered from that
+model and each derived fact carries a proof trace. Backward chaining (query-directed unification and
+backtracking) was part of the first plan and is deferred.
 
 Implemented in `veritas-infer`: bottom-up evaluation per stratum, safety and stratification checked at
 parse time, a step budget, proof traces for every derived fact. Backward chaining is not
@@ -107,6 +110,42 @@ race remains: a local process swapping a directory for a link between check and 
 The library is the single source, versioned in git, served by `skill_get`. Copies are generated into
 `.claude/skills` and `.agents/skills` for agents that read skills from disk.
 
+## Library (implemented in `veritas-library`)
+
+```text
+<root>/entries/<name>.md    approved: searchable, served by skill_get; the operator writes or moves them here
+<root>/pending/<name>.md    proposed by an agent through library_write: never searched or served
+<root>/.index/index.sqlite  rebuildable FTS5 cache
+```
+
+An entry is markdown with a frontmatter block (`title`, `kind` = `skill` or `note`, and for agent
+proposals `author`, `declared_by`, `created_unix`). Strings are written as JSON so a title cannot add
+keys. Rules that came out of the review of this design:
+
+- **Quarantine.** Text an agent wrote is read by other agents as instructions, a persistent prompt
+  injection channel. `library_write` can only create files under `pending/`; the operator moves a
+  reviewed file into `entries/`, outside the agent's reach. It never overwrites, and the queue holds
+  at most 200 proposals.
+- **Attribution.** `author` is the server's `--author` flag (default `agent`) and `created_unix` is the
+  server clock. `declared_by` is a label the agent chose; it is stored and returned as
+  `declared_by_verified: false`. stdio MCP does not authenticate the caller, so none of this is an
+  identity proof.
+- **Search.** Every query word is quoted before it reaches FTS5, so `OR`, `NEAR`, `-`, `*` and
+  `column:` are plain words. Case and accents are ignored (`unicode61 remove_diacritics 2`); results
+  are ranked, ties by name, at most 20.
+- **Index.** Markdown is the source. The index is rebuilt at open and whenever the names, sizes or
+  modification times under `entries/` change, so an approved file appears without a restart (a
+  `stat` of the directory per call; fine for the 10,000-entry cap). A malformed approved file is
+  reported in `skipped_files` and the rest keeps working.
+- **Single writer.** One `Mutex` serializes all index writes, instead of the actor the earlier plan
+  named: the only SQLite writer is the rebuild, and proposals are plain files, so an actor would be
+  extra machinery with no second writer to coordinate.
+
+Limits: one server process per library directory is the supported setup (the existence check and the
+write of a proposal are not a single atomic step); the link check runs when the library is opened and
+`write_confined` keeps the check-to-write race noted above; `skill_get` text is reference material
+and must not override the constitution, which the tool description says but cannot enforce.
+
 ## Reuse from the ai-memory fork
 
 Copy, do not depend: `ai-memory-core` ids/error/trust; `ai-memory-wiki` atomic, confinement,
@@ -128,11 +167,12 @@ reused and add the `veritas-*` crates. Git history keeps the removed code.
 - Constitution format: hybrid prose plus ```` ```veritas ```` fences.
 - Classifier: lexical/rules, no LLM; acceptance threshold on the labeled set is 95% for risk level and 85% for skill, below which a local model is evaluated; it is the baseline any later model must beat. Evaluation set:
   50-300 real prompts labeled by the operator with expected skill and risk level.
-- Library index: SQLite FTS5 with a single-writer actor.
+- Library index: SQLite FTS5 (`rusqlite` with `bundled`), rebuilt from markdown; a `Mutex` serializes index writes.
+- Library trust: agent writes are quarantined in `pending/` until the operator approves; `--library <dir>` with the index in `<dir>/.index/`; author stamped by the server, agent label unverified.
 - Platforms: Linux, macOS and Windows. Git is optional for the constitution tree.
 - Constitution integrity: operator-kept SHA-256 manifest verified at load.
 - Two servers: `veritas-knowledge` and `veritas-engine`.
-- Inference: backward and forward chaining, Datalog-style first (revisit with a concrete rule that does not fit).
+- Inference: Datalog-style forward chaining; backward chaining deferred until a concrete rule needs it.
 - Calc: pure function library first, expression language layered on top. Own `i128` decimal with
   scale at most 18 (no float, no dependency); called by name with text arguments. The step budget
   is not needed yet: every function is bounded by its input (lists and business-day counts are

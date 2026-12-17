@@ -1,6 +1,6 @@
 [package]
 name = "veritas-knowledge"
-description = "MCP server that serves the verified VeritasAxiom constitution."
+description = "MCP server that serves the verified VeritasAxiom constitution and the knowledge library."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 veritas-constitution.workspace = true
+veritas-library.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true

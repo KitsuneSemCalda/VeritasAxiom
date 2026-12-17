@@ -180,15 +180,15 @@ The repository started as a fork of ai-memory (MIT, Fabio Akita). Reused code ke
 optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constitution` (loads
 `.constitution/` markdown, refuses anything that does not match `MANIFEST.sha256`, extracts the
 `veritas` fenced blocks, manifest kept outside the tree) and `veritas-knowledge` (stdio MCP server,
-one read-only tool `constitution_get`, refuses to start on a manifest mismatch) `veritas-infer` (Datalog engine: stratified negation, step budget, proof traces, no IO) and
+tool `constitution_get`, and with `--library <dir>` the tools `library_query`, `skill_get` and `library_write`; refuses to start on a manifest mismatch or a link in the library tree) and `veritas-library` (markdown entries, agent proposals quarantined in `pending/` until the operator approves them, rebuildable SQLite FTS5 index) `veritas-infer` (Datalog engine: stratified negation, step budget, proof traces, no IO) and
 `veritas-calc` (pure exact decimals, money, dates, aggregates; no IO, no clock, no floats) and
 `veritas-classify` (lexical skill and risk classifier fed by `keyword/3` facts, plus an evaluation
 harness) and `veritas-engine` (stdio MCP server: tools `infer`, `infer_explain`, `route` and
 `calc`, over the rules in the constitution's `veritas` blocks, and `--eval <jsonl>`; refuses to start on a bad manifest, an invalid block or an
-exhausted budget) exist. The other
-crates in the design are not written yet; do not stub them as empty public surface. Not yet ported
-from ai-memory because they depend on its domain types: `git.rs`, `markdown.rs`, `okf_index.rs`,
-`ids.rs`, `trust.rs`, `fts_query.rs`, the `WriterHandle` actor and the rmcp server skeleton.
+exhausted budget) exist: every
+crate in the design is written. Not ported from ai-memory because they depend on its domain types:
+`git.rs`, `markdown.rs`, `okf_index.rs`, `ids.rs`, `trust.rs`. Its `fts_query.rs` and `WriterHandle`
+actor were replaced by the library's own word quoting and a `Mutex`.
 `.gitleaks.toml` and `.gitleaksignore` cover the history inherited from the fork and are run by a secret-scan workflow. `.github/` and `deny.toml`
 were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny) has not been
 seen running on a remote.

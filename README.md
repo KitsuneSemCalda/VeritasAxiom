@@ -4,12 +4,12 @@ A rule-driven system that decides and verifies deterministically: a constitution
 library served over MCP, a Datalog-style inference engine, a pure calculation engine, and a lexical
 classifier that routes skills and risk levels.
 
-Status: early design. Seven crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
-`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server) `veritas-infer` (Datalog engine) `veritas-calc` (exact decimals, money, dates), `veritas-classify` (keyword skill and risk
+Status: early design. Eight crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
+`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine) `veritas-calc` (exact decimals, money, dates), `veritas-classify` (keyword skill and risk
 routing) and `veritas-engine` (stdio MCP server: inference, `route` and `calc`).
 
 ```bash
-veritas-knowledge --constitution <dir> --manifest <file>
+veritas-knowledge --constitution <dir> --manifest <file> [--library <dir> [--author <name>]]
 veritas-engine    --constitution <dir> --manifest <file> [--eval <examples.jsonl>]
 ```
 
@@ -34,3 +34,12 @@ with at least 50 examples, 85% skill accuracy, 95% risk accuracy and at most 2% 
 risk lower than the label; below that, evaluate a model backend. `none` is reserved for "no skill"
 and cannot name a skill. Keyword rules are facts in the constitution, for example
 `keyword("drop table", risk, critical).` and `keyword(refactor, skill, refactoring).`
+
+## Library
+
+With `--library <dir>` the knowledge server also serves `library_query`, `skill_get` and
+`library_write`. Approved entries live in `<dir>/entries/<name>.md` (markdown with a `title` and a
+`kind` of `skill` or `note` in the frontmatter). An agent's `library_write` only creates
+`<dir>/pending/<name>.md`, which is invisible to the other tools: you review it and move it into
+`entries/` yourself, and it is searchable on the next call. The agent's `declared_by` label is never
+verified, and `--author` (default `agent`) is stamped by the server.

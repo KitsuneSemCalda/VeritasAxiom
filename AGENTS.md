@@ -179,14 +179,13 @@ The repository started as a fork of ai-memory (MIT, Fabio Akita). Reused code ke
 `veritas-docs` (confined atomic writes `write_confined`, tree validation `validate_tree` with git
 optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constitution` (loads
 `.constitution/` markdown, refuses anything that does not match `MANIFEST.sha256`, extracts the
-```veritas blocks) exist. The other
+`veritas` fenced blocks) exist. The other
 crates in the design are not written yet; do not stub them as empty public surface. Not yet ported
 from ai-memory because they depend on its domain types: `git.rs`, `markdown.rs`, `okf_index.rs`,
 `ids.rs`, `trust.rs`, `fts_query.rs`, the `WriterHandle` actor and the rmcp server skeleton.
-Fork leftovers not reviewed yet: dotfiles such as `.dockerignore`, `.gitleaks.toml`,
-`.gitleaksignore`, `.mailmap`, `.ignore`, `.claude-plugin/`; `.github/` and `deny.toml` were
-rewritten (CI runs fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny, none of which has
-run yet on a remote).
+Fork leftovers not reviewed yet: `.gitleaks.toml` and `.gitleaksignore`. `.github/` and `deny.toml`
+were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny) has not been
+seen running on a remote.
 
 ## Commands
 

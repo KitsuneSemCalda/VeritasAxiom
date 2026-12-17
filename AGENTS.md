@@ -216,7 +216,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Rust edition 2024, toolchain pinned in `rust-toolchain.toml`. Workspace lints: `unsafe_code =
+Rust edition 2024, toolchain pinned in `rust-toolchain.toml` (1.95, what CI runs). A system Rust
+that is newer ignores the pin and has a newer clippy, so a local pass proves nothing about CI: run
+the three commands above with the pinned toolchain, for example
+`mise x rust@1.95.0 -- cargo clippy --workspace --all-targets -- -D warnings`. Workspace lints: `unsafe_code =
 "forbid"`, `missing_docs = "warn"`, clippy `all`.
 
 ## Rules

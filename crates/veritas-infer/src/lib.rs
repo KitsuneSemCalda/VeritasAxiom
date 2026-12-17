@@ -470,8 +470,7 @@ fn check_safety(rule: &Rule) -> Result<(), InferError> {
         if let Term::Var(name) = term
             // Anonymous variables inside a negated literal mean "no such tuple exists".
             && !bound.contains(name.as_str())
-            && !(is_anonymous(name)
-                && !rule.head.args.contains(term))
+            && (!is_anonymous(name) || rule.head.args.contains(term))
         {
             return Err(InferError::Unsafe {
                 rule: render_rule(rule),

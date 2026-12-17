@@ -1,0 +1,8 @@
+VeritasAxiom
+Copyright (c) 2026 KitsuneSemCalda. MIT License.
+
+Portions are derived from ai-memory (https://github.com/akitaonrails/ai-memory),
+Copyright (c) 2026 Fabio Akita, MIT License:
+  - crates/veritas-docs/src/atomic.rs
+  - crates/veritas-docs/src/confinement.rs
+  - crates/veritas-docs/src/frontmatter_yaml.rs

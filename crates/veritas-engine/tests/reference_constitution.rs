@@ -502,3 +502,19 @@ fn a_key_in_the_command_lists_has_one_class() {
         }
     }
 }
+
+#[test]
+fn global_options_are_data_not_a_way_to_run_code() {
+    let model = base();
+    let rows = model.query("global_option(P, F, N)").unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        // `-c key=value` and `--exec-path` can run code.
+        let flag = row["F"].to_string();
+        assert!(
+            !["-c", "--exec-path", "--config-env"].contains(&flag.as_str()),
+            "{flag}"
+        );
+        assert!(matches!(row["N"].to_string().as_str(), "0" | "1"));
+    }
+}

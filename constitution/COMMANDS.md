@@ -11,6 +11,9 @@ The matching is deliberately simple and conservative:
   `program subcommand` and then as `program`. The program must be a bare name (`./git` is
   unknown). A command with `$(...)`, backticks, process substitution, a here-document or an
   unbalanced quote is unknown, as is any wrapper such as `sudo`, `bash -c`, `eval` or `xargs`.
+- Options that come before the subcommand and are declared under `global_option` (`git -C dir
+  status`) are skipped when looking the command up; the value of a skipped option is still checked
+  as a path.
 - A flag listed under `flag_class` raises the class of that command (`git push --force` is a
   `force_push`); the strictest class of all pieces counts. Flag clusters such as `-rf` are split.
 - A redirection to anything but `/dev/null` is a file write, so at least `edit_source`.
@@ -53,6 +56,30 @@ command_class(basename, read_files).
 command_class(dirname, read_files).
 command_class(realpath, read_files).
 command_class(find, read_files).
+command_class(tree, read_files).
+command_class(jq, read_files).
+command_class(du, read_files).
+command_class(df, read_files).
+command_class(ps, read_files).
+command_class(id, read_files).
+command_class(hostname, read_files).
+command_class(uptime, read_files).
+command_class(nproc, read_files).
+command_class(sleep, read_files).
+command_class(seq, read_files).
+command_class(test, read_files).
+command_class(sha256sum, read_files).
+command_class(md5sum, read_files).
+command_class(xxd, read_files).
+command_class(od, read_files).
+command_class(nl, read_files).
+command_class(rev, read_files).
+command_class(column, read_files).
+command_class(paste, read_files).
+command_class(comm, read_files).
+command_class(readlink, read_files).
+command_class("command -v", read_files).
+command_class("command -V", read_files).
 command_class(sed, read_files).
 command_class("git status", read_files).
 command_class("git diff", read_files).
@@ -61,11 +88,27 @@ command_class("git show", read_files).
 command_class("git blame", read_files).
 command_class("git ls-files", read_files).
 command_class("git rev-parse", read_files).
+command_class("git rev-list", read_files).
+command_class("git ls-tree", read_files).
+command_class("git cat-file", read_files).
+command_class("git describe", read_files).
+command_class("git shortlog", read_files).
+command_class("git grep", read_files).
+command_class("git reflog", read_files).
+command_class("git merge-base", read_files).
+command_class("git for-each-ref", read_files).
+command_class("git show-ref", read_files).
+command_class("git diff-tree", read_files).
 command_class("git branch", read_files).
 command_class("git tag", read_files).
 command_class("git remote", read_files).
 command_class("git fetch", read_files).
 command_class("cargo metadata", read_files).
+command_class("cargo --version", read_files).
+command_class("rustc --version", read_files).
+command_class("git --version", read_files).
+command_class("node --version", read_files).
+command_class("python3 --version", read_files).
 command_class("cargo tree", read_files).
 command_class("gh pr view", read_files).
 command_class("gh pr list", read_files).
@@ -142,6 +185,21 @@ command_class("git filter-branch", rewrite_history).
 command_class("git filter-repo", rewrite_history).
 command_class("kubectl delete", delete_data).
 command_class("terraform destroy", delete_data).
+```
+
+Not listed on purpose: `sqlite3` (and `psql`, `mysql`). The same command line reads or writes
+depending on the SQL it is given, and `sqlite3` can also run shell commands (`.shell`), so no flag
+makes it safe to wave through. It asks, with the reason "not in the command lists".
+
+## Options before the subcommand
+
+`global_option(program, option, number_of_values)`: skipped when the command is looked up. Only
+options that cannot run code belong here (`git -c key=value` can, so it is not listed).
+
+```veritas
+global_option(git, "-C", 1).
+global_option(git, "--no-pager", 0).
+global_option(git, "-P", 0).
 ```
 
 ## Flags that raise a command's class

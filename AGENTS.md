@@ -189,7 +189,7 @@ exhausted budget) exist. The other
 crates in the design are not written yet; do not stub them as empty public surface. Not yet ported
 from ai-memory because they depend on its domain types: `git.rs`, `markdown.rs`, `okf_index.rs`,
 `ids.rs`, `trust.rs`, `fts_query.rs`, the `WriterHandle` actor and the rmcp server skeleton.
-Fork leftovers not reviewed yet: `.gitleaks.toml` and `.gitleaksignore`. `.github/` and `deny.toml`
+`.gitleaks.toml` and `.gitleaksignore` cover the history inherited from the fork and are run by a secret-scan workflow. `.github/` and `deny.toml`
 were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny) has not been
 seen running on a remote.
 

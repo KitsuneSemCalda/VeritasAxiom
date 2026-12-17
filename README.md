@@ -17,6 +17,23 @@ The manifest (`sha256sum` format) must live where the agent cannot write it. The
 `.mcp.json` registers the server for Claude Code and reads the two paths from `VERITAS_CONSTITUTION`
 and `VERITAS_MANIFEST` (build first with `cargo build -p veritas-knowledge`). See [`docs/design/architecture.md`](docs/design/architecture.md).
 
+## Reference constitution
+
+[`constitution/`](constitution/) is the versioned reference: principles, an action-to-risk table with
+what each outcome requires, keyword routing in Portuguese and English, and the checks owed before a
+task counts as done. Its version is its git history. The server refuses any tree that does not match
+a manifest the operator keeps **outside** the repository, so generate it yourself, and again after
+every change you approve:
+
+```bash
+mkdir -p ~/.config/veritas
+(cd constitution && sha256sum *.md > ~/.config/veritas/MANIFEST.sha256)
+export VERITAS_CONSTITUTION="$PWD/constitution" VERITAS_MANIFEST="$HOME/.config/veritas/MANIFEST.sha256"
+```
+
+An agent supplies facts about its task (`planned_action`, `has_evidence`) per call; no such claim can
+turn a critical or owner-only action into a go.
+
 Portions are derived from [ai-memory](https://github.com/akitaonrails/ai-memory) (MIT); see `NOTICE`.
 
 ```bash

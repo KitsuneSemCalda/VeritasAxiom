@@ -109,6 +109,11 @@ direction has its own ceiling). `none` is reserved and cannot name a skill.
 
 Small files, one step each, following the Saas Dev Box note: `PRINCIPLES`, `SKILL_ROUTING`,
 `PARANOID_ROUTING`, `ARCHITECTURE`, `IMPLEMENTATION`, `VERIFICATION`, `COMPLETION`, `LOOP`.
+The reference constitution in `constitution/` has five of them: `PRINCIPLES` (and the declared
+inputs), `PARANOID_ROUTING` (action table, owner approval, the decision rules), `SKILL_ROUTING`
+(keywords, Portuguese and English), `VERIFICATION` (checks owed per action) and `COMPLETION`.
+`ARCHITECTURE`, `IMPLEMENTATION` and `LOOP` are not written yet. Its action table and owner list are
+pinned by a test, so changing the policy means editing that test on purpose.
 Format is hybrid: prose in markdown for humans and agents, plus embedded ```` ```veritas ```` fences
 that `veritas-infer` reads. Each fence inherits the id of the heading it sits under, and the parser
 binds it to the surrounding prose.

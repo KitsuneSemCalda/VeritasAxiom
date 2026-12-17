@@ -165,6 +165,7 @@ pub struct Program {
 
 type Tuple = Vec<Value>;
 type Binding = BTreeMap<String, Value>;
+type Delta = BTreeMap<String, BTreeSet<Tuple>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Derivation {
@@ -370,9 +371,10 @@ impl Program {
 
     /// Compute every derivable fact, or fail when the budget runs out.
     ///
-    /// Work is bounded by `limits.max_steps` candidate tuples. Naive iteration re-examines old
-    /// facts on every pass, which is simple and fine for rule sets of constitution size; a
-    /// semi-naive variant is the first thing to try if a real workload needs it.
+    /// Work is bounded by `limits.max_steps` candidate tuples. Evaluation is semi-naive: after a
+    /// stratum's first pass, only derivations that use a fact the previous pass produced are
+    /// searched. Joins still scan whole tables (there are no indexes), so a long recursive chain
+    /// costs about its length times the size of the table it joins.
     ///
     /// # Errors
     /// [`InferError::BudgetExceeded`].
@@ -389,6 +391,25 @@ impl Program {
     /// [`InferError::Input`] for an undeclared predicate or a wrong arity;
     /// [`InferError::BudgetExceeded`].
     pub fn solve_with(&self, limits: Limits, task: &[TaskFact]) -> Result<Model, InferError> {
+        self.solve_inner(limits, task, true)
+    }
+
+    /// The textbook loop that re-derives from every fact on each pass. It gives the same model as
+    /// [`Program::solve_with`] and is much slower; it exists so tests can compare the two.
+    ///
+    /// # Errors
+    /// As [`Program::solve_with`].
+    #[doc(hidden)]
+    pub fn solve_naive(&self, limits: Limits, task: &[TaskFact]) -> Result<Model, InferError> {
+        self.solve_inner(limits, task, false)
+    }
+
+    fn solve_inner(
+        &self,
+        limits: Limits,
+        task: &[TaskFact],
+        semi_naive: bool,
+    ) -> Result<Model, InferError> {
         let mut facts: BTreeMap<String, BTreeMap<Tuple, Origin>> = BTreeMap::new();
         for pred in self.arity.keys() {
             facts.insert(pred.clone(), BTreeMap::new());
@@ -453,21 +474,35 @@ impl Program {
                 .filter(|(_, rule)| !rule.body.is_empty() && self.stratum[&rule.head.pred] == level)
                 .map(|(index, _)| index)
                 .collect();
+            // The first pass of a stratum sees every fact. After that only what the previous pass
+            // derived can start a new derivation, because everything below this stratum is final
+            // and a negated literal only looks below.
+            let mut delta: Option<Delta> = None;
             loop {
                 let mut derived: BTreeMap<(String, Tuple), Derivation> = BTreeMap::new();
                 for &index in &in_level {
-                    self.apply_rule(index, &facts, &mut derived, &mut steps, limits)?;
+                    self.apply_rule(
+                        index,
+                        &facts,
+                        delta.as_ref(),
+                        &mut derived,
+                        &mut steps,
+                        limits,
+                    )?;
                 }
                 if derived.is_empty() {
                     break;
                 }
+                let mut next = Delta::new();
                 for ((pred, tuple), derivation) in derived {
+                    next.entry(pred.clone()).or_default().insert(tuple.clone());
                     facts
                         .entry(pred)
                         .or_default()
                         .entry(tuple)
                         .or_insert(Origin::Derived(derivation));
                 }
+                delta = semi_naive.then_some(next);
             }
         }
         Ok(Model {
@@ -478,25 +513,69 @@ impl Program {
         })
     }
 
+    /// Apply one rule. With a `delta` (the facts derived by the previous pass) only derivations
+    /// that use at least one of them are searched: for each positive literal in turn, that literal
+    /// is restricted to the delta and the others see every fact. Without one, all facts are used.
     fn apply_rule(
         &self,
         index: usize,
+        facts: &BTreeMap<String, BTreeMap<Tuple, Origin>>,
+        delta: Option<&Delta>,
+        derived: &mut BTreeMap<(String, Tuple), Derivation>,
+        steps: &mut u64,
+        limits: Limits,
+    ) -> Result<(), InferError> {
+        let positives: Vec<&Literal> = self.rules[index]
+            .body
+            .iter()
+            .filter(|literal| !literal.negated)
+            .collect();
+        let Some(delta) = delta else {
+            return self.join(index, &positives, None, facts, derived, steps, limits);
+        };
+        for (position, literal) in positives.iter().enumerate() {
+            if let Some(changed) = delta.get(&literal.atom.pred) {
+                let restricted = Some((position, changed));
+                self.join(index, &positives, restricted, facts, derived, steps, limits)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn join(
+        &self,
+        index: usize,
+        positives: &[&Literal],
+        restricted: Option<(usize, &BTreeSet<Tuple>)>,
         facts: &BTreeMap<String, BTreeMap<Tuple, Origin>>,
         derived: &mut BTreeMap<(String, Tuple), Derivation>,
         steps: &mut u64,
         limits: Limits,
     ) -> Result<(), InferError> {
         let rule = &self.rules[index];
-        // Positive literals first so every variable a negated literal needs is already bound.
-        let mut order: Vec<&Literal> = rule.body.iter().filter(|l| !l.negated).collect();
-        order.extend(rule.body.iter().filter(|l| l.negated));
+        // Positive literals first, in the rule's order, so the premises of a proof come out in that
+        // order too and every variable a negated literal needs is already bound. The restricted
+        // literal stays where it is: with nested-loop joins the order does not change the cost, and
+        // it would only start to matter with indexed joins.
+        let mut order: Vec<(usize, &Literal)> = positives.iter().copied().enumerate().collect();
+        order.extend(
+            rule.body
+                .iter()
+                .filter(|literal| literal.negated)
+                .map(|literal| (usize::MAX, literal)),
+        );
         let mut frontier = vec![(Binding::new(), Vec::new(), Vec::new())];
-        for literal in order {
+        for (position, literal) in order {
             let mut next = Vec::new();
             let table = facts.get(&literal.atom.pred);
             for (binding, premises, absent) in frontier {
                 let mut any = false;
-                for tuple in table.into_iter().flat_map(BTreeMap::keys) {
+                let tuples: Box<dyn Iterator<Item = &Tuple>> = match restricted {
+                    Some((only, changed)) if only == position => Box::new(changed.iter()),
+                    _ => Box::new(table.into_iter().flat_map(BTreeMap::keys)),
+                };
+                for tuple in tuples {
                     *steps += 1;
                     if *steps > limits.max_steps {
                         return Err(InferError::BudgetExceeded {
@@ -510,7 +589,7 @@ impl Program {
                     if literal.negated {
                         break;
                     }
-                    let mut premises = premises.clone();
+                    let mut premises: Vec<(String, Tuple)> = premises.clone();
                     premises.push((literal.atom.pred.clone(), tuple.clone()));
                     next.push((extended, premises, absent.clone()));
                 }

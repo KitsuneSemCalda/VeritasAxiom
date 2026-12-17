@@ -358,3 +358,48 @@ fn only_the_server_can_mark_a_fact_as_computed() {
     assert!(computed("q(a)"));
     assert_eq!(task[0].pred(), "p");
 }
+
+fn chain(n: usize, right_recursive: bool) -> String {
+    let mut source: String = (0..n).map(|i| format!("edge({i}, {}). ", i + 1)).collect();
+    source.push_str("path(X, Y) :- edge(X, Y). ");
+    source.push_str(if right_recursive {
+        "path(X, Z) :- edge(X, Y), path(Y, Z)."
+    } else {
+        "path(X, Z) :- path(X, Y), edge(Y, Z)."
+    });
+    source
+}
+
+/// The cost of a recursive closure, in steps: the naive loop needs about 900,000 for a chain of 40
+/// (measured), semi-naive about 34,000, whichever literal holds the recursion. A regression to
+/// re-deriving from every fact blows this budget.
+#[test]
+fn a_recursive_closure_stays_within_a_semi_naive_budget() {
+    let limits = Limits { max_steps: 50_000 };
+    for right in [false, true] {
+        let program = Program::parse(&chain(40, right)).unwrap();
+        let model = program
+            .solve(limits)
+            .unwrap_or_else(|e| panic!("right={right}: {e}"));
+        assert_eq!(model.query("path(X, Y)").unwrap().len(), 40 * 41 / 2);
+        // The same program under the same budget is out of reach for the textbook loop.
+        assert!(
+            program.solve_naive(limits, &[]).is_err(),
+            "the comparison lost its point"
+        );
+    }
+}
+
+/// The proof of a fact found by a delta pass lists its premises in the rule's order, also when
+/// the recursive literal is the second one.
+#[test]
+fn premises_stay_in_rule_order_when_the_second_literal_is_the_recursive_one() {
+    let m = model(&chain(5, true));
+    let graph = m.explain("path(0, 5)").unwrap().unwrap();
+    let root = &graph.nodes[graph.root];
+    let Basis::Rule { premises, .. } = &root.basis else {
+        panic!("derived");
+    };
+    assert_eq!(graph.nodes[premises[0]].fact, "edge(0, 1)");
+    assert_eq!(graph.nodes[premises[1]].fact, "path(1, 5)");
+}

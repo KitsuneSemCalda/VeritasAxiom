@@ -285,6 +285,24 @@ proptest! {
         }
     }
 
+    /// Semi-naive evaluation derives exactly the facts the textbook loop does, with negation too,
+    /// and never needs more of the budget.
+    #[test]
+    fn semi_naive_equals_naive(rules in program(true), steps in 0u64..3_000) {
+        let Ok(parsed) = Program::parse(&render(&rules)) else { return Ok(()) };
+        let limits = Limits { max_steps: 5_000_000 };
+        let naive = parsed.solve_naive(limits, &[]).unwrap();
+        let fast = parsed.solve(limits).unwrap();
+        for pred in 0..ARITY.len() {
+            prop_assert_eq!(query_all(&fast, pred), query_all(&naive, pred), "predicate p{} in\n{}", pred, render(&rules));
+        }
+        // Under any smaller budget the fast evaluation fails only if the naive one does.
+        let small = Limits { max_steps: steps };
+        if parsed.solve_naive(small, &[]).is_ok() {
+            prop_assert!(parsed.solve(small).is_ok(), "needed more steps than the naive loop under {steps}\n{}", render(&rules));
+        }
+    }
+
     /// A tiny budget is an error, never a hang or a partial model.
     #[test]
     fn a_small_budget_fails_cleanly(rules in program(false), steps in 0u64..40) {

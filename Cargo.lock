@@ -90,6 +90,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "chacha20"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "rand_core",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -384,6 +395,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+ "rand_core",
 ]
 
 [[package]]
@@ -610,6 +622,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags",
+ "chacha20",
+ "core_detect",
+ "num-traits",
+ "rand",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -623,6 +651,31 @@ name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+
+[[package]]
+name = "rand"
+version = "0.10.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
+dependencies = [
+ "getrandom",
+ "rand_core",
+]
+
+[[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core",
+]
 
 [[package]]
 name = "ref-cast"
@@ -643,6 +696,12 @@ dependencies = [
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rmcp"
@@ -1027,6 +1086,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1074,6 +1139,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "veritas-calc"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "thiserror",
 ]
 
@@ -1081,6 +1147,7 @@ dependencies = [
 name = "veritas-classify"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde_json",
  "thiserror",
  "veritas-infer",
@@ -1090,6 +1157,7 @@ dependencies = [
 name = "veritas-constitution"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "sha2 0.10.9",
  "tempfile",
  "thiserror",
@@ -1100,6 +1168,7 @@ dependencies = [
 name = "veritas-docs"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde-saphyr",
  "serde_json",
  "tempfile",
@@ -1110,6 +1179,7 @@ dependencies = [
 name = "veritas-engine"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rmcp",
  "schemars",
  "serde",
@@ -1127,6 +1197,7 @@ dependencies = [
 name = "veritas-infer"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "thiserror",
 ]
 
@@ -1134,6 +1205,7 @@ dependencies = [
 name = "veritas-knowledge"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rmcp",
  "schemars",
  "serde",
@@ -1148,6 +1220,7 @@ dependencies = [
 name = "veritas-library"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "rusqlite",
  "serde_json",
  "tempfile",

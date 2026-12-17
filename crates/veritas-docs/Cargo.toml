@@ -15,5 +15,8 @@ serde-saphyr = { workspace = true, features = ["deserialize"] }
 tempfile.workspace = true
 
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,285 @@
+//! Property tests for the inference engine: the parser never panics, the solver agrees with an
+//! independent reference evaluator on positive programs, and every answer has a coherent proof.
+
+use std::collections::BTreeSet;
+
+use proptest::prelude::*;
+use veritas_infer::{InferError, Limits, Program, Value, parse_query_atom};
+
+const ARITY: [usize; 3] = [1, 2, 2];
+const CONSTS: u8 = 4;
+const VARS: u8 = 3;
+
+#[derive(Clone, Debug)]
+enum Term {
+    C(u8),
+    V(u8),
+}
+
+#[derive(Clone, Debug)]
+struct Atom {
+    pred: usize,
+    args: Vec<Term>,
+    negated: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Rule {
+    head: Atom,
+    body: Vec<Atom>,
+}
+
+fn term() -> impl Strategy<Value = Term> {
+    prop_oneof![(0..CONSTS).prop_map(Term::C), (0..VARS).prop_map(Term::V)]
+}
+
+fn atom(negated: bool) -> impl Strategy<Value = Atom> {
+    (0..ARITY.len()).prop_flat_map(move |pred| {
+        proptest::collection::vec(term(), ARITY[pred]).prop_map(move |args| Atom {
+            pred,
+            args,
+            negated,
+        })
+    })
+}
+
+fn render_atom(atom: &Atom) -> String {
+    let args: Vec<String> = atom
+        .args
+        .iter()
+        .map(|t| match t {
+            Term::C(n) => format!("c{n}"),
+            Term::V(n) => format!("V{n}"),
+        })
+        .collect();
+    let not = if atom.negated { "not " } else { "" };
+    format!("{not}p{}({})", atom.pred, args.join(", "))
+}
+
+fn render(rules: &[Rule]) -> String {
+    rules
+        .iter()
+        .map(|rule| {
+            if rule.body.is_empty() {
+                format!("{}.\n", render_atom(&rule.head))
+            } else {
+                let body: Vec<String> = rule.body.iter().map(render_atom).collect();
+                format!("{} :- {}.\n", render_atom(&rule.head), body.join(", "))
+            }
+        })
+        .collect()
+}
+
+fn vars_of(atoms: &[Atom]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for atom in atoms.iter().filter(|a| !a.negated) {
+        for term in &atom.args {
+            if let Term::V(n) = term
+                && !out.contains(n)
+            {
+                out.push(*n);
+            }
+        }
+    }
+    out
+}
+
+/// Replace variables the positive body does not bind with constants, so the rule is safe.
+fn bind(atom: &mut Atom, bound: &[u8]) {
+    for term in &mut atom.args {
+        if let Term::V(n) = term
+            && !bound.contains(n)
+        {
+            *term = Term::C(*n % CONSTS);
+        }
+    }
+}
+
+fn rule(allow_negation: bool) -> impl Strategy<Value = Rule> {
+    let literal = if allow_negation {
+        prop_oneof![3 => atom(false), 1 => atom(true)].boxed()
+    } else {
+        atom(false).boxed()
+    };
+    (atom(false), proptest::collection::vec(literal, 0..4)).prop_map(|(mut head, mut body)| {
+        // Put positive literals first so negated ones are checked against bound variables.
+        body.sort_by_key(|a| a.negated);
+        let bound = vars_of(&body);
+        for atom in body.iter_mut().filter(|a| a.negated) {
+            bind(atom, &bound);
+        }
+        bind(&mut head, &bound);
+        Rule { head, body }
+    })
+}
+
+fn program(allow_negation: bool) -> impl Strategy<Value = Vec<Rule>> {
+    proptest::collection::vec(rule(allow_negation), 1..9)
+}
+
+type Fact = (usize, Vec<u8>);
+
+/// Naive positive Datalog: repeat every rule over every substitution until nothing is new.
+fn reference(rules: &[Rule]) -> BTreeSet<Fact> {
+    fn walk(
+        body: &[Atom],
+        at: usize,
+        env: &mut [Option<u8>; 3],
+        facts: &BTreeSet<Fact>,
+        out: &mut Vec<[Option<u8>; 3]>,
+    ) {
+        let Some(atom) = body.get(at) else {
+            out.push(*env);
+            return;
+        };
+        for (pred, tuple) in facts {
+            if *pred != atom.pred {
+                continue;
+            }
+            let saved = *env;
+            let fits = atom.args.iter().zip(tuple).all(|(term, value)| match term {
+                Term::C(c) => c == value,
+                Term::V(v) => match env[usize::from(*v)] {
+                    Some(bound) => bound == *value,
+                    None => {
+                        env[usize::from(*v)] = Some(*value);
+                        true
+                    }
+                },
+            });
+            if fits {
+                walk(body, at + 1, env, facts, out);
+            }
+            *env = saved;
+        }
+    }
+    let mut facts = BTreeSet::new();
+    loop {
+        let before = facts.len();
+        for rule in rules {
+            let mut found = Vec::new();
+            walk(&rule.body, 0, &mut [None; 3], &facts, &mut found);
+            for env in found {
+                let tuple = rule
+                    .head
+                    .args
+                    .iter()
+                    .map(|t| match t {
+                        Term::C(c) => *c,
+                        Term::V(v) => env[usize::from(*v)].expect("safe rule"),
+                    })
+                    .collect();
+                facts.insert((rule.head.pred, tuple));
+            }
+        }
+        if facts.len() == before {
+            return facts;
+        }
+    }
+}
+
+fn constant(value: &Value) -> u8 {
+    match value {
+        Value::Sym(s) => s.trim_start_matches('c').parse().unwrap(),
+        other => panic!("unexpected value {other:?}"),
+    }
+}
+
+fn query_all(model: &veritas_infer::Model, pred: usize) -> BTreeSet<Fact> {
+    let names = ["A", "B"];
+    let args: Vec<&str> = names[..ARITY[pred]].to_vec();
+    let query = format!("p{pred}({})", args.join(", "));
+    model
+        .query(&query)
+        .unwrap()
+        .iter()
+        .map(|binding| (pred, args.iter().map(|n| constant(&binding[*n])).collect()))
+        .collect()
+}
+
+fn ground(fact: &Fact) -> String {
+    let args: Vec<String> = fact.1.iter().map(|c| format!("c{c}")).collect();
+    format!("p{}({})", fact.0, args.join(", "))
+}
+
+/// Every proof must name the fact it proves, and every cited premise must itself hold.
+fn check_proof(model: &veritas_infer::Model, proof: &veritas_infer::Proof, depth: usize) {
+    assert!(depth < 200, "proof is suspiciously deep");
+    assert!(
+        model.explain(&proof.fact).unwrap().is_some(),
+        "{} is cited but does not hold",
+        proof.fact
+    );
+    for premise in &proof.premises {
+        check_proof(model, premise, depth + 1);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parsing_arbitrary_text_never_panics(text in "\\PC{0,200}") {
+        let _ = Program::parse(&text);
+    }
+
+    #[test]
+    fn parsing_token_soup_never_panics(text in "[a-zA-Z_0-9(),.:%\"\\\\ \\n\\t-]{0,160}") {
+        if let Ok(program) = Program::parse(&text) {
+            let _ = program.solve(Limits { max_steps: 5_000 });
+        }
+        let _ = parse_query_atom(&text);
+    }
+
+    #[test]
+    fn querying_a_model_with_arbitrary_text_never_panics(text in "\\PC{0,80}") {
+        let model = Program::parse("p0(c0). p1(c0, c1).").unwrap().solve(Limits::default()).unwrap();
+        let _ = model.query(&text);
+        let _ = model.explain(&text);
+    }
+
+    /// On positive programs the model is exactly the least fixpoint an independent evaluator finds.
+    #[test]
+    fn positive_programs_match_the_reference_evaluator(rules in program(false)) {
+        let source = render(&rules);
+        let parsed = Program::parse(&source);
+        prop_assert!(parsed.is_ok(), "a safe positive program was refused: {:?}\n{}", parsed.err(), source);
+        let model = parsed.unwrap().solve(Limits { max_steps: 2_000_000 }).unwrap();
+        let expected = reference(&rules);
+        for pred in 0..ARITY.len() {
+            let got = query_all(&model, pred);
+            let want: BTreeSet<Fact> = expected.iter().filter(|f| f.0 == pred).cloned().collect();
+            prop_assert_eq!(got, want, "predicate p{} in\n{}", pred, source);
+        }
+    }
+
+    /// With negation: either a clean refusal or a model whose every answer has a sound proof.
+    #[test]
+    fn programs_with_negation_have_coherent_proofs(rules in program(true)) {
+        let source = render(&rules);
+        let Ok(parsed) = Program::parse(&source) else { return Ok(()) };
+        let Ok(model) = parsed.solve(Limits { max_steps: 2_000_000 }) else { return Ok(()) };
+        for pred in 0..ARITY.len() {
+            for fact in query_all(&model, pred) {
+                let proof = model.explain(&ground(&fact)).unwrap();
+                prop_assert!(proof.is_some(), "{} is an answer without a proof in\n{}", ground(&fact), source);
+                let proof = proof.unwrap();
+                prop_assert_eq!(&proof.fact, &ground(&fact));
+                check_proof(&model, &proof, 0);
+                // A negated premise recorded as absent must really be absent.
+                for absent in &proof.absent {
+                    prop_assert!(model.explain(absent).unwrap().is_none(), "{absent} is both absent and derived");
+                }
+            }
+        }
+    }
+
+    /// A tiny budget is an error, never a hang or a partial model.
+    #[test]
+    fn a_small_budget_fails_cleanly(rules in program(false), steps in 0u64..40) {
+        match Program::parse(&render(&rules)).unwrap().solve(Limits { max_steps: steps }) {
+            Ok(_) | Err(InferError::BudgetExceeded { .. }) => {}
+            Err(other) => prop_assert!(false, "unexpected error {other}"),
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "veritas-knowledge": {
+      "command": "./target/debug/veritas-knowledge",
+      "args": [
+        "--constitution", "${VERITAS_CONSTITUTION}",
+        "--manifest", "${VERITAS_MANIFEST}"
+      ]
+    }
+  }
+}

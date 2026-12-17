@@ -44,6 +44,10 @@ Agent-specific install helpers cover Claude Code and Codex only.
 Backward chaining answers a query by unification and backtracking and returns the proof trace.
 Forward chaining derives everything derivable from the facts, used for conformance checks.
 
+Implemented in `veritas-infer`: bottom-up evaluation per stratum, safety and stratification checked at
+parse time, a step budget, proof traces for every derived fact. Backward chaining is not
+implemented; queries are answered from the computed model.
+
 Termination: depth-first backward chaining can loop on left-recursive rules, and forward chaining
 is only guaranteed to terminate without function symbols (Datalog). So the first version is
 Datalog-style (no function symbols, stratified negation) with a step budget on every query;

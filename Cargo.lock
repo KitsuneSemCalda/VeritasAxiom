@@ -1006,6 +1006,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "veritas-infer"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "veritas-knowledge"
 version = "0.1.0"
 dependencies = [

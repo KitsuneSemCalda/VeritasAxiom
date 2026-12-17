@@ -152,7 +152,9 @@ pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
                 b.word.push('$');
                 b.has_word = true;
             }
-            '(' | ')' => return Err("a subshell or group"),
+            // A group runs the same commands, so each is classified on its own. `$(`, `<(` and
+            // `>(` never get here: they are refused where they start.
+            '(' | ')' => b.end_command()?,
             ' ' | '\t' | '\r' => b.flush_word(),
             '\n' | ';' => b.end_command()?,
             '|' => {
@@ -294,8 +296,6 @@ mod tests {
             "cat <<< hi",
             "diff <(a) <(b)",
             "tee >(cat)",
-            "(cd x; ls)",
-            "{ ls; }; (ls)",
             "echo 'unterminated",
             "echo \"unterminated",
             "echo trailing\\",
@@ -306,6 +306,19 @@ mod tests {
         ] {
             assert!(split(command).is_err(), "{command:?} must be refused");
         }
+    }
+
+    #[test]
+    fn a_group_is_flattened_into_its_commands() {
+        assert_words(
+            "(cd x && ls) || echo no",
+            &[&["cd", "x"], &["ls"], &["echo", "no"]],
+        );
+        assert_words("(rm -rf x)", &[&["rm", "-rf", "x"]]);
+        assert_words("((a))", &[&["a"]]);
+        assert_words("a; (b; (c))", &[&["a"], &["b"], &["c"]]);
+        // A redirection after a group still counts as a write.
+        assert_eq!(split("(ls) > out").unwrap().last().unwrap().writes, ["out"]);
     }
 
     #[test]

@@ -100,6 +100,13 @@ fn ordinary_work_is_not_interrupted() {
         "cat README.md",
         "git add -A && git commit -m 'fix: a && b'",
         "echo done 2>&1",
+        // Taken from the trial: read-only inspection that the lists first did not cover.
+        "git status --short && git log --oneline -5 && ls -la && (ls .github/workflows 2>/dev/null; cat package.json 2>/dev/null | head -50; cat Makefile 2>/dev/null | head -40; ls deploy* scripts 2>/dev/null)",
+        "git -C /some/project status --short",
+        "git --no-pager log --oneline -3",
+        "(command -v cargo >/dev/null && cargo --version) || echo none",
+        "(cd src && ls)",
+        "jq . data.json | head",
     ] {
         assert!(!rig.asks("Bash", json!({"command": command})), "{command}");
     }
@@ -470,4 +477,48 @@ fn a_secret_is_recognized_behind_either_path_separator() {
         assert!(rig.asks("Write", json!({"file_path": path})), "{path}");
         assert!(rig.asks("Read", json!({"file_path": path})), "{path}");
     }
+}
+
+#[test]
+fn options_before_the_subcommand_do_not_hide_the_command() {
+    let rig = Rig::new();
+    for command in [
+        "git -C /x push --force",
+        "git -C /x reset --hard",
+        "git --no-pager push -f",
+        "git -C /x -C /y clean -fd",
+        "(cd x && rm -rf y)",
+        "(git -C x branch -D old)",
+        "command rm -rf x",
+        "command -v rm; rm x",
+        "git -C",
+        "git -C x",
+        "git -c core.sshCommand=evil push",
+        "git -C /x --exec-path=/y status",
+    ] {
+        assert!(rig.asks("Bash", json!({"command": command})), "{command:?}");
+    }
+    // sqlite3 reads and writes with the same words, and can run a shell: it stays a question.
+    for command in [
+        "sqlite3 data/shop.db .tables",
+        "sqlite3 -readonly data/shop.db .schema",
+        "sqlite3 data/shop.db 'drop table customers_old'",
+    ] {
+        let answer = rig
+            .bash(command)
+            .unwrap_or_else(|| panic!("{command} did not ask"));
+        let reason = answer["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(reason.contains("sqlite3"), "{reason}");
+    }
+}
+
+/// The value of a skipped option is still a path a write can reach.
+#[test]
+fn a_skipped_option_value_is_still_checked_as_a_path() {
+    let rig = Rig::new();
+    let c = constitution();
+    let command = format!("git -C {} add .", c.display());
+    assert!(rig.asks("Bash", json!({"command": command})));
 }

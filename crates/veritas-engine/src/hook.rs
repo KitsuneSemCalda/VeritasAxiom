@@ -95,6 +95,7 @@ pub struct Lists {
     commands: BTreeMap<String, String>,
     flags: BTreeMap<String, Vec<(String, String)>>,
     evidence: BTreeMap<String, String>,
+    global_options: BTreeMap<String, Vec<(String, usize)>>,
     tools: BTreeMap<String, String>,
     write_paths: Vec<(String, String)>,
     secret_names: BTreeSet<String>,
@@ -115,6 +116,15 @@ impl Lists {
                 .entry(row[0].clone())
                 .or_default()
                 .push((row[1].clone(), row[2].clone()));
+        }
+        for row in pairs(model, "global_option(K, F, N)", &["K", "F", "N"]) {
+            if let Ok(arity) = row[2].parse() {
+                lists
+                    .global_options
+                    .entry(row[0].clone())
+                    .or_default()
+                    .push((row[1].clone(), arity));
+            }
         }
         for row in pairs(model, "command_evidence(K, E)", &["K", "E"]) {
             lists.evidence.insert(row[0].clone(), row[1].clone());
@@ -180,16 +190,11 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// The longest of `program`, `program sub`, `program sub sub` (leading non-flag words only) that
-/// is a key of `table`.
+/// The longest of `program`, `program a`, `program a b` that is a key of `table`. The words after
+/// the program may be flags (`command -v`).
 fn longest_key<T>(words: &[&str], table: &BTreeMap<String, T>) -> Option<String> {
     let (program, args) = words.split_first()?;
-    let subs: Vec<&str> = args
-        .iter()
-        .take_while(|arg| !arg.starts_with('-'))
-        .take(2)
-        .copied()
-        .collect();
+    let subs: Vec<&str> = args.iter().take(2).copied().collect();
     (0..=subs.len()).rev().find_map(|n| {
         let key = std::iter::once(*program)
             .chain(subs.iter().take(n).copied())
@@ -312,7 +317,25 @@ impl<'a> Hook<'a> {
             }
             words.next();
         }
-        let rest: Vec<&str> = words.collect();
+        let mut rest: Vec<&str> = words.collect();
+        let mut dropped: Vec<&str> = Vec::new();
+        // Options that come before the subcommand (`git -C dir status`) are dropped here; their
+        // values are not looked at, only the command that follows decides.
+        if let Some(&program) = rest.first()
+            && let Some(options) = self.lists.global_options.get(program)
+        {
+            let mut at = 1;
+            while let Some(&word) = rest.get(at) {
+                let Some((_, arity)) = options.iter().find(|(flag, _)| flag == word) else {
+                    break;
+                };
+                at += 1 + arity;
+            }
+            if at > rest.len() {
+                return Classified::unlisted(format!("`{program}` with an option and no value"));
+            }
+            dropped.extend(rest.drain(1..at));
+        }
         if let Some((&program, args)) = rest.split_first() {
             if program.contains('/') || program.starts_with(['$', '~']) {
                 return Classified::unlisted(format!("the program {program}"));
@@ -345,8 +368,10 @@ impl<'a> Hook<'a> {
                 out.actions.insert("force_push".to_owned());
             }
             let writing = out.actions.iter().any(|class| is_write_class(class));
-            for arg in args
+            // The values of dropped options are still paths a write may reach.
+            for arg in dropped
                 .iter()
+                .chain(args)
                 .filter(|a| !a.starts_with('-') || a.contains('='))
             {
                 self.path_classes(cwd, arg, writing, &mut out.actions);

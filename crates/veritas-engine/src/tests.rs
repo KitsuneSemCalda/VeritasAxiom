@@ -182,3 +182,37 @@ fn a_constitution_without_rules_builds_an_empty_model() {
     let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
     assert!(model.query("anything(X)").unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn calc_returns_exact_results_and_refuses_bad_calls() {
+    let (server, _keep) = server();
+    let run = |function: &str, args: &[&str]| {
+        server.calc(Parameters(CalcArgs {
+            function: function.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        }))
+    };
+    assert_eq!(
+        text(&run("decimal.add", &["0.1", "0.2"]).await.unwrap()),
+        json!({"result": ["0.3"]})
+    );
+    assert_eq!(
+        text(
+            &run("money.allocate", &["100.00 BRL", "1", "1", "1"])
+                .await
+                .unwrap()
+        ),
+        json!({"result": ["33.34 BRL", "33.33 BRL", "33.33 BRL"]})
+    );
+    assert!(run("decimal.div", &["1", "0", "2", "down"]).await.is_err());
+    assert!(run("nope", &[]).await.is_err());
+    assert!(run("money.add", &["1.00 BRL", "1.00 USD"]).await.is_err());
+}
+
+#[test]
+fn the_instructions_list_every_calc_function() {
+    let text = instructions();
+    for (name, _) in veritas_calc::FUNCTIONS {
+        assert!(text.contains(name), "{name} missing from the instructions");
+    }
+}

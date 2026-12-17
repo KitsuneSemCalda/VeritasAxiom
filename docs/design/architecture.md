@@ -29,7 +29,7 @@ Agent-specific install helpers cover Claude Code and Codex only.
 | `veritas-constitution` | loads `.constitution/*.md` as typed rules; never written by the agent |
 | `veritas-library` | knowledge library: markdown source of truth, SQLite FTS5 index (rebuildable), single-writer actor |
 | `veritas-infer` | Prolog-like engine, backward and forward chaining, proof trace |
-| `veritas-calc` | Haskell-like pure engine, layered: typed pure function library first, expression language on top |
+| `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates), expression language on top later |
 | `veritas-classify` | closed-answer classifier: input to skill route and risk level |
 | `veritas-knowledge`, `veritas-engine` | the two MCP server binaries |
 
@@ -124,7 +124,10 @@ reused and add the `veritas-*` crates. Git history keeps the removed code.
 - Constitution integrity: operator-kept SHA-256 manifest verified at load.
 - Two servers: `veritas-knowledge` and `veritas-engine`.
 - Inference: backward and forward chaining, Datalog-style first (revisit with a concrete rule that does not fit).
-- Calc: pure function library first, expression language layered on top.
+- Calc: pure function library first, expression language layered on top. Own `i128` decimal with
+  scale at most 18 (no float, no dependency); called by name with text arguments. The step budget
+  is not needed yet: every function is bounded by its input (lists and business-day counts are
+  capped), and it comes back with the expression language.
 - Stack-agnostic core; stack packs are optional content.
 - Agent writes: library writable with attribution; constitution read-only.
 - Clients: Claude Code, Codex, generic MCP.

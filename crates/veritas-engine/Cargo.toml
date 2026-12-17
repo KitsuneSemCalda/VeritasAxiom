@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+veritas-calc.workspace = true
 veritas-constitution.workspace = true
 veritas-infer.workspace = true
 rmcp.workspace = true

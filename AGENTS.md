@@ -181,8 +181,9 @@ optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constit
 `.constitution/` markdown, refuses anything that does not match `MANIFEST.sha256`, extracts the
 `veritas` fenced blocks, manifest kept outside the tree) and `veritas-knowledge` (stdio MCP server,
 one read-only tool `constitution_get`, refuses to start on a manifest mismatch) `veritas-infer` (Datalog engine: stratified negation, step budget, proof traces, no IO) and
-`veritas-engine` (stdio MCP server: tools `infer` and `infer_explain` over the rules in the
-constitution's `veritas` blocks; refuses to start on a bad manifest, an invalid block or an
+`veritas-calc` (pure exact decimals, money, dates, aggregates; no IO, no clock, no floats) and
+`veritas-engine` (stdio MCP server: tools `infer`, `infer_explain` and `calc`, over the rules in
+the constitution's `veritas` blocks; refuses to start on a bad manifest, an invalid block or an
 exhausted budget) exist. The other
 crates in the design are not written yet; do not stub them as empty public surface. Not yet ported
 from ai-memory because they depend on its domain types: `git.rs`, `markdown.rs`, `okf_index.rs`,

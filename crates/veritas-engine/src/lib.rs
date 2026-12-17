@@ -1,4 +1,5 @@
-//! The `veritas-engine` MCP server: inference over the rules in the verified constitution.
+//! The `veritas-engine` MCP server: inference over the rules in the verified constitution, and
+//! exact calculations.
 //!
 //! The rules come from the constitution's ```` ```veritas ```` blocks. The program is checked and
 //! solved once at startup, and the server refuses to start if any block is invalid or the step
@@ -76,6 +77,16 @@ pub struct ExplainArgs {
     pub fact: String,
 }
 
+/// Arguments of `calc`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CalcArgs {
+    /// Function name such as `decimal.add`; the server instructions list them all.
+    pub function: String,
+    /// Arguments as text, for example `["1.10", "2.20"]`.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 /// MCP server over a solved [`Model`].
 #[derive(Clone)]
 pub struct EngineServer {
@@ -83,6 +94,18 @@ pub struct EngineServer {
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
+}
+
+fn instructions() -> String {
+    let mut text = String::from(
+        "Read-only inference over the VeritasAxiom constitution rules. `infer` answers queries, \
+         `infer_explain` shows why a fact holds. `calc` runs exact calculations; functions \
+         (arguments are text; rounding modes are half_up, half_even, down):\n",
+    );
+    for (name, shape) in veritas_calc::FUNCTIONS {
+        text.push_str(&format!("- {name} {shape}\n"));
+    }
+    text
 }
 
 fn proof_json(proof: &Proof) -> Json {
@@ -174,6 +197,28 @@ impl EngineServer {
             None => json_result(&json!({"holds": false})),
         }
     }
+
+    #[tool(
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
+        description = "Exact, deterministic calculation: decimals, lists, money and dates, with \
+        no floating point. Pass a function name from the server instructions and its arguments \
+        as text, e.g. function `decimal.add` with args [`0.1`, `0.2`]. Returns {result: [...]}; \
+        an invalid call is an error, never a rounded guess. Use this instead of doing arithmetic \
+        or date math yourself."
+    )]
+    async fn calc(
+        &self,
+        Parameters(args): Parameters<CalcArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = veritas_calc::call(&args.function, &args.args)
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        json_result(&json!({ "result": result }))
+    }
 }
 
 #[tool_handler]
@@ -184,10 +229,7 @@ impl ServerHandler for EngineServer {
         implementation.version = env!("CARGO_PKG_VERSION").into();
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(implementation)
-            .with_instructions(
-                "Read-only inference over the VeritasAxiom constitution rules. `infer` answers \
-                 queries, `infer_explain` shows why a fact holds.",
-            )
+            .with_instructions(instructions())
     }
 }
 

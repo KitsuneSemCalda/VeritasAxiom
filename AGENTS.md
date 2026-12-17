@@ -213,7 +213,7 @@ seen running on a remote.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --no-fail-fast
 ```
 
 Rust edition 2024, toolchain pinned in `rust-toolchain.toml` (1.95, what CI runs). A system Rust

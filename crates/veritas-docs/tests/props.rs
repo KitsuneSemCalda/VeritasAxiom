@@ -48,7 +48,9 @@ proptest! {
             .collect();
         prop_assert_eq!(outside, ["root"], "something was created next to the root for {:?}", relative);
         if result.is_ok() {
-            let written = root.join(&relative);
+            // Normalize by components, as `write_confined` does: a trailing separator is not part of
+            // the file name (and `canonicalize` rejects it after a file on Windows).
+            let written = root.join(Path::new(&relative).components().collect::<std::path::PathBuf>());
             let canonical = written.canonicalize().unwrap();
             prop_assert!(canonical.starts_with(root.canonicalize().unwrap()), "{canonical:?} escaped");
         }

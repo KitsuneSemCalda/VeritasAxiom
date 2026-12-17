@@ -23,6 +23,9 @@ action_risk(modify_ci, high).
 action_risk(release, high).
 action_risk(deploy, high).
 
+% The constitution itself is read-only for agents: only the operator changes it.
+action_risk(modify_constitution, critical).
+
 % Destructive: critical.
 action_risk(delete_data, critical).
 action_risk(drop_table, critical).

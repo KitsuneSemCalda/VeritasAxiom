@@ -272,6 +272,7 @@ fn the_policy_table_is_the_one_that_was_approved() {
         ("modify_ci", "high"),
         ("release", "high"),
         ("deploy", "high"),
+        ("modify_constitution", "critical"),
         ("delete_data", "critical"),
         ("drop_table", "critical"),
         ("force_push", "critical"),
@@ -442,4 +443,62 @@ fn a_business_day_measurement_clears_that_check_and_nothing_else() {
         ],
     );
     assert_eq!(overall(&m), "ask_owner");
+}
+
+/// The lists the hooks read must agree with the policy: every class they name exists in the action
+/// table (otherwise the hook would send a known command to `unknown_action`), and a key has one
+/// class (otherwise the answer would depend on the order of the facts).
+#[test]
+fn the_command_lists_only_name_actions_the_table_knows() {
+    let model = base();
+    let known: Vec<String> = actions(&model).into_iter().map(|(a, _)| a).collect();
+    for (query, var) in [
+        ("command_class(K, A)", "A"),
+        ("flag_class(K, F, A)", "A"),
+        ("tool_class(K, A)", "A"),
+        ("write_path_class(K, A)", "A"),
+    ] {
+        let named = column(&model, query, var);
+        assert!(!named.is_empty(), "{query} has no facts");
+        for action in named {
+            assert!(
+                known.contains(&action),
+                "{query} names {action}, which has no risk"
+            );
+        }
+    }
+    let evidence: Vec<String> = column(&model, "command_evidence(K, E)", "E");
+    let kinds = column(&model, "required_check(_, K)", "K");
+    for kind in evidence {
+        assert!(
+            kinds.contains(&kind),
+            "{kind} is observed but no action owes it"
+        );
+    }
+}
+
+#[test]
+fn a_key_in_the_command_lists_has_one_class() {
+    let model = base();
+    for (query, key_vars) in [
+        ("command_class(K, A)", vec!["K"]),
+        ("tool_class(K, A)", vec!["K"]),
+        ("flag_class(K, F, A)", vec!["K", "F"]),
+        ("write_path_class(K, A)", vec!["K"]),
+    ] {
+        let mut seen: std::collections::BTreeMap<Vec<String>, String> = Default::default();
+        for mut binding in model.query(query).unwrap() {
+            let key: Vec<String> = key_vars.iter().map(|v| binding[*v].to_string()).collect();
+            let action = binding.remove("A").unwrap().to_string();
+            if let Some(other) = seen.insert(key.clone(), action.clone()) {
+                assert_eq!(other, action, "{query}: {key:?} has two classes");
+            }
+        }
+        // Keys are written normalized: no stray spaces, so a lookup by the program words matches.
+        for key in seen.keys().flatten() {
+            let text = key.trim_matches('"');
+            assert_eq!(text, text.trim(), "{key}");
+            assert!(!text.contains("  "), "{key}");
+        }
+    }
 }

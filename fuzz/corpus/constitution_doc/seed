@@ -1,0 +1,15 @@
+# Rules
+
+```veritas
+parent(a, b).
+```
+
+````text
+```veritas
+fake(a).
+```
+````
+
+~~~veritas
+rule(c).
+~~~

@@ -193,6 +193,21 @@ actor were replaced by the library's own word quoting and a `Mutex`.
 were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny) has not been
 seen running on a remote.
 
+## Testing layers
+
+- Unit tests live beside the code. Every engine crate also has `tests/props.rs`: property tests
+  (proptest, stable toolchain) for no-panic on arbitrary input, algebraic laws, differential checks
+  against an independent oracle, and invariants. They run inside `cargo test`.
+- `crates/veritas-knowledge/tests/e2e.rs` and `crates/veritas-engine/tests/e2e.rs` start the real
+  binaries and speak MCP over stdio through `tests/common/mod.rs` (standard library only). They cover
+  startup refusals, full call flows, hostile tool arguments, malformed JSON-RPC, random call
+  sequences against a model, and protocol answers compared with direct library calls.
+- `fuzz/` holds `cargo-fuzz` targets (nightly, Linux or macOS, outside the workspace):
+  `cargo +nightly fuzz run <target>` from the repository root. `.github/workflows/fuzz.yml` runs each
+  target for a short time on pull requests. Seed inputs are in `fuzz/corpus/`.
+- A fuzz or property failure is a bug to fix with a regression test, not a case to filter out of the
+  generator, unless the generator itself was wrong (say so in the commit).
+
 ## Commands
 
 ```bash

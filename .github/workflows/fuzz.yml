@@ -1,0 +1,48 @@
+name: fuzz
+
+# Short smoke run on every pull request that touches the code; a longer run on demand.
+# A failing run prints the crashing input as base64: save it to a file and replay it with
+#   cargo +nightly fuzz run <target> <file>
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "fuzz/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/fuzz.yml"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target"
+        default: "600"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - infer_program
+          - calc_call
+          - frontmatter
+          - classify_text
+          - library_entry
+          - library_query
+          - constitution_doc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - name: fuzz ${{ matrix.target }}
+        run: >
+          cargo +nightly fuzz run ${{ matrix.target }}
+          -- -max_total_time=${{ github.event.inputs.seconds || '45' }} -rss_limit_mb=3000

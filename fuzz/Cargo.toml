@@ -1,0 +1,71 @@
+[package]
+name = "veritas-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Its own workspace root: the fuzz crate needs nightly and a C++ compiler, so it stays out of the
+# main workspace and out of `cargo test --workspace`.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3"
+veritas-calc = { path = "../crates/veritas-calc" }
+veritas-classify = { path = "../crates/veritas-classify" }
+veritas-constitution = { path = "../crates/veritas-constitution" }
+veritas-docs = { path = "../crates/veritas-docs" }
+veritas-infer = { path = "../crates/veritas-infer" }
+veritas-library = { path = "../crates/veritas-library" }
+
+[[bin]]
+name = "infer_program"
+path = "fuzz_targets/infer_program.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "calc_call"
+path = "fuzz_targets/calc_call.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frontmatter"
+path = "fuzz_targets/frontmatter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "classify_text"
+path = "fuzz_targets/classify_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "library_entry"
+path = "fuzz_targets/library_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "library_query"
+path = "fuzz_targets/library_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "constitution_doc"
+path = "fuzz_targets/constitution_doc.rs"
+test = false
+doc = false
+bench = false

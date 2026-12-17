@@ -1,0 +1,5 @@
+parent(alice, bob).
+parent(bob, carol).
+ancestor(X, Y) :- parent(X, Y).
+ancestor(X, Z) :- ancestor(X, Y), parent(Y, Z).
+lone(X) :- parent(X, _), not ancestor(_, X).

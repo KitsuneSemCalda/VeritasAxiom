@@ -9,7 +9,9 @@ here so a human can see why a rule exists; the rules are what decide.
 2. **The classifier is a hint.** Keyword routing guesses a skill and a risk level from wording. It
    never alone authorizes a destructive, financial or personal-data action.
 3. **Claims are not proof.** Facts an agent supplies about its task are claims, labelled with a source
-   the server cannot verify. No claim can satisfy a rule that needs a human.
+   the server cannot verify. No claim can satisfy a rule that needs a human. Evidence and
+   measurements can only reduce the checks an action still owes; the wording of a request can only
+   raise the level of care, never lower it.
 4. **Fail closed.** An action this constitution does not know is treated as needing a human.
 5. **Read-only for agents.** Agents cannot change this constitution; the operator changes it in git
    and regenerates its manifest. Knowledge an agent proposes waits in quarantine until approved.
@@ -25,8 +27,14 @@ are the only door through which task facts enter the rules.
   `PARANOID_ROUTING`).
 - `has_evidence(Kind)`: a verification the agent says it has done (see `VERIFICATION`). The `source`
   label of the fact says where the claim comes from.
+- `text_risk(Level)`: the level the keyword classifier found in the request text. The server
+  computes it in `decide`; routing is a hint and only ever raises the care taken.
+- `measured(Name, Value)`: the single result of a `calc` function the agent asked `decide` to run.
+  The server computes it exactly, but the arguments the agent chose are still claims.
 
 ```veritas
 input(planned_action, 1).
 input(has_evidence, 1).
+input(text_risk, 1).
+input(measured, 2).
 ```

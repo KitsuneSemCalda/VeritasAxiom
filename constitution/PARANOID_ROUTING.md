@@ -70,3 +70,55 @@ decision(A, allow_with_checks) :- planned_action(A), action_risk(A, high), not o
 decision(A, allow_with_checks) :- planned_action(A), action_risk(A, medium).
 decision(A, allow) :- planned_action(A), action_risk(A, low).
 ```
+
+## Combining the request text with the planned actions
+
+The wording of a request can only raise the care taken, never lower it. When the text shows more
+risk than any planned action, or when risky text comes with no planned action at all, a person
+decides. Text alone never reaches a plain `allow`: without planned actions the task owes a
+declaration of them.
+
+```veritas
+risk_outranks(critical, high).
+risk_outranks(critical, medium).
+risk_outranks(critical, low).
+risk_outranks(high, medium).
+risk_outranks(high, low).
+risk_outranks(medium, low).
+
+planned_risk(R) :- planned_action(A), action_risk(A, R).
+outranked_planned_risk(R) :- planned_risk(R), planned_risk(S), risk_outranks(S, R).
+highest_planned_risk(R) :- planned_risk(R), not outranked_planned_risk(R).
+
+has_planned_action :- planned_action(_).
+no_planned_action :- not has_planned_action.
+
+text_exceeds_actions :- text_risk(T), highest_planned_risk(R), risk_outranks(T, R).
+
+reason(text_risk_exceeds_actions) :- text_exceeds_actions.
+reason(risky_text_without_planned_actions) :- no_planned_action, text_risk(critical).
+reason(risky_text_without_planned_actions) :- no_planned_action, text_risk(high).
+
+missing_check(task, declare_planned_actions) :- no_planned_action.
+```
+
+## Overall outcome
+
+The strictest outcome among the planned actions and the text rules. The order is
+`ask_human`, then `ask_owner`, then `allow_with_checks`, then `allow`; the per-action outcomes stay
+visible, so an owner-only action next to a critical one still shows both.
+
+```veritas
+outcome_outranks(ask_human, ask_owner).
+outcome_outranks(ask_human, allow_with_checks).
+outcome_outranks(ask_human, allow).
+outcome_outranks(ask_owner, allow_with_checks).
+outcome_outranks(ask_owner, allow).
+outcome_outranks(allow_with_checks, allow).
+
+raw_outcome(O) :- decision(_, O).
+raw_outcome(ask_human) :- reason(_).
+raw_outcome(allow_with_checks) :- no_planned_action, text_risk(_).
+outranked_outcome(O) :- raw_outcome(O), raw_outcome(P), outcome_outranks(P, O).
+overall(O) :- raw_outcome(O), not outranked_outcome(O).
+```

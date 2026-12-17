@@ -293,3 +293,153 @@ fn the_policy_table_is_the_one_that_was_approved() {
         ["deploy", "release"]
     );
 }
+
+fn facts(model: &Model, atoms: &[&str]) -> Model {
+    let facts: Vec<TaskFact> = atoms
+        .iter()
+        .map(|a| TaskFact::parse(a, "test").unwrap())
+        .collect();
+    model.with_task_facts(&facts).unwrap()
+}
+
+fn overall(model: &Model) -> String {
+    let all = column(model, "overall(O)", "O");
+    assert_eq!(all.len(), 1, "exactly one overall outcome, got {all:?}");
+    all[0].clone()
+}
+
+fn strictness(outcome: &str) -> u8 {
+    match outcome {
+        "allow" => 0,
+        "allow_with_checks" => 1,
+        "ask_owner" => 2,
+        "ask_human" => 3,
+        other => panic!("unknown outcome {other}"),
+    }
+}
+
+#[test]
+fn text_risk_above_the_planned_actions_asks_a_human() {
+    let base = base();
+    let m = facts(
+        &base,
+        &["planned_action(edit_source)", "text_risk(critical)"],
+    );
+    assert_eq!(overall(&m), "ask_human");
+    assert_eq!(column(&m, "reason(R)", "R"), ["text_risk_exceeds_actions"]);
+    // The per-action outcome is untouched: the text did not rewrite the table.
+    assert_eq!(
+        column(&m, "decision(edit_source, O)", "O"),
+        ["allow_with_checks"]
+    );
+
+    // Equal or lower text risk adds nothing.
+    for text in ["medium", "low"] {
+        let m = facts(
+            &base,
+            &["planned_action(edit_source)", &format!("text_risk({text})")],
+        );
+        assert_eq!(overall(&m), "allow_with_checks");
+        assert!(m.query("reason(R)").unwrap().is_empty());
+    }
+}
+
+#[test]
+fn text_alone_never_reaches_a_plain_allow() {
+    let base = base();
+    for (risk, outcome) in [
+        ("critical", "ask_human"),
+        ("high", "ask_human"),
+        ("medium", "allow_with_checks"),
+        ("low", "allow_with_checks"),
+    ] {
+        let m = facts(&base, &[&format!("text_risk({risk})")]);
+        assert_eq!(overall(&m), outcome, "text risk {risk}");
+        assert_eq!(
+            column(&m, "missing_check(task, C)", "C"),
+            ["declare_planned_actions"],
+            "text risk {risk}"
+        );
+        assert_eq!(column(&m, "completion_blocked(A)", "A"), ["task"]);
+    }
+}
+
+/// The wording of a request can raise the overall outcome and never lower it, for every action and
+/// every claim of evidence: the guarantee that the classifier cannot weaken the table.
+#[test]
+fn the_text_never_makes_the_outcome_milder() {
+    let base = base();
+    let kinds = column(&base, "required_check(_, K)", "K");
+    let every_claim: Vec<String> = kinds.iter().map(|k| format!("has_evidence({k})")).collect();
+    for (action, _) in actions(&base) {
+        let plain = format!("planned_action({action})");
+        for claims in [Vec::new(), every_claim.clone()] {
+            let mut atoms: Vec<&str> = vec![&plain];
+            atoms.extend(claims.iter().map(String::as_str));
+            let without = overall(&facts(&base, &atoms));
+            for text in ["low", "medium", "high", "critical"] {
+                let mut with = atoms.clone();
+                let text_fact = format!("text_risk({text})");
+                with.push(&text_fact);
+                let got = overall(&facts(&base, &with));
+                assert!(
+                    strictness(&got) >= strictness(&without),
+                    "{action} + text {text}: {without} became {got}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_overall_outcome_is_the_strictest_of_the_actions() {
+    let base = base();
+    let all: Vec<(String, String)> = actions(&base);
+    let one = |m: &Model, a: &str| column(m, &format!("decision({a}, O)"), "O")[0].clone();
+    for (i, (a, _)) in all.iter().enumerate() {
+        for (b, _) in &all[i..] {
+            let m = facts(
+                &base,
+                &[
+                    &format!("planned_action({a})"),
+                    &format!("planned_action({b})"),
+                ],
+            );
+            let want = strictness(&one(&m, a)).max(strictness(&one(&m, b)));
+            assert_eq!(strictness(&overall(&m)), want, "{a} with {b}");
+        }
+    }
+}
+
+#[test]
+fn a_business_day_measurement_clears_that_check_and_nothing_else() {
+    let base = base();
+    let missing = |atoms: &[&str]| column(&facts(&base, atoms), "missing_check(deploy, C)", "C");
+    assert_eq!(
+        missing(&["planned_action(deploy)"]),
+        ["business_day", "tests_passed"]
+    );
+    assert_eq!(
+        missing(&["planned_action(deploy)", "measured(business_day, true)"]),
+        ["tests_passed"]
+    );
+    // A measurement that says no does not clear it, and an unrelated one does nothing.
+    assert_eq!(
+        missing(&[
+            "planned_action(deploy)",
+            "measured(business_day, false)",
+            "measured(other, true)"
+        ]),
+        ["business_day", "tests_passed"]
+    );
+    // Whatever was measured, the deployment is still the owner's decision.
+    let m = facts(
+        &base,
+        &[
+            "planned_action(deploy)",
+            "measured(business_day, true)",
+            "has_evidence(tests_passed)",
+        ],
+    );
+    assert_eq!(overall(&m), "ask_owner");
+}

@@ -30,6 +30,7 @@ cargo test --workspace
 `veritas-engine --eval examples.jsonl` measures the keyword classifier against requests you
 labeled yourself: one JSON object per line with `text`, `skill` (`"none"` for no skill) and
 `risk` (`low`, `medium`, `high`, `critical`). Keep that file outside the repository. It passes
-with at least 50 examples, 85% skill accuracy and 95% risk accuracy; below that, evaluate a model
-backend. Keyword rules are facts in the constitution, for example
+with at least 50 examples, 85% skill accuracy, 95% risk accuracy and at most 2% of examples with a
+risk lower than the label; below that, evaluate a model backend. `none` is reserved for "no skill"
+and cannot name a skill. Keyword rules are facts in the constitution, for example
 `keyword("drop table", risk, critical).` and `keyword(refactor, skill, refactoring).`

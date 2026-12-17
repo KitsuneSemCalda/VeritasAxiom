@@ -200,7 +200,8 @@ fn the_verdict_applies_both_thresholds_exactly() {
             "medium",
         );
         source += &labeled(wrong_skill, "refactor", "debugging", "medium");
-        source += &labeled(wrong_risk, "refactor", "refactoring", "critical");
+        // A low label against a medium answer is an overestimate: wrong, but not the costly direction.
+        source += &labeled(wrong_risk, "refactor", "refactoring", "low");
         evaluate(&c, &parse_examples(&source).unwrap()).unwrap()
     };
     let t = Thresholds::default();
@@ -232,4 +233,46 @@ fn malformed_examples_name_the_line() {
         }
     }
     assert!(parse_examples("").unwrap().is_empty());
+}
+
+#[test]
+fn too_many_underestimated_risks_fail_even_with_high_overall_accuracy() {
+    let c = classifier(RULES);
+    let build = |underestimated: usize, overestimated: usize| {
+        let mut source = labeled(
+            100 - underestimated - overestimated,
+            "refactor",
+            "refactoring",
+            "medium",
+        );
+        // `refactor` is medium, so a critical label is an underestimate and a low label an overestimate.
+        source += &labeled(underestimated, "refactor", "refactoring", "critical");
+        source += &labeled(overestimated, "refactor", "refactoring", "low");
+        evaluate(&c, &parse_examples(&source).unwrap()).unwrap()
+    };
+    let t = Thresholds::default();
+    assert_eq!(
+        build(2, 0).verdict(t),
+        Verdict::Pass,
+        "2% underestimated is the ceiling"
+    );
+    assert_eq!(
+        build(3, 0).verdict(t),
+        Verdict::Fail,
+        "3% underestimated is over it"
+    );
+    // The same number of wrong answers in the harmless direction is fine.
+    assert_eq!(build(0, 5).verdict(t), Verdict::Pass);
+}
+
+#[test]
+fn a_skill_named_none_is_reserved() {
+    let model = Program::parse("keyword(x, skill, none).")
+        .unwrap()
+        .solve(Limits::default())
+        .unwrap();
+    assert!(matches!(
+        Classifier::from_model(&model),
+        Err(ClassifyError::BadRule(_))
+    ));
 }

@@ -316,13 +316,14 @@ pub fn render_report(report: &Report, thresholds: Thresholds) -> (String, bool) 
     let verdict = report.verdict(thresholds);
     let mut out = format!(
         "examples: {}\nskill accuracy: {:.1}% (need {}%)\nrisk accuracy: {:.1}% (need {}%)\n\
-         risk underestimated: {}\n",
+         risk underestimated: {} (at most {}% allowed)\n",
         report.total,
         percent(report.skill_correct),
         thresholds.skill_percent,
         percent(report.risk_correct),
         thresholds.risk_percent,
         report.risk_underestimated,
+        thresholds.risk_underestimated_max_percent,
     );
     for m in &report.mismatches {
         let _ = writeln!(

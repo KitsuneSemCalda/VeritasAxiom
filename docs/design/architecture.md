@@ -82,7 +82,8 @@ the one with most matched keywords, and a tie or no match gives none with the ca
 Matching is whole-word and case-insensitive, with no accent folding or stemming, so synonyms and
 misspellings are missed (the harness shows it: "wipe the database" misses a `delete` keyword).
 `veritas-engine --eval` runs the operator's labeled file and passes only with at least 50 examples,
-85% skill and 95% risk accuracy.
+85% skill and 95% risk accuracy, and at most 2% of examples with risk below the label (the costly
+direction has its own ceiling). `none` is reserved and cannot name a skill.
 
 ## Constitution layout
 

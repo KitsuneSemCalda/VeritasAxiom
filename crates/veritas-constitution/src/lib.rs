@@ -228,57 +228,92 @@ fn collect_markdown(
     Ok(())
 }
 
+/// An opening or closing fence line per CommonMark: at most three spaces of indent, then three or
+/// more backticks or tildes. Returns the fence character, its length and the text after it.
+fn fence(line: &str) -> Option<(char, usize, &str)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let length = rest.chars().take_while(|c| *c == mark).count();
+    let info = &rest[length..];
+    // A backtick fence's info string may not contain backticks (that would be inline code).
+    (length >= 3 && !(mark == '`' && info.contains('`'))).then_some((mark, length, info))
+}
+
+/// An ATX heading (`# title`, up to six `#`, at most three spaces of indent): its title text.
+fn heading(line: &str) -> Option<&str> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let rest = line[..].get(indent..).filter(|_| indent <= 3)?;
+    let hashes = rest.chars().take_while(|c| *c == '#').count();
+    let title = &rest[hashes..];
+    ((1..=6).contains(&hashes) && title.starts_with(' ')).then_some(title)
+}
+
 fn extract_blocks(file: &str, text: &str) -> Result<Vec<Block>, ConstitutionError> {
     let stem = Path::new(file)
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    // The open fence: its character, length and, for a `veritas` block, where it started and the
+    // text collected so far.
+    struct Open {
+        mark: char,
+        length: usize,
+        veritas: Option<(usize, String)>,
+    }
     let mut blocks = Vec::new();
     let mut section = stem.clone();
-    let mut open: Option<(usize, String)> = None;
-    let mut other_fence = false;
+    let mut open: Option<Open> = None;
     for (index, line) in text.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some((_, source)) = open.as_mut() {
-            if trimmed.starts_with("```") && trimmed.trim_end() == "```" {
-                if let Some((_, source)) = open.take() {
+        let candidate = fence(line);
+        if let Some(current) = open.as_mut() {
+            // A closing fence uses the same character, is at least as long and carries no text.
+            let closes = candidate.is_some_and(|(mark, length, info)| {
+                mark == current.mark && length >= current.length && info.trim().is_empty()
+            });
+            if closes {
+                if let Some(Open {
+                    veritas: Some((_, source)),
+                    ..
+                }) = open.take()
+                {
                     blocks.push(Block {
                         section: section.clone(),
                         file: file.to_owned(),
                         source,
                     });
                 }
-            } else {
+            } else if let Some((_, source)) = current.veritas.as_mut() {
                 source.push_str(line);
                 source.push('\n');
             }
             continue;
         }
-        if trimmed.starts_with("```") {
-            if other_fence {
-                other_fence = false;
-            } else if trimmed
-                .strip_prefix("```")
-                .is_some_and(|tag| tag.trim() == "veritas")
-            {
-                open = Some((index + 1, String::new()));
-            } else {
-                other_fence = true;
-            }
+        if let Some((mark, length, info)) = candidate {
+            let is_veritas = info.trim() == "veritas";
+            open = Some(Open {
+                mark,
+                length,
+                veritas: is_veritas.then(|| (index + 1, String::new())),
+            });
             continue;
         }
-        if !other_fence && line.starts_with('#') {
-            let title = line.trim_start_matches('#');
-            if title.starts_with(' ') {
-                let slug = slugify(title);
-                section = if slug.is_empty() {
-                    stem.clone()
-                } else {
-                    format!("{stem}#{slug}")
-                };
-            }
+        if let Some(title) = heading(line) {
+            let slug = slugify(title);
+            section = if slug.is_empty() {
+                stem.clone()
+            } else {
+                format!("{stem}#{slug}")
+            };
         }
     }
-    if let Some((line, _)) = open {
+    if let Some(Open {
+        veritas: Some((line, _)),
+        ..
+    }) = open
+    {
         return Err(ConstitutionError::UnterminatedBlock {
             file: file.to_owned(),
             line,
@@ -456,6 +491,50 @@ mod tests {
         let text = "# Real\n```text\n# not a heading\n```\n```veritas\nx.\n```\n";
         let blocks = extract_blocks("F.md", text).unwrap();
         assert_eq!(blocks[0].section, "F#real");
+    }
+
+    #[test]
+    fn a_block_shown_inside_a_longer_or_different_fence_is_documentation_not_a_rule() {
+        let text = "# D\n\n````text\n```veritas\nfake(a).\n```\n````\n\n~~~text\n```veritas\nfake(b).\n```\n~~~\n\n```veritas\nreal(a).\n```\n";
+        let blocks = extract_blocks("D.md", text).unwrap();
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert_eq!(blocks[0].source, "real(a).\n");
+    }
+
+    #[test]
+    fn a_closing_fence_must_match_the_opener() {
+        // Three backticks do not close a four-backtick fence, and backticks do not close tildes.
+        let text = "````veritas\nrule(a).\n```\nrule(b).\n````\n";
+        assert_eq!(
+            extract_blocks("F.md", text).unwrap()[0].source,
+            "rule(a).\n```\nrule(b).\n"
+        );
+        let text = "~~~veritas\nrule(a).\n```\nrule(b).\n~~~\n";
+        assert_eq!(
+            extract_blocks("F.md", text).unwrap()[0].source,
+            "rule(a).\n```\nrule(b).\n"
+        );
+        let unclosed = "````veritas\nrule(a).\n```\n";
+        assert!(matches!(
+            extract_blocks("F.md", unclosed),
+            Err(ConstitutionError::UnterminatedBlock { line: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn tilde_blocks_are_rules_and_indented_fences_are_not() {
+        let text = "~~~veritas\nrule(a).\n~~~\n\n    ```veritas\n    code(a).\n    ```\n\n   ```veritas\n   rule(b).\n   ```\n";
+        let blocks = extract_blocks("T.md", text).unwrap();
+        let sources: Vec<_> = blocks.iter().map(|b| b.source.as_str()).collect();
+        assert_eq!(sources, ["rule(a).\n", "   rule(b).\n"]);
+    }
+
+    #[test]
+    fn a_backtick_fence_info_string_with_backticks_is_inline_code() {
+        let text = "```veritas``` not a fence\n# After\n```veritas\nx.\n```\n";
+        let blocks = extract_blocks("I.md", text).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].section, "I#after");
     }
 
     #[test]

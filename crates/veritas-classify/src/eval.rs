@@ -24,6 +24,9 @@ pub struct Thresholds {
     pub skill_percent: u64,
     /// Risk accuracy.
     pub risk_percent: u64,
+    /// Most examples, as whole percents, whose risk may be lower than the label: the costly
+    /// mistake gets its own ceiling on top of the overall accuracy.
+    pub risk_underestimated_max_percent: u64,
     /// Fewest examples a verdict needs.
     pub min_examples: usize,
 }
@@ -33,6 +36,7 @@ impl Default for Thresholds {
         Self {
             skill_percent: 85,
             risk_percent: 95,
+            risk_underestimated_max_percent: 2,
             min_examples: 50,
         }
     }
@@ -128,10 +132,15 @@ impl Report {
         let enough = |correct: usize, percent: u64| {
             u64::try_from(correct).unwrap_or(0).saturating_mul(100) >= total.saturating_mul(percent)
         };
+        let few_underestimates = u64::try_from(self.risk_underestimated)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(100)
+            <= total.saturating_mul(thresholds.risk_underestimated_max_percent);
         if self.total < thresholds.min_examples {
             Verdict::TooFewExamples
         } else if enough(self.skill_correct, thresholds.skill_percent)
             && enough(self.risk_correct, thresholds.risk_percent)
+            && few_underestimates
         {
             Verdict::Pass
         } else {

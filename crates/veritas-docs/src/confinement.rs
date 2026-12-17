@@ -41,19 +41,24 @@ pub fn write_confined(root: &Path, relative: &Path, bytes: &[u8]) -> DocsResult<
 
 /// Validate a whole tree: no symbolic links or reparse points anywhere under `root`.
 ///
-/// An absent `root` is accepted (nothing to confine).
+/// Strict: an entry that cannot be listed or inspected (permission denied, removed mid-walk) is an
+/// error, not skipped, because a tree that cannot be fully inspected is not verified. An absent
+/// `root` is accepted (nothing to confine).
 ///
 /// # Errors
-/// [`DocsError::Confinement`] for a link, an I/O error if the tree cannot be read.
+/// [`DocsError::Confinement`] for a link, an I/O error if any entry cannot be inspected.
 pub fn validate_tree(root: &Path) -> DocsResult<()> {
-    walk_tree(root)
+    walk_tree(root, false)
 }
 
 /// Walk `root` and refuse any symbolic link or reparse point.
 ///
 /// Time is linear in the number of entries (one `read_dir` per directory and one `lstat` per
 /// entry); auxiliary space is the stack of directories still to visit.
-fn walk_tree(root: &Path) -> DocsResult<()> {
+///
+/// With `tolerate_churn`, entries that vanish or become unreadable mid-walk are skipped (concurrent
+/// writers on Windows); links that are observed are still refused.
+fn walk_tree(root: &Path, tolerate_churn: bool) -> DocsResult<()> {
     // lgtm [rust/path-injection]
     match std::fs::symlink_metadata(root) {
         Ok(metadata) => require_directory(root, &metadata)?,
@@ -68,7 +73,9 @@ fn walk_tree(root: &Path) -> DocsResult<()> {
             // The directory vanished after the walk observed it (concurrent
             // commits churn lock and temp files); an absent directory hides
             // nothing that was observed. Same tolerance as the absent root.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if tolerate_churn && error.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
             Err(error) => return Err(error.into()),
         };
         for entry in entries {
@@ -78,7 +85,7 @@ fn walk_tree(root: &Path) -> DocsResult<()> {
                 // as unobserved as the part already read. On Windows the
                 // same churn surfaces as sharing violations or
                 // delete-pending handles instead of NotFound.
-                Err(error) if is_transient_churn(&error) => break,
+                Err(error) if tolerate_churn && is_transient_churn(&error) => break,
                 Err(error) => return Err(error.into()),
             };
             let path = entry.path();
@@ -91,7 +98,7 @@ fn walk_tree(root: &Path) -> DocsResult<()> {
             // lgtm [rust/path-injection]
             let metadata = match std::fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
-                Err(error) if is_transient_churn(&error) => continue,
+                Err(error) if tolerate_churn && is_transient_churn(&error) => continue,
                 Err(error) => return Err(error.into()),
             };
             if is_link_like(&metadata) {
@@ -260,7 +267,7 @@ mod tests {
             })
         };
         for _ in 0..200 {
-            walk_tree(&root).unwrap();
+            walk_tree(&root, true).unwrap();
         }
         stop.store(true, Ordering::Relaxed);
         racer.join().unwrap();
@@ -269,7 +276,7 @@ mod tests {
         // Churn settled: a plain walk over the now-stable tree must
         // succeed, proving the skip tolerance above leaves no lingering
         // failure behind on the next walk.
-        walk_tree(&root).unwrap();
+        walk_tree(&root, true).unwrap();
 
         #[cfg(any(unix, windows))]
         {
@@ -277,7 +284,7 @@ mod tests {
             std::fs::create_dir(&outside).unwrap();
             if link_directory(&outside, &root.join("escape")) {
                 assert!(matches!(
-                    walk_tree(&root),
+                    walk_tree(&root, true),
                     Err(DocsError::Confinement { .. })
                 ));
             }
@@ -379,5 +386,31 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("a.md"), b"x").unwrap();
         validate_tree(temp.path()).unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod strict_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn an_entry_that_cannot_be_inspected_is_refused_in_strict_mode_and_skipped_when_tolerated() {
+        let temp = tempfile::tempdir().unwrap();
+        let locked = temp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("a.md"), b"x").unwrap();
+        // Listable but not searchable: the names can be read, `lstat` on them fails.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+        // Root can stat anything; the guard only means something for an unprivileged user.
+        let inspectable = std::fs::symlink_metadata(locked.join("a.md")).is_ok();
+        let strict = validate_tree(temp.path());
+        let tolerant = walk_tree(temp.path(), true);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !inspectable {
+            assert!(strict.is_err(), "an uninspectable directory must not pass");
+            assert!(tolerant.is_ok());
+        }
     }
 }

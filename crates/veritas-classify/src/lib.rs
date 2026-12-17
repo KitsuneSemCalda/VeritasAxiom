@@ -182,6 +182,11 @@ impl Classifier {
             }
             let value = text_of(value)?;
             let kind = match text_of(kind)?.as_str() {
+                "skill" if value == "none" => {
+                    return Err(ClassifyError::BadRule(
+                        "`none` is reserved for \"no skill\" and cannot name a skill".to_owned(),
+                    ));
+                }
                 "skill" => Kind::Skill(value),
                 "risk" => Kind::Risk(Risk::parse(&value)?),
                 other => {

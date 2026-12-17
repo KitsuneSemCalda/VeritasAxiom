@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/veritas-constitution",
     "crates/veritas-docs",
 ]
 
@@ -13,6 +14,8 @@ repository = "https://github.com/KitsuneSemCalda/VeritasAxiom"
 authors = ["KitsuneSemCalda"]
 
 [workspace.dependencies]
+veritas-docs = { path = "crates/veritas-docs", version = "0.1.0" }
+sha2 = "0.10"
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Frontmatter YAML. Each crate opts into the half it uses.

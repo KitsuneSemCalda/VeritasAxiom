@@ -176,8 +176,10 @@ The repository started as a fork of ai-memory (MIT, Fabio Akita). Reused code ke
 
 ## Current state
 
-Only `veritas-docs` exists: confined atomic writes (`write_confined`), tree validation
-(`validate_tree`, git optional) and frontmatter parsing, adapted from ai-memory-wiki. The other
+`veritas-docs` (confined atomic writes `write_confined`, tree validation `validate_tree` with git
+optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constitution` (loads
+`.constitution/` markdown, refuses anything that does not match `MANIFEST.sha256`, extracts the
+```veritas blocks) exist. The other
 crates in the design are not written yet; do not stub them as empty public surface. Not yet ported
 from ai-memory because they depend on its domain types: `git.rs`, `markdown.rs`, `okf_index.rs`,
 `ids.rs`, `trust.rs`, `fts_query.rs`, the `WriterHandle` actor and the rmcp server skeleton.

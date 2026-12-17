@@ -32,7 +32,7 @@ safe(X) :- request(X), not destructive(X).\n```\n";
 fn server() -> (EngineServer, Sealed) {
     let sealed = Sealed::new(&[("RISK.md", RULES)]);
     let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
-    (EngineServer::new(model), sealed)
+    (EngineServer::new(model).unwrap(), sealed)
 }
 
 fn text(result: &CallToolResult) -> Json {
@@ -113,6 +113,7 @@ async fn a_large_answer_set_is_cut_and_flagged() {
     let sealed = Sealed::new(&[("N.md", &format!("# N\n\n```veritas\n{facts}```\n"))]);
     let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
     let result = EngineServer::new(model)
+        .unwrap()
         .infer(Parameters(InferArgs {
             query: "n(X)".into(),
         }))
@@ -215,4 +216,61 @@ fn the_instructions_list_every_calc_function() {
     for (name, _) in veritas_calc::FUNCTIONS {
         assert!(text.contains(name), "{name} missing from the instructions");
     }
+}
+
+const KEYWORDS: &str = "# K\n```veritas\nkeyword(refactor, skill, refactoring).\nkeyword(delete, risk, critical).\n```\n";
+
+async fn routed(request: &str) -> Json {
+    let sealed = Sealed::new(&[("K.md", KEYWORDS)]);
+    let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+    let server = EngineServer::new(model).unwrap();
+    let result = server
+        .route(Parameters(RouteArgs {
+            text: request.into(),
+        }))
+        .await
+        .unwrap();
+    text(&result)
+}
+
+#[tokio::test]
+async fn route_reports_skill_risk_and_matches() {
+    let body = routed("Refactor it, then delete the old file").await;
+    assert_eq!(body["skill"], "refactoring");
+    assert_eq!(body["risk"], "critical");
+    assert_eq!(body["risk_defaulted"], false);
+    assert_eq!(body["matched"], json!(["delete", "refactor"]));
+    let unknown = routed("hello").await;
+    assert_eq!(unknown["skill"], Json::Null);
+    assert_eq!(unknown["risk"], "medium");
+    assert_eq!(unknown["risk_defaulted"], true);
+}
+
+#[test]
+fn a_malformed_keyword_rule_stops_the_server_from_building() {
+    let sealed = Sealed::new(&[("K.md", "# K\n```veritas\nkeyword(x, risk, extreme).\n```\n")]);
+    let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+    assert!(matches!(
+        EngineServer::new(model),
+        Err(EngineError::Classify(_))
+    ));
+}
+
+#[test]
+fn the_report_renders_a_verdict_and_the_mismatches() {
+    let sealed = Sealed::new(&[("K.md", KEYWORDS)]);
+    let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+    let server = EngineServer::new(model).unwrap();
+    let examples = veritas_classify::parse_examples(
+        "{\"text\": \"delete it\", \"skill\": \"none\", \"risk\": \"high\"}\n",
+    )
+    .unwrap();
+    let report = veritas_classify::evaluate(server.classifier(), &examples).unwrap();
+    let (text, passed) = render_report(&report, Thresholds::default());
+    assert!(!passed);
+    assert!(
+        text.contains("line 1: skill None -> None, risk high -> critical"),
+        "{text}"
+    );
+    assert!(text.contains("INCONCLUSIVE"), "{text}");
 }

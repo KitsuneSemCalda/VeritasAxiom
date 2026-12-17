@@ -4,12 +4,13 @@ A rule-driven system that decides and verifies deterministically: a constitution
 library served over MCP, a Datalog-style inference engine, a pure calculation engine, and a lexical
 classifier that routes skills and risk levels.
 
-Status: early design. Six crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
-`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server) `veritas-infer` (Datalog engine) `veritas-calc` (exact decimals, money, dates) and `veritas-engine` (stdio MCP server: inference and `calc`).
+Status: early design. Seven crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
+`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server) `veritas-infer` (Datalog engine) `veritas-calc` (exact decimals, money, dates), `veritas-classify` (keyword skill and risk
+routing) and `veritas-engine` (stdio MCP server: inference, `route` and `calc`).
 
 ```bash
 veritas-knowledge --constitution <dir> --manifest <file>
-veritas-engine    --constitution <dir> --manifest <file>
+veritas-engine    --constitution <dir> --manifest <file> [--eval <examples.jsonl>]
 ```
 
 The manifest (`sha256sum` format) must live where the agent cannot write it. The committed
@@ -23,3 +24,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## Classifier examples
+
+`veritas-engine --eval examples.jsonl` measures the keyword classifier against requests you
+labeled yourself: one JSON object per line with `text`, `skill` (`"none"` for no skill) and
+`risk` (`low`, `medium`, `high`, `critical`). Keep that file outside the repository. It passes
+with at least 50 examples, 85% skill accuracy and 95% risk accuracy; below that, evaluate a model
+backend. Keyword rules are facts in the constitution, for example
+`keyword("drop table", risk, critical).` and `keyword(refactor, skill, refactoring).`

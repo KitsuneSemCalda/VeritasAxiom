@@ -19,6 +19,7 @@ use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use thiserror::Error;
+use veritas_classify::{Classifier, ClassifyError, Report, Thresholds, Verdict};
 use veritas_constitution::Constitution;
 use veritas_infer::{InferError, Limits, Model, Program, Proof};
 
@@ -39,6 +40,9 @@ pub enum EngineError {
         /// The underlying error.
         source: InferError,
     },
+    /// A `keyword/3` rule is malformed.
+    #[error("classifier rules: {0}")]
+    Classify(#[from] ClassifyError),
     /// Blocks are each valid but wrong together (arity, stratification) or evaluation failed.
     #[error("constitution rules: {0}")]
     Program(#[from] InferError),
@@ -87,10 +91,18 @@ pub struct CalcArgs {
     pub args: Vec<String>,
 }
 
+/// Arguments of `route`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RouteArgs {
+    /// The request to classify.
+    pub text: String,
+}
+
 /// MCP server over a solved [`Model`].
 #[derive(Clone)]
 pub struct EngineServer {
     model: Arc<Model>,
+    classifier: Arc<Classifier>,
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -99,7 +111,8 @@ pub struct EngineServer {
 fn instructions() -> String {
     let mut text = String::from(
         "Read-only inference over the VeritasAxiom constitution rules. `infer` answers queries, \
-         `infer_explain` shows why a fact holds. `calc` runs exact calculations; functions \
+         `infer_explain` shows why a fact holds. `route` classifies a request into a skill and a risk \
+         level. `calc` runs exact calculations; functions \
          (arguments are text; rounding modes are half_up, half_even, down):\n",
     );
     for (name, shape) in veritas_calc::FUNCTIONS {
@@ -129,13 +142,22 @@ fn json_result(value: &Json) -> Result<CallToolResult, McpError> {
 
 #[tool_router]
 impl EngineServer {
-    /// Wrap a solved model.
-    #[must_use]
-    pub fn new(model: Model) -> Self {
-        Self {
+    /// Wrap a solved model and build the classifier from its `keyword/3` facts.
+    ///
+    /// # Errors
+    /// [`EngineError::Classify`] when a keyword rule is malformed.
+    pub fn new(model: Model) -> Result<Self, EngineError> {
+        Ok(Self {
+            classifier: Arc::new(Classifier::from_model(&model)?),
             model: Arc::new(model),
             tool_router: Self::tool_router(),
-        }
+        })
+    }
+
+    /// The classifier, for the evaluation command.
+    #[must_use]
+    pub fn classifier(&self) -> &Classifier {
+        &self.classifier
     }
 
     #[tool(
@@ -205,6 +227,39 @@ impl EngineServer {
             idempotent_hint = true,
             open_world_hint = false
         ),
+        description = "Classify a request: which skill it needs and how careful to be. Keyword \
+        based and deterministic, using the `keyword(Word, skill|risk, Value)` rules of the \
+        constitution. Returns skill (null when nothing or several tie), candidates, risk \
+        (low, medium, high, critical; `medium` with risk_defaulted when no risk word matched) and \
+        the matched keywords. A routing hint only: it never authorizes a critical action, and \
+        wording that avoids every keyword is not caught."
+    )]
+    async fn route(
+        &self,
+        Parameters(args): Parameters<RouteArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let got = self
+            .classifier
+            .classify(&args.text)
+            .map_err(|error| McpError::invalid_params(error.to_string(), None))?;
+        json_result(&json!({
+            "skill": got.skill,
+            "candidates": got.candidates.iter()
+                .map(|(skill, count)| json!({"skill": skill, "keywords": count}))
+                .collect::<Vec<_>>(),
+            "risk": got.risk.name(),
+            "risk_defaulted": got.risk_defaulted,
+            "matched": got.matched,
+        }))
+    }
+
+    #[tool(
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
         description = "Exact, deterministic calculation: decimals, lists, money and dates, with \
         no floating point. Pass a function name from the server instructions and its arguments \
         as text, e.g. function `decimal.add` with args [`0.1`, `0.2`]. Returns {result: [...]}; \
@@ -231,6 +286,50 @@ impl ServerHandler for EngineServer {
             .with_server_info(implementation)
             .with_instructions(instructions())
     }
+}
+
+/// Render an evaluation [`Report`] for the terminal; returns the text and whether it passed.
+#[must_use]
+pub fn render_report(report: &Report, thresholds: Thresholds) -> (String, bool) {
+    use std::fmt::Write as _;
+    let percent = |part: usize| {
+        if report.total == 0 {
+            0.0
+        } else {
+            100.0 * part as f64 / report.total as f64
+        }
+    };
+    let verdict = report.verdict(thresholds);
+    let mut out = format!(
+        "examples: {}\nskill accuracy: {:.1}% (need {}%)\nrisk accuracy: {:.1}% (need {}%)\n\
+         risk underestimated: {}\n",
+        report.total,
+        percent(report.skill_correct),
+        thresholds.skill_percent,
+        percent(report.risk_correct),
+        thresholds.risk_percent,
+        report.risk_underestimated,
+    );
+    for m in &report.mismatches {
+        let _ = writeln!(
+            out,
+            "line {}: skill {:?} -> {:?}, risk {} -> {}  | {}",
+            m.line, m.skill.0, m.skill.1, m.risk.0, m.risk.1, m.excerpt
+        );
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        match verdict {
+            Verdict::Pass => "PASS".to_owned(),
+            Verdict::Fail => "FAIL: below a threshold, evaluate a model backend".to_owned(),
+            Verdict::TooFewExamples => format!(
+                "INCONCLUSIVE: need at least {} examples",
+                thresholds.min_examples
+            ),
+        }
+    );
+    (out, verdict == Verdict::Pass)
 }
 
 #[cfg(test)]

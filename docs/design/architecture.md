@@ -30,7 +30,7 @@ Agent-specific install helpers cover Claude Code and Codex only.
 | `veritas-library` | knowledge library: markdown source of truth, SQLite FTS5 index (rebuildable), single-writer actor |
 | `veritas-infer` | Prolog-like engine, backward and forward chaining, proof trace |
 | `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates), expression language on top later |
-| `veritas-classify` | closed-answer classifier: input to skill route and risk level |
+| `veritas-classify` | lexical classifier: request text to skill and risk level, from `keyword/3` facts; evaluation harness |
 | `veritas-knowledge`, `veritas-engine` | the two MCP server binaries |
 
 ## Dependency rules
@@ -75,6 +75,14 @@ conflicts with data residency (US servers, no LGPD mention), which is one reason
 
 Risk levels (Paranoid Routing): four, `low`, `medium`, `high`, `critical`. `critical` (destructive,
 financial, personal data) always requires verification by `infer` and human confirmation.
+
+Implemented in `veritas-classify`: rules are `keyword(Word, skill|risk, Value)` facts read from the
+solved model. Risk is the highest matched level and `medium` when no risk word matches; the skill is
+the one with most matched keywords, and a tie or no match gives none with the candidates listed.
+Matching is whole-word and case-insensitive, with no accent folding or stemming, so synonyms and
+misspellings are missed (the harness shows it: "wipe the database" misses a `delete` keyword).
+`veritas-engine --eval` runs the operator's labeled file and passes only with at least 50 examples,
+85% skill and 95% risk accuracy.
 
 ## Constitution layout
 

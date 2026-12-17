@@ -993,6 +993,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "veritas-classify"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror",
+ "veritas-infer",
+]
+
+[[package]]
 name = "veritas-constitution"
 version = "0.1.0"
 dependencies = [
@@ -1024,6 +1033,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "veritas-calc",
+ "veritas-classify",
  "veritas-constitution",
  "veritas-infer",
 ]

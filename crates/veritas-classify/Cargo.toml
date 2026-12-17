@@ -1,0 +1,17 @@
+[package]
+name = "veritas-classify"
+description = "Lexical classifier that routes a request to a skill and a risk level, with an evaluation harness."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+veritas-infer.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

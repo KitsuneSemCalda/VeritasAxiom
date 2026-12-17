@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 veritas-calc.workspace = true
+veritas-classify.workspace = true
 veritas-constitution.workspace = true
 veritas-infer.workspace = true
 rmcp.workspace = true

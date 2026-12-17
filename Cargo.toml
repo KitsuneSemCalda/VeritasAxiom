@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/veritas-calc",
+    "crates/veritas-classify",
     "crates/veritas-constitution",
     "crates/veritas-docs",
     "crates/veritas-engine",
@@ -19,6 +20,7 @@ authors = ["KitsuneSemCalda"]
 
 [workspace.dependencies]
 veritas-calc = { path = "crates/veritas-calc", version = "0.1.0" }
+veritas-classify = { path = "crates/veritas-classify", version = "0.1.0" }
 veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.0" }
 veritas-infer = { path = "crates/veritas-infer", version = "0.1.0" }
 veritas-docs = { path = "crates/veritas-docs", version = "0.1.0" }

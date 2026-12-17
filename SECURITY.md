@@ -11,6 +11,6 @@ issue.
   inside the confined tree. A race remains: a local process can swap a directory for a link between
   the check and the write. It protects against links already present, not a hostile local process.
 - `veritas-constitution` loads a constitution only if every markdown file matches the operator-kept
-  `MANIFEST.sha256`, no markdown file is unlisted, and the tree has no symbolic links. Any failure
-  refuses the whole constitution. The manifest is trusted input: it must live where the agent cannot
+  the manifest, no markdown file is unlisted, and the tree has no symbolic links. Any failure
+  refuses the whole constitution. `veritas-knowledge` serves the text verified at startup, so edits on disk change nothing until a restart re-verifies. The manifest is trusted input and is passed separately from the tree: it must live where the agent cannot
   write, otherwise an agent that edits a rule can also regenerate the manifest.

@@ -1,7 +1,8 @@
 //! The constitution: markdown rule files verified against a SHA-256 manifest before use.
 //!
-//! Layout: a directory of `*.md` files plus `MANIFEST.sha256` in `sha256sum` format
-//! (`<64 hex>  <relative path>`, one line per file). [`Constitution::load`] fails closed:
+//! Layout: a directory of `*.md` files, and a manifest in `sha256sum` format
+//! (`<64 hex>  <relative path>`, one line per file) kept outside that directory, where the
+//! agent cannot write it. [`Constitution::load`] fails closed:
 //! a missing manifest, a hash mismatch, a listed file that is absent, a markdown file the
 //! manifest does not list, a symbolic link, or a path that leaves the root all refuse the
 //! whole constitution. Files are hashed from the same bytes that are parsed, so a file
@@ -17,9 +18,6 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-
-/// Name of the manifest file at the constitution root.
-pub const MANIFEST_FILE: &str = "MANIFEST.sha256";
 
 /// Why a constitution was refused.
 #[derive(Debug, Error)]
@@ -80,17 +78,16 @@ pub struct Constitution {
 }
 
 impl Constitution {
-    /// Load and verify the constitution under `root`.
+    /// Load and verify the constitution under `root` against the manifest at `manifest_path`.
     ///
     /// # Errors
     /// Any [`ConstitutionError`]; no partial result is ever returned.
-    pub fn load(root: &Path) -> Result<Self, ConstitutionError> {
+    pub fn load(root: &Path, manifest_path: &Path) -> Result<Self, ConstitutionError> {
         veritas_docs::validate_tree(root)?;
-        let manifest_path = root.join(MANIFEST_FILE);
-        let manifest = match std::fs::read_to_string(&manifest_path) {
+        let manifest = match std::fs::read_to_string(manifest_path) {
             Ok(text) => parse_manifest(&text)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(ConstitutionError::ManifestMissing(manifest_path));
+                return Err(ConstitutionError::ManifestMissing(manifest_path.to_owned()));
             }
             Err(error) => return Err(veritas_docs::DocsError::Io(error).into()),
         };
@@ -309,26 +306,41 @@ mod tests {
 
     const PRINCIPLES: &str = "# Principles\n\nIntro.\n\n```veritas\nrisk(critical) :- destructive.\n```\n\n## Paranoid routing\n\n```rust\nignored\n```\n\n```veritas\nverify(X) :- risk(X).\n```\n";
 
-    fn tree(files: &[(&str, &str)]) -> TempDir {
+    /// A constitution tree plus a separate directory holding its manifest.
+    struct Sealed {
+        dir: TempDir,
+        manifest_dir: TempDir,
+    }
+
+    impl Sealed {
+        fn root(&self) -> &Path {
+            self.dir.path()
+        }
+        fn manifest(&self) -> PathBuf {
+            self.manifest_dir.path().join("MANIFEST.sha256")
+        }
+        fn load(&self) -> Result<Constitution, ConstitutionError> {
+            Constitution::load(self.root(), &self.manifest())
+        }
+    }
+
+    fn tree(files: &[(&str, &str)]) -> Sealed {
         let dir = TempDir::new().unwrap();
         for (path, text) in files {
             let full = dir.path().join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(full, text).unwrap();
         }
-        seal(&dir);
-        dir
-    }
-
-    fn seal(dir: &TempDir) {
+        let manifest_dir = TempDir::new().unwrap();
         let manifest = generate_manifest(dir.path()).unwrap();
-        std::fs::write(dir.path().join(MANIFEST_FILE), manifest).unwrap();
+        std::fs::write(manifest_dir.path().join("MANIFEST.sha256"), manifest).unwrap();
+        Sealed { dir, manifest_dir }
     }
 
     #[test]
     fn a_sealed_tree_loads_and_exposes_blocks_with_section_ids() {
         let dir = tree(&[("PRINCIPLES.md", PRINCIPLES), ("sub/ROUTING.md", "# R\n")]);
-        let constitution = Constitution::load(dir.path()).unwrap();
+        let constitution = dir.load().unwrap();
         assert_eq!(
             constitution.files().collect::<Vec<_>>(),
             ["PRINCIPLES.md", "sub/ROUTING.md"]
@@ -353,12 +365,12 @@ mod tests {
     fn a_tampered_file_is_refused() {
         let dir = tree(&[("PRINCIPLES.md", PRINCIPLES)]);
         std::fs::write(
-            dir.path().join("PRINCIPLES.md"),
+            dir.root().join("PRINCIPLES.md"),
             "# Principles\nrisk(low).\n",
         )
         .unwrap();
         assert!(matches!(
-            Constitution::load(dir.path()),
+            dir.load(),
             Err(ConstitutionError::HashMismatch(file)) if file == "PRINCIPLES.md"
         ));
     }
@@ -366,9 +378,9 @@ mod tests {
     #[test]
     fn a_markdown_file_added_after_sealing_is_refused() {
         let dir = tree(&[("PRINCIPLES.md", PRINCIPLES)]);
-        std::fs::write(dir.path().join("EXTRA.md"), "# extra\n").unwrap();
+        std::fs::write(dir.root().join("EXTRA.md"), "# extra\n").unwrap();
         assert!(matches!(
-            Constitution::load(dir.path()),
+            dir.load(),
             Err(ConstitutionError::UnlistedFile(file)) if file == "EXTRA.md"
         ));
     }
@@ -376,9 +388,9 @@ mod tests {
     #[test]
     fn a_listed_file_that_was_deleted_is_refused() {
         let dir = tree(&[("A.md", "# a\n"), ("B.md", "# b\n")]);
-        std::fs::remove_file(dir.path().join("B.md")).unwrap();
+        std::fs::remove_file(dir.root().join("B.md")).unwrap();
         assert!(matches!(
-            Constitution::load(dir.path()),
+            dir.load(),
             Err(ConstitutionError::ListedFileMissing(file)) if file == "B.md"
         ));
     }
@@ -386,11 +398,20 @@ mod tests {
     #[test]
     fn a_missing_manifest_is_refused() {
         let dir = tree(&[("A.md", "# a\n")]);
-        std::fs::remove_file(dir.path().join(MANIFEST_FILE)).unwrap();
+        std::fs::remove_file(dir.manifest()).unwrap();
         assert!(matches!(
-            Constitution::load(dir.path()),
+            dir.load(),
             Err(ConstitutionError::ManifestMissing(_))
         ));
+    }
+
+    #[test]
+    fn the_manifest_inside_the_tree_is_not_trusted_as_a_manifest_location() {
+        // Control for the design: a manifest the agent can rewrite proves nothing, so the loader
+        // takes its path explicitly and never looks for one inside the tree.
+        let dir = tree(&[("A.md", "# a\n")]);
+        let result = Constitution::load(dir.root(), &dir.root().join("MANIFEST.sha256"));
+        assert!(matches!(result, Err(ConstitutionError::ManifestMissing(_))));
     }
 
     #[test]
@@ -416,19 +437,16 @@ mod tests {
         let dir = tree(&[("A.md", "# a\n")]);
         let outside = TempDir::new().unwrap();
         std::fs::write(outside.path().join("evil.md"), "# evil\n").unwrap();
-        std::os::unix::fs::symlink(outside.path().join("evil.md"), dir.path().join("link.md"))
+        std::os::unix::fs::symlink(outside.path().join("evil.md"), dir.root().join("link.md"))
             .unwrap();
-        assert!(matches!(
-            Constitution::load(dir.path()),
-            Err(ConstitutionError::Docs(_))
-        ));
+        assert!(matches!(dir.load(), Err(ConstitutionError::Docs(_))));
     }
 
     #[test]
     fn an_unterminated_block_is_refused() {
         let dir = tree(&[("A.md", "# a\n```veritas\nrisk(low).\n")]);
         assert!(matches!(
-            Constitution::load(dir.path()),
+            dir.load(),
             Err(ConstitutionError::UnterminatedBlock { line: 2, .. })
         ));
     }

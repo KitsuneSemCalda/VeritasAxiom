@@ -4,8 +4,14 @@ A rule-driven system that decides and verifies deterministically: a constitution
 library served over MCP, a Datalog-style inference engine, a pure calculation engine, and a lexical
 classifier that routes skills and risk levels.
 
-Status: early design. Two crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing) and
-`veritas-constitution` (manifest-verified constitution loader). See [`docs/design/architecture.md`](docs/design/architecture.md).
+Status: early design. Three crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
+`veritas-constitution` (manifest-verified loader) and `veritas-knowledge` (stdio MCP server).
+
+```bash
+veritas-knowledge --constitution <dir> --manifest <file>
+```
+
+The manifest (`sha256sum` format) must live where the agent cannot write it. See [`docs/design/architecture.md`](docs/design/architecture.md).
 
 Portions are derived from [ai-memory](https://github.com/akitaonrails/ai-memory) (MIT); see `NOTICE`.
 

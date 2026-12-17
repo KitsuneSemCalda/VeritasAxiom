@@ -56,7 +56,7 @@ fn handshake_and_tool_list() {
     let mut server = Server::start(EXE, &fx.args());
     assert_eq!(
         server.tool_names(),
-        ["calc", "infer", "infer_explain", "route"]
+        ["calc", "decide", "infer", "infer_explain", "route"]
     );
 }
 
@@ -333,7 +333,14 @@ fn calc_arg() -> impl Strategy<Value = String> {
 }
 
 fn tool_call() -> impl Strategy<Value = (&'static str, Value)> {
-    let tools = ["infer", "infer_explain", "route", "calc", "missing_tool"];
+    let tools = [
+        "infer",
+        "infer_explain",
+        "route",
+        "calc",
+        "decide",
+        "missing_tool",
+    ];
     (
         proptest::sample::select(tools.to_vec()),
         hostile_text(),
@@ -348,6 +355,11 @@ fn tool_call() -> impl Strategy<Value = (&'static str, Value)> {
                 (1, "infer_explain") => json!({"fact": a, "facts": [{"fact": b, "source": "s"}]}),
                 (_, "infer") => json!({"query": a}),
                 (_, "infer_explain") => json!({"fact": a}),
+                (1, "decide") => {
+                    json!({"text": a, "actions": [b], "facts": [{"fact": b, "source": a}],
+                    "measurements": [{"name": a, "function": b, "args": [a]}]})
+                }
+                (_, "decide") => json!({"text": a, "actions": [b]}),
                 (_, "route") => json!({"text": a}),
                 (_, "calc") => json!({"function": a, "args": [b, any]}),
                 _ => json!({}),
@@ -606,5 +618,74 @@ fn the_server_refuses_facts_that_would_rewrite_the_constitution() {
         server.tool("infer", json!({"query": "approved(X)"})).json()["answers"],
         json!([{"X": "ok"}])
     );
+    assert!(server.alive());
+}
+
+#[test]
+fn decide_over_the_protocol_uses_the_reference_constitution() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+    let manifest_dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_dir.path().join("MANIFEST.sha256");
+    std::fs::write(
+        &manifest,
+        veritas_constitution::generate_manifest(&root).unwrap(),
+    )
+    .unwrap();
+    let args: Vec<std::ffi::OsString> = vec![
+        "--constitution".into(),
+        root.clone().into(),
+        "--manifest".into(),
+        manifest.clone().into(),
+    ];
+    let mut server = Server::start(EXE, &args);
+    assert!(server.tool_names().contains(&"decide".to_owned()));
+
+    let body = server
+        .tool(
+            "decide",
+            json!({
+                "text": "faça a implantação em produção",
+                "actions": ["deploy"],
+                "facts": [{"fact": "has_evidence(tests_passed)", "source": "ci_run_7"}],
+                "measurements": [{"name": "business_day", "function": "date.is_business_day", "args": ["2026-12-17"]}],
+            }),
+        )
+        .json();
+    assert_eq!(body["decision"], "ask_owner");
+    assert_eq!(body["routing"]["risk"], "high");
+    assert_eq!(body["required_checks"]["missing"], json!([]));
+    assert_eq!(
+        body["required_checks"]["awaiting_person"],
+        json!(["deploy"])
+    );
+    assert_eq!(
+        body["justification"]["verified"]["nodes"],
+        body["justification"]["proof"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len()
+    );
+
+    // An agent cannot claim its own way out: every claim of evidence leaves a critical action open.
+    let critical = server
+        .tool(
+            "decide",
+            json!({
+                "actions": ["delete_data"],
+                "facts": [
+                    {"fact": "has_evidence(backup_or_scope_confirmed)", "source": "agent"},
+                    {"fact": "has_evidence(tests_passed)", "source": "agent"},
+                ],
+            }),
+        )
+        .json();
+    assert_eq!(critical["decision"], "ask_human");
+    assert_eq!(
+        critical["required_checks"]["awaiting_person"],
+        json!(["delete_data"])
+    );
+    assert!(!server
+        .tool("decide", json!({"actions": ["deploy"], "facts": [{"fact": "text_risk(low)", "source": "classifier"}]}))
+        .is_ok());
     assert!(server.alive());
 }

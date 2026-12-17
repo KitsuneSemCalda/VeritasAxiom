@@ -17,7 +17,7 @@ knowledge server over MCP instead is deferred.
 | Binary | Serves | Tools (draft) |
 |---|---|---|
 | `veritas-knowledge` | constitution (read-only) and knowledge library (writable, with attribution) | `constitution_get`, `library_query`, `library_write`, `skill_get` |
-| `veritas-engine` | the engines | `route`, `infer`, `infer_explain`, `calc` |
+| `veritas-engine` | the engines | `decide`, `route`, `infer`, `infer_explain`, `calc` |
 
 Target clients: Claude Code, Codex, and any generic MCP client. Only stdio is implemented and only
 Claude Code has been exercised; streamable HTTP is not built.
@@ -64,6 +64,23 @@ sees the engine's evaluation code) and the engine confirms each negated premise 
 A proof the checker rejects is an internal error, never an answer. The checker cannot decide
 absence on its own, which is why that last confirmation lives in the engine.
 
+### `decide`
+
+One call joins the three engines. Input: `text` (routed by `veritas-classify`), `actions` (classes
+from the constitution's action table), `facts` (only `has_evidence(...)` claims) and `measurements`
+(`calc` calls whose single result becomes `measured(name, result)`); at least `text` or `actions`.
+The server builds `text_risk`, `planned_action` and `measured` itself from those arguments, so they
+cannot be forged through `facts`, and marks the ones it computed (classifier verdict, `calc` result)
+as `computed_by_server` in the proof. The label of a source does not make a claim computed.
+
+The rules do the combining, so it is provable: the text can only raise the care taken
+(`text_risk_exceeds_actions`, `risky_text_without_planned_actions`); text alone never reaches a
+plain `allow`; the overall outcome is the strictest per-action outcome; evidence and measurements can
+only reduce the checks an action still owes. Output: `decision`, `per_action`, `reasons`,
+`required_checks` (`missing`, `awaiting_person`), `routing`, `measured` and a `justification`
+proof checked by `veritas-proof`. Limits: 50 actions, 20 measurements, 200 facts per call; a
+measurement must return exactly one value. What it cannot know: whether the date, the holidays or
+the evidence the agent supplies are true.
 Implemented in `veritas-infer`: bottom-up evaluation per stratum, safety and stratification checked at
 parse time, a step budget, proof traces for every derived fact. Backward chaining is not
 implemented; queries are answered from the computed model. `veritas-engine` builds that model once

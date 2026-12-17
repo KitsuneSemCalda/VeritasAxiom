@@ -104,11 +104,8 @@ pub const MAX_TASK_FACTS: usize = 200;
 /// Longest accepted task fact, in bytes.
 pub const MAX_FACT_BYTES: usize = 512;
 
-/// The model for one call: the constitution's, or a re-solve with the task facts.
-fn model_for(base: &Arc<Model>, facts: &[FactArg]) -> Result<Arc<Model>, McpError> {
-    if facts.is_empty() {
-        return Ok(Arc::clone(base));
-    }
+/// Parse the facts a caller sent, within the size limits.
+fn parse_facts(facts: &[FactArg]) -> Result<Vec<TaskFact>, McpError> {
     if facts.len() > MAX_TASK_FACTS {
         return Err(McpError::invalid_params(
             format!(
@@ -118,19 +115,114 @@ fn model_for(base: &Arc<Model>, facts: &[FactArg]) -> Result<Arc<Model>, McpErro
             None,
         ));
     }
-    let mut task = Vec::with_capacity(facts.len());
-    for item in facts {
-        if item.fact.len() > MAX_FACT_BYTES {
-            return Err(McpError::invalid_params(
-                format!("a task fact is at most {MAX_FACT_BYTES} bytes"),
-                None,
-            ));
-        }
-        task.push(TaskFact::parse(&item.fact, &item.source).map_err(|e| bad_input(&e))?);
+    facts
+        .iter()
+        .map(|item| {
+            if item.fact.len() > MAX_FACT_BYTES {
+                return Err(McpError::invalid_params(
+                    format!("a task fact is at most {MAX_FACT_BYTES} bytes"),
+                    None,
+                ));
+            }
+            TaskFact::parse(&item.fact, &item.source).map_err(|e| bad_input(&e))
+        })
+        .collect()
+}
+
+/// The model for one call: the constitution's, or a re-solve with the task facts.
+fn model_for(base: &Arc<Model>, facts: &[FactArg]) -> Result<Arc<Model>, McpError> {
+    if facts.is_empty() {
+        return Ok(Arc::clone(base));
     }
+    let task = parse_facts(facts)?;
     base.with_task_facts(&task)
         .map(Arc::new)
         .map_err(|e| bad_input(&e))
+}
+
+/// Arguments of `decide`.
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct DecideArgs {
+    /// The request text, routed by keywords into a skill and a risk level. Optional when `actions`
+    /// is given.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The action classes the agent plans to take, for example `edit_source` or `deploy`. The
+    /// constitution's action table gives each a risk; an unknown class needs a human.
+    #[serde(default)]
+    pub actions: Vec<String>,
+    /// Evidence the agent claims, as `has_evidence(Kind)` facts with a source label.
+    #[serde(default)]
+    pub facts: Vec<FactArg>,
+    /// Calculations to run exactly and hand to the rules as `measured(name, result)`.
+    #[serde(default)]
+    pub measurements: Vec<MeasureArg>,
+}
+
+/// A `calc` call whose single result becomes the fact `measured(name, result)`.
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct MeasureArg {
+    /// A lowercase name, for example `business_day`.
+    pub name: String,
+    /// A `calc` function such as `date.is_business_day`.
+    pub function: String,
+    /// Its arguments, as text.
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// Action classes and measurements accepted in one `decide` call.
+pub const MAX_ACTIONS: usize = 50;
+/// Measurements accepted in one `decide` call.
+pub const MAX_MEASUREMENTS: usize = 20;
+
+/// A bare lowercase symbol: the only shape accepted for action and measurement names.
+fn symbol(name: &str, what: &str) -> Result<(), McpError> {
+    let mut chars = name.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 64;
+    if ok {
+        Ok(())
+    } else {
+        Err(McpError::invalid_params(
+            format!("{what} must be a lowercase name of letters, digits and `_` (at most 64)"),
+            None,
+        ))
+    }
+}
+
+/// A `calc` result as a Datalog constant: an integer, a bare symbol or a quoted string.
+fn constant(result: &str) -> Result<String, McpError> {
+    let integer = result.parse::<i64>().is_ok() && !result.starts_with('+');
+    let bare = symbol(result, "").is_ok();
+    if integer || bare {
+        return Ok(result.to_owned());
+    }
+    if result.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(McpError::invalid_params(
+            "a measurement result contains a control character",
+            None,
+        ));
+    }
+    let escaped = result
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    Ok(format!("\"{escaped}\""))
+}
+
+/// All values of `var` over the answers to `query`, sorted and without repeats.
+fn column(model: &Model, query: &str, var: &str) -> Vec<String> {
+    let mut out: Vec<String> = model
+        .query(query)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut binding| binding.remove(var).map(|value| value.to_string()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Arguments of `calc`.
@@ -165,7 +257,7 @@ fn instructions() -> String {
         "Read-only inference over the VeritasAxiom constitution rules. `infer` answers queries, \
          `infer_explain` shows why a fact holds as a proof graph checked by an independent verifier. \
          Both accept `facts` about the current task ({fact, source}) for predicates the constitution \
-         declares as inputs; they last for that call only. `route` classifies a request into a skill and a risk \
+         declares as inputs; they last for that call only. `decide` combines routing, the action table and the checks owed into one decision with a checked proof. `route` classifies a request into a skill and a risk \
          level. `calc` runs exact calculations; functions \
          (arguments are text; rounding modes are half_up, half_even, down):\n",
     );
@@ -233,7 +325,7 @@ fn checker_inputs(
             args: node.args.clone(),
             basis: match &node.basis {
                 Basis::Asserted => vp::Basis::Asserted,
-                Basis::Evidence { source, sha256 } => vp::Basis::Evidence {
+                Basis::Evidence { source, sha256, .. } => vp::Basis::Evidence {
                     source: source.clone(),
                     sha256: sha256.clone(),
                 },
@@ -265,9 +357,14 @@ fn proof_json(model: &Model, graph: &ProofGraph) -> Json {
         .enumerate()
         .map(|(id, node)| match &node.basis {
             Basis::Asserted => json!({"id": id, "fact": node.fact, "basis": "asserted"}),
-            Basis::Evidence { source, sha256 } => json!({
+            Basis::Evidence {
+                source,
+                sha256,
+                computed,
+            } => json!({
                 "id": id, "fact": node.fact, "basis": "evidence",
                 "source": source, "sha256": sha256, "source_verified": false,
+                "computed_by_server": computed,
             }),
             Basis::Rule {
                 rule,
@@ -426,6 +523,166 @@ impl EngineServer {
             "risk": got.risk.name(),
             "risk_defaulted": got.risk_defaulted,
             "matched": got.matched,
+        }))
+    }
+
+    #[tool(
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        ),
+        description = "Decide whether planned work may go ahead, from the constitution. Give the \
+        request `text`, the `actions` you plan (classes such as `edit_source`, `deploy`, \
+        `delete_data`), evidence you claim in `facts` (`has_evidence(Kind)` with a `source`), and \
+        `measurements` for `calc` calls whose result the rules need (e.g. `business_day`). \
+        Returns `decision` (ask_human, ask_owner, allow_with_checks or allow: the strictest of \
+        the actions), `per_action`, `reasons`, `required_checks` (what is still owed and what \
+        waits for a person), `routing` of the text, and a `justification` proof checked by an \
+        independent verifier. Nothing you claim can satisfy ask_human or ask_owner, the wording \
+        of the text can only make the decision stricter, and an unknown action needs a human."
+    )]
+    async fn decide(
+        &self,
+        Parameters(args): Parameters<DecideArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let invalid = |message: String| McpError::invalid_params(message, None);
+        if args.text.is_none() && args.actions.is_empty() {
+            return Err(invalid("give `text`, `actions` or both".to_owned()));
+        }
+        if args.actions.len() > MAX_ACTIONS || args.measurements.len() > MAX_MEASUREMENTS {
+            return Err(invalid(format!(
+                "at most {MAX_ACTIONS} actions and {MAX_MEASUREMENTS} measurements per call"
+            )));
+        }
+        let mut task: Vec<TaskFact> = Vec::new();
+
+        // The classifier's verdict is computed here; the agent cannot supply it.
+        let routing = match &args.text {
+            Some(text) => {
+                let got = self
+                    .classifier
+                    .classify(text)
+                    .map_err(|e| invalid(e.to_string()))?;
+                task.push(
+                    TaskFact::computed(&format!("text_risk({})", got.risk.name()), "classifier")
+                        .map_err(|e| bad_input(&e))?,
+                );
+                Some(got)
+            }
+            None => None,
+        };
+
+        let mut actions: Vec<&str> = args.actions.iter().map(String::as_str).collect();
+        actions.sort_unstable();
+        actions.dedup();
+        for action in &actions {
+            symbol(action, "an action")?;
+            task.push(
+                TaskFact::parse(&format!("planned_action({action})"), "agent")
+                    .map_err(|e| bad_input(&e))?,
+            );
+        }
+
+        // Evidence is the one kind of fact an agent may add here; actions, the text risk and
+        // measurements are built from the other arguments so they cannot be forged through it.
+        for fact in parse_facts(&args.facts)? {
+            if fact.pred() != "has_evidence" {
+                return Err(invalid(format!(
+                    "`facts` takes only has_evidence(...) here, not {}; use `actions` and `measurements`",
+                    fact.pred()
+                )));
+            }
+            task.push(fact);
+        }
+
+        let mut measured = Vec::new();
+        for measurement in &args.measurements {
+            symbol(&measurement.name, "a measurement name")?;
+            let result = veritas_calc::call(&measurement.function, &measurement.args)
+                .map_err(|e| invalid(e.to_string()))?;
+            let [value] = result.as_slice() else {
+                return Err(invalid(format!(
+                    "{} returned {} values; a measurement needs exactly one",
+                    measurement.function,
+                    result.len()
+                )));
+            };
+            task.push(
+                TaskFact::computed(
+                    &format!("measured({}, {})", measurement.name, constant(value)?),
+                    &format!("calc:{}", measurement.function),
+                )
+                .map_err(|e| bad_input(&e))?,
+            );
+            measured.push(json!({
+                "name": measurement.name,
+                "function": measurement.function,
+                "result": value,
+            }));
+        }
+        if task.len() > MAX_TASK_FACTS {
+            return Err(invalid(format!("at most {MAX_TASK_FACTS} facts per call")));
+        }
+
+        let model = self
+            .model
+            .with_task_facts(&task)
+            .map_err(|e| bad_input(&e))?;
+        let internal = |message: String| McpError::internal_error(message, None);
+        let overall = column(&model, "overall(O)", "O");
+        let [decision] = overall.as_slice() else {
+            return Err(internal(format!(
+                "expected one overall outcome, got {overall:?}"
+            )));
+        };
+        let graph = model
+            .explain(&format!("overall({decision})"))
+            .map_err(|e| bad_input(&e))?
+            .ok_or_else(|| internal(format!("no proof for overall({decision})")))?;
+        let verified =
+            check_proof(&model, &graph).map_err(|e| internal(format!("proof rejected: {e}")))?;
+
+        let per_action: Vec<Json> = actions
+            .iter()
+            .map(|action| {
+                json!({
+                    "action": action,
+                    "outcome": column(&model, &format!("decision({action}, O)"), "O"),
+                })
+            })
+            .collect();
+        let missing: Vec<Json> = model
+            .query("missing_check(A, C)")
+            .map_err(|e| bad_input(&e))?
+            .into_iter()
+            .map(|binding| {
+                let get = |name: &str| binding.get(name).map(ToString::to_string);
+                json!({"action": get("A"), "check": get("C")})
+            })
+            .collect();
+        json_result(&json!({
+            "decision": decision,
+            "per_action": per_action,
+            "reasons": column(&model, "reason(R)", "R"),
+            "required_checks": {
+                "missing": missing,
+                "awaiting_person": column(&model, "completion_open(A)", "A"),
+            },
+            "routing": routing.map(|got| json!({
+                "skill": got.skill,
+                "candidates": got.candidates.iter()
+                    .map(|(skill, count)| json!({"skill": skill, "keywords": count}))
+                    .collect::<Vec<_>>(),
+                "risk": got.risk.name(),
+                "risk_defaulted": got.risk_defaulted,
+                "matched": got.matched,
+            })),
+            "measured": measured,
+            "justification": {"proof": proof_json(&model, &graph), "verified": verified},
+            "caveat": "Evidence, actions and measurement arguments are the agent's claims; the proof \
+                       marks which facts the server computed itself.",
         }))
     }
 

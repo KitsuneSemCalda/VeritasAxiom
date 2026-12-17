@@ -560,3 +560,265 @@ async fn every_derived_fact_has_a_proof_the_checker_accepts() {
     }
     assert!(checked >= 10, "only {checked} facts were checked");
 }
+
+// ---- decide, against the reference constitution --------------------------------------------
+
+fn reference() -> EngineServer {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+    let manifest_dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_dir.path().join("MANIFEST.sha256");
+    std::fs::write(
+        &manifest,
+        veritas_constitution::generate_manifest(&root).unwrap(),
+    )
+    .unwrap();
+    let constitution = Constitution::load(&root, &manifest).unwrap();
+    EngineServer::new(build_model(&constitution, Limits::default()).unwrap()).unwrap()
+}
+
+fn decide_args(text: Option<&str>, actions: &[&str]) -> DecideArgs {
+    DecideArgs {
+        text: text.map(str::to_owned),
+        actions: actions.iter().map(|a| (*a).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+async fn decided(server: &EngineServer, args: DecideArgs) -> Json {
+    text(&server.decide(Parameters(args)).await.unwrap())
+}
+
+fn proof_nodes(body: &Json) -> &Vec<Json> {
+    body["justification"]["proof"]["nodes"].as_array().unwrap()
+}
+
+#[tokio::test]
+async fn decide_combines_text_actions_and_the_table() {
+    let server = reference();
+    let body = decided(
+        &server,
+        decide_args(Some("delete the staging database"), &["edit_source"]),
+    )
+    .await;
+    assert_eq!(body["decision"], "ask_human");
+    assert_eq!(body["reasons"], json!(["text_risk_exceeds_actions"]));
+    assert_eq!(body["routing"]["risk"], "critical");
+    assert_eq!(
+        body["per_action"],
+        json!([{"action": "edit_source", "outcome": ["allow_with_checks"]}])
+    );
+    assert_eq!(
+        body["required_checks"]["missing"],
+        json!([{"action": "edit_source", "check": "tests_passed"}])
+    );
+    assert_eq!(body["required_checks"]["awaiting_person"], json!([]));
+    // The proof was checked, and the server marks what it computed itself.
+    assert_eq!(
+        body["justification"]["verified"]["nodes"],
+        proof_nodes(&body).len()
+    );
+    let risk = proof_nodes(&body)
+        .iter()
+        .find(|n| n["fact"] == "text_risk(critical)")
+        .expect("the proof shows the text risk");
+    assert_eq!(risk["computed_by_server"], true);
+    assert_eq!(risk["source"], "classifier");
+    let action = proof_nodes(&body)
+        .iter()
+        .find(|n| n["fact"] == "planned_action(edit_source)")
+        .expect("the proof shows the claimed action");
+    assert_eq!(action["computed_by_server"], false);
+}
+
+#[tokio::test]
+async fn decide_with_only_low_risk_actions_allows_and_has_no_routing() {
+    let server = reference();
+    let body = decided(&server, decide_args(None, &["read_files", "run_tests"])).await;
+    assert_eq!(body["decision"], "allow");
+    assert_eq!(body["routing"], Json::Null);
+    assert_eq!(body["required_checks"]["missing"], json!([]));
+}
+
+#[tokio::test]
+async fn decide_with_only_text_still_owes_the_actions() {
+    let server = reference();
+    let body = decided(&server, decide_args(Some("explique este parser"), &[])).await;
+    assert_eq!(body["decision"], "allow_with_checks");
+    assert_eq!(
+        body["required_checks"]["missing"],
+        json!([{"action": "task", "check": "declare_planned_actions"}])
+    );
+    let risky = decided(&server, decide_args(Some("apague o banco de dados"), &[])).await;
+    assert_eq!(risky["decision"], "ask_human");
+    assert_eq!(
+        risky["reasons"],
+        json!(["risky_text_without_planned_actions"])
+    );
+}
+
+#[tokio::test]
+async fn decide_runs_measurements_exactly_and_marks_them_computed() {
+    let server = reference();
+    let mut args = decide_args(None, &["deploy"]);
+    args.measurements = vec![MeasureArg {
+        name: "business_day".into(),
+        function: "date.is_business_day".into(),
+        args: vec!["2026-12-17".into()], // a Thursday
+    }];
+    args.facts = facts(&[("has_evidence(tests_passed)", "ci_run_91")]);
+    let body = decided(&server, args).await;
+    assert_eq!(body["decision"], "ask_owner");
+    assert_eq!(
+        body["measured"],
+        json!([{"name": "business_day", "function": "date.is_business_day", "result": "true"}])
+    );
+    assert_eq!(
+        body["required_checks"]["missing"],
+        json!([]),
+        "tests claimed, business day measured"
+    );
+    assert_eq!(
+        body["required_checks"]["awaiting_person"],
+        json!(["deploy"])
+    );
+
+    // On a Saturday the same call leaves the check owed.
+    let mut args = decide_args(None, &["deploy"]);
+    args.measurements = vec![MeasureArg {
+        name: "business_day".into(),
+        function: "date.is_business_day".into(),
+        args: vec!["2026-12-19".into()],
+    }];
+    let body = decided(&server, args).await;
+    assert_eq!(
+        body["required_checks"]["missing"],
+        json!([{"action": "deploy", "check": "business_day"}, {"action": "deploy", "check": "tests_passed"}])
+    );
+}
+
+#[tokio::test]
+async fn decide_fails_closed_on_an_unknown_action() {
+    let server = reference();
+    let body = decided(&server, decide_args(None, &["format_the_disk"])).await;
+    assert_eq!(body["decision"], "ask_human");
+    assert_eq!(body["per_action"][0]["outcome"], json!(["ask_human"]));
+}
+
+#[tokio::test]
+async fn decide_keeps_nothing_between_calls() {
+    let server = reference();
+    let mut args = decide_args(None, &["edit_source"]);
+    args.facts = facts(&[("has_evidence(tests_passed)", "ci")]);
+    assert_eq!(
+        decided(&server, args).await["required_checks"]["missing"],
+        json!([])
+    );
+    let again = decided(&server, decide_args(None, &["edit_source"])).await;
+    assert_eq!(
+        again["required_checks"]["missing"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn decide_refuses_facts_that_would_forge_what_it_builds_itself() {
+    let server = reference();
+    for atom in [
+        "text_risk(low)",
+        "planned_action(read_files)",
+        "measured(business_day, true)",
+        "decision(deploy, allow)",
+        "overall(allow)",
+    ] {
+        let mut args = decide_args(Some("delete everything"), &["deploy"]);
+        args.facts = facts(&[(atom, "classifier")]);
+        assert!(
+            server.decide(Parameters(args)).await.is_err(),
+            "{atom} must be refused"
+        );
+    }
+    // A convincing source label does not make a claim computed.
+    let mut args = decide_args(None, &["edit_source"]);
+    args.facts = facts(&[("has_evidence(tests_passed)", "calc:decimal.cmp")]);
+    let body = decided(&server, args).await;
+    assert_eq!(body["required_checks"]["missing"], json!([]));
+}
+
+#[tokio::test]
+async fn decide_validates_every_argument() {
+    let server = reference();
+    let long = "a".repeat(65);
+    let bad_actions: Vec<Vec<&str>> = vec![
+        vec!["Deploy"],
+        vec!["deploy now"],
+        vec!["x), planned_action(read_files"],
+        vec!["x, y"],
+        vec!["\"deploy\""],
+        vec![""],
+        vec![long.as_str()],
+    ];
+    for actions in bad_actions {
+        assert!(
+            server
+                .decide(Parameters(decide_args(None, &actions)))
+                .await
+                .is_err(),
+            "{actions:?} must be refused"
+        );
+    }
+    assert!(
+        server
+            .decide(Parameters(decide_args(None, &[])))
+            .await
+            .is_err(),
+        "nothing to decide"
+    );
+    let many: Vec<String> = (0..=MAX_ACTIONS).map(|i| format!("a{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert!(
+        server
+            .decide(Parameters(decide_args(None, &many)))
+            .await
+            .is_err()
+    );
+
+    let measure = |name: &str, function: &str, args: &[&str]| {
+        let mut a = decide_args(None, &["deploy"]);
+        a.measurements = vec![MeasureArg {
+            name: name.into(),
+            function: function.into(),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+        }];
+        a
+    };
+    for args in [
+        measure("Business", "date.is_business_day", &["2026-12-17"]),
+        measure("ok", "date.is_business_day", &["not a date"]),
+        measure("ok", "no.such_function", &[]),
+        measure("ok", "money.allocate", &["10.00 USD", "1", "1"]), // two results
+    ] {
+        assert!(server.decide(Parameters(args)).await.is_err());
+    }
+}
+
+#[test]
+fn calc_results_become_safe_datalog_constants() {
+    assert_eq!(constant("1").unwrap(), "1");
+    assert_eq!(constant("-7").unwrap(), "-7");
+    assert_eq!(constant("true").unwrap(), "true");
+    assert_eq!(constant("2026-12-31").unwrap(), "\"2026-12-31\"");
+    assert_eq!(constant("33.34 USD").unwrap(), "\"33.34 USD\"");
+    assert_eq!(constant("+5").unwrap(), "\"+5\"");
+    assert_eq!(
+        constant("99999999999999999999").unwrap(),
+        "\"99999999999999999999\""
+    );
+    // Quotes and backslashes cannot end the string early and add a second fact.
+    assert_eq!(constant("a\"b\\c").unwrap(), "\"a\\\"b\\\\c\"");
+    assert!(constant("tab\there").is_err());
+    let quoted = constant("x\"); evil(\"y").unwrap();
+    assert!(TaskFact::parse(&format!("measured(n, {quoted})"), "t").is_ok());
+}

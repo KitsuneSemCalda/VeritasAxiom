@@ -186,6 +186,7 @@ enum Origin {
 struct EvidenceRecord {
     source: String,
     sha256: String,
+    computed: bool,
 }
 
 /// All facts that follow from a [`Program`].
@@ -206,6 +207,7 @@ pub struct TaskFact {
     pred: String,
     tuple: Tuple,
     source: String,
+    computed: bool,
 }
 
 /// Longest accepted source label, in characters.
@@ -244,7 +246,27 @@ impl TaskFact {
             pred: atom.pred,
             tuple,
             source: source.to_owned(),
+            computed: false,
         })
+    }
+
+    /// Like [`TaskFact::parse`], for a fact the server itself computed (a classifier verdict, a
+    /// `calc` result) rather than one a caller claims. Proofs mark it so; the label is not what
+    /// makes it trusted, so a caller cannot imitate it by choosing a source name.
+    ///
+    /// # Errors
+    /// As [`TaskFact::parse`].
+    pub fn computed(atom: &str, source: &str) -> Result<Self, InferError> {
+        Ok(Self {
+            computed: true,
+            ..Self::parse(atom, source)?
+        })
+    }
+
+    /// The predicate this fact asserts.
+    #[must_use]
+    pub fn pred(&self) -> &str {
+        &self.pred
     }
 }
 
@@ -259,6 +281,8 @@ pub enum Basis {
         source: String,
         /// Hex SHA-256 of the fact's text, `pred(a, b)`.
         sha256: String,
+        /// Whether the server computed the fact itself instead of a caller claiming it.
+        computed: bool,
     },
     /// Derived by a rule.
     Rule {
@@ -415,6 +439,7 @@ impl Program {
             evidence.push(EvidenceRecord {
                 source: fact.source.clone(),
                 sha256: sha256_hex(&text),
+                computed: fact.computed,
             });
             table.insert(fact.tuple.clone(), Origin::Evidence(evidence.len() - 1));
         }
@@ -613,6 +638,7 @@ impl Model {
                     Basis::Evidence {
                         source: record.source.clone(),
                         sha256: record.sha256.clone(),
+                        computed: record.computed,
                     }
                 }
                 Origin::Derived(derivation) => Basis::Rule {

@@ -145,7 +145,7 @@ fn task_facts_drive_rules_and_carry_their_evidence() {
         .nodes
         .iter()
         .filter_map(|n| match &n.basis {
-            Basis::Evidence { source, sha256 } => {
+            Basis::Evidence { source, sha256, .. } => {
                 Some((n.fact.as_str(), source.as_str(), sha256.len()))
             }
             _ => None,
@@ -340,4 +340,21 @@ fn comments_and_blank_input_are_fine() {
     let m = model("% nothing here\n\np(a). % trailing\n");
     assert_eq!(m.query("p(X)").unwrap().len(), 1);
     assert!(Program::parse("").unwrap().rules().is_empty());
+}
+
+#[test]
+fn only_the_server_can_mark_a_fact_as_computed() {
+    let program = Program::parse("input(p, 1). input(q, 1).").unwrap();
+    let task = [
+        fact("p(a)", "calc:decimal.cmp"), // a caller choosing a convincing label
+        TaskFact::computed("q(a)", "classifier").unwrap(),
+    ];
+    let m = program.solve_with(Limits::default(), &task).unwrap();
+    let computed = |atom: &str| match m.explain(atom).unwrap().unwrap().nodes[0].basis {
+        Basis::Evidence { computed, .. } => computed,
+        _ => panic!("evidence"),
+    };
+    assert!(!computed("p(a)"), "a label does not make a claim computed");
+    assert!(computed("q(a)"));
+    assert_eq!(task[0].pred(), "p");
 }

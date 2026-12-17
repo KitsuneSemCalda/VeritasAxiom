@@ -16,7 +16,7 @@ Two MCP servers; the engine server queries the knowledge server.
 | Binary | Serves | Tools (draft) |
 |---|---|---|
 | `veritas-knowledge` | constitution (read-only) and knowledge library (writable, with attribution) | `constitution_get`, `library_query`, `library_write`, `skill_get` |
-| `veritas-engine` | the engines | `route`, `infer`, `calc` |
+| `veritas-engine` | the engines | `route`, `infer`, `infer_explain`, `calc` |
 
 Supported clients in v1: Claude Code, Codex, and any generic MCP client (stdio + streamable HTTP).
 Agent-specific install helpers cover Claude Code and Codex only.
@@ -46,7 +46,9 @@ Forward chaining derives everything derivable from the facts, used for conforman
 
 Implemented in `veritas-infer`: bottom-up evaluation per stratum, safety and stratification checked at
 parse time, a step budget, proof traces for every derived fact. Backward chaining is not
-implemented; queries are answered from the computed model.
+implemented; queries are answered from the computed model. `veritas-engine` builds that model once
+at startup from the constitution's `veritas` blocks. It loads and verifies the constitution itself
+rather than querying `veritas-knowledge` over MCP; that link is deferred.
 
 Termination: depth-first backward chaining can loop on left-recursive rules, and forward chaining
 is only guaranteed to terminate without function symbols (Datalog). So the first version is

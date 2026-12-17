@@ -1006,6 +1006,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "veritas-engine"
+version = "0.1.0"
+dependencies = [
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "veritas-constitution",
+ "veritas-infer",
+]
+
+[[package]]
 name = "veritas-infer"
 version = "0.1.0"
 dependencies = [

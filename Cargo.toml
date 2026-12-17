@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/veritas-constitution",
     "crates/veritas-docs",
+    "crates/veritas-engine",
     "crates/veritas-infer",
     "crates/veritas-knowledge",
 ]
@@ -17,6 +18,7 @@ authors = ["KitsuneSemCalda"]
 
 [workspace.dependencies]
 veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.0" }
+veritas-infer = { path = "crates/veritas-infer", version = "0.1.0" }
 veritas-docs = { path = "crates/veritas-docs", version = "0.1.0" }
 sha2 = "0.10"
 thiserror = "2"

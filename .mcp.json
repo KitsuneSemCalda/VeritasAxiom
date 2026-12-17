@@ -3,8 +3,19 @@
     "veritas-knowledge": {
       "command": "./target/debug/veritas-knowledge",
       "args": [
-        "--constitution", "${VERITAS_CONSTITUTION}",
-        "--manifest", "${VERITAS_MANIFEST}"
+        "--constitution",
+        "${VERITAS_CONSTITUTION}",
+        "--manifest",
+        "${VERITAS_MANIFEST}"
+      ]
+    },
+    "veritas-engine": {
+      "command": "./target/debug/veritas-engine",
+      "args": [
+        "--constitution",
+        "${VERITAS_CONSTITUTION}",
+        "--manifest",
+        "${VERITAS_MANIFEST}"
       ]
     }
   }

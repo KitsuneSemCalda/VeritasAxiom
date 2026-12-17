@@ -21,7 +21,7 @@ use serde_json::{Value as Json, json};
 use thiserror::Error;
 use veritas_classify::{Classifier, ClassifyError, Report, Thresholds, Verdict};
 use veritas_constitution::Constitution;
-use veritas_infer::{Basis, InferError, Limits, Model, Program, ProofGraph};
+use veritas_infer::{Basis, InferError, Limits, Model, Program, ProofGraph, TaskFact};
 
 /// Answers returned by one `infer` call before the result is cut.
 pub const MAX_ANSWERS: usize = 200;
@@ -67,18 +67,70 @@ pub fn build_model(constitution: &Constitution, limits: Limits) -> Result<Model,
     Ok(Program::parse(&source)?.solve(limits)?)
 }
 
+/// A fact asserted for one call, with where it came from.
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct FactArg {
+    /// A ground atom for a predicate the constitution declares as an input, for example
+    /// `changed_file("src/lib.rs")`.
+    pub fact: String,
+    /// Where the fact comes from, for example `git_diff` or `user_message`. A label the server
+    /// cannot verify; the proof shows it next to the hash of the fact.
+    pub source: String,
+}
+
 /// Arguments of `infer`.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct InferArgs {
     /// An atom with optional variables, for example `risk(X)` or `blocked(deploy)`.
     pub query: String,
+    /// Facts about this task, used for this call only. Only predicates the constitution declares
+    /// with `input(name, arity).` are accepted.
+    #[serde(default)]
+    pub facts: Vec<FactArg>,
 }
 
 /// Arguments of `infer_explain`.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct ExplainArgs {
     /// A ground atom, for example `risk(critical)`.
     pub fact: String,
+    /// Facts about this task, used for this call only (see `infer`).
+    #[serde(default)]
+    pub facts: Vec<FactArg>,
+}
+
+/// Task facts accepted in one call, and the longest text of one.
+pub const MAX_TASK_FACTS: usize = 200;
+/// Longest accepted task fact, in bytes.
+pub const MAX_FACT_BYTES: usize = 512;
+
+/// The model for one call: the constitution's, or a re-solve with the task facts.
+fn model_for(base: &Arc<Model>, facts: &[FactArg]) -> Result<Arc<Model>, McpError> {
+    if facts.is_empty() {
+        return Ok(Arc::clone(base));
+    }
+    if facts.len() > MAX_TASK_FACTS {
+        return Err(McpError::invalid_params(
+            format!(
+                "at most {MAX_TASK_FACTS} task facts per call, got {}",
+                facts.len()
+            ),
+            None,
+        ));
+    }
+    let mut task = Vec::with_capacity(facts.len());
+    for item in facts {
+        if item.fact.len() > MAX_FACT_BYTES {
+            return Err(McpError::invalid_params(
+                format!("a task fact is at most {MAX_FACT_BYTES} bytes"),
+                None,
+            ));
+        }
+        task.push(TaskFact::parse(&item.fact, &item.source).map_err(|e| bad_input(&e))?);
+    }
+    base.with_task_facts(&task)
+        .map(Arc::new)
+        .map_err(|e| bad_input(&e))
 }
 
 /// Arguments of `calc`.
@@ -111,7 +163,9 @@ pub struct EngineServer {
 fn instructions() -> String {
     let mut text = String::from(
         "Read-only inference over the VeritasAxiom constitution rules. `infer` answers queries, \
-         `infer_explain` shows why a fact holds. `route` classifies a request into a skill and a risk \
+         `infer_explain` shows why a fact holds as a proof graph checked by an independent verifier. \
+         Both accept `facts` about the current task ({fact, source}) for predicates the constitution \
+         declares as inputs; they last for that call only. `route` classifies a request into a skill and a risk \
          level. `calc` runs exact calculations; functions \
          (arguments are text; rounding modes are half_up, half_even, down):\n",
     );
@@ -119,6 +173,89 @@ fn instructions() -> String {
         text.push_str(&format!("- {name} {shape}\n"));
     }
     text
+}
+
+/// Check a proof with `veritas-proof`, which shares no code with the engine, and then confirm the
+/// negated premises it cannot: that each one really has no answer in the model.
+fn check_proof(model: &Model, graph: &ProofGraph) -> Result<Json, String> {
+    let (rules, graph) = checker_inputs(model, graph);
+    let report = veritas_proof::verify(&rules, &graph).map_err(|rejected| rejected.to_string())?;
+    for claim in &report.negations_assumed {
+        match model.query(claim) {
+            Ok(found) if found.is_empty() => {}
+            _ => {
+                return Err(format!(
+                    "{claim} is claimed absent but the model derives it"
+                ));
+            }
+        }
+    }
+    Ok(json!({
+        "nodes": report.nodes,
+        "negations_confirmed_against_model": report.negations_assumed,
+    }))
+}
+
+/// The rules and the proof in the checker's own types.
+fn checker_inputs(
+    model: &Model,
+    graph: &ProofGraph,
+) -> (Vec<veritas_proof::Rule>, veritas_proof::Graph) {
+    use veritas_proof as vp;
+    let term = |term: &veritas_infer::Term| match term {
+        veritas_infer::Term::Var(name) => vp::Term::Var(name.clone()),
+        veritas_infer::Term::Const(value) => vp::Term::Const(value.to_string()),
+    };
+    let atom = |atom: &veritas_infer::Atom| vp::Atom {
+        pred: atom.pred.clone(),
+        args: atom.args.iter().map(term).collect(),
+    };
+    let rules: Vec<vp::Rule> = model
+        .rules()
+        .iter()
+        .map(|rule| vp::Rule {
+            head: atom(&rule.head),
+            body: rule
+                .body
+                .iter()
+                .map(|literal| vp::Literal {
+                    atom: atom(&literal.atom),
+                    negated: literal.negated,
+                })
+                .collect(),
+        })
+        .collect();
+    let nodes = graph
+        .nodes
+        .iter()
+        .map(|node| vp::Node {
+            pred: node.pred.clone(),
+            args: node.args.clone(),
+            basis: match &node.basis {
+                Basis::Asserted => vp::Basis::Asserted,
+                Basis::Evidence { source, sha256 } => vp::Basis::Evidence {
+                    source: source.clone(),
+                    sha256: sha256.clone(),
+                },
+                Basis::Rule {
+                    rule,
+                    premises,
+                    absent,
+                } => vp::Basis::Rule {
+                    rule: *rule,
+                    premises: premises.clone(),
+                    absent: absent.clone(),
+                },
+            },
+        })
+        .collect();
+    (
+        rules,
+        vp::Graph {
+            nodes,
+            root: graph.root,
+        },
+    )
 }
 
 fn proof_json(model: &Model, graph: &ProofGraph) -> Json {
@@ -193,8 +330,8 @@ impl EngineServer {
     ) -> Result<CallToolResult, McpError> {
         // Anonymous variables are not part of an answer, and tuples that differ only in them
         // would otherwise repeat the same answer and inflate `count`.
-        let all: Vec<std::collections::BTreeMap<String, veritas_infer::Value>> = self
-            .model
+        let model = model_for(&self.model, &args.facts)?;
+        let all: Vec<std::collections::BTreeMap<String, veritas_infer::Value>> = model
             .query(&args.query)
             .map_err(|e| bad_input(&e))?
             .into_iter()
@@ -243,11 +380,18 @@ impl EngineServer {
         &self,
         Parameters(args): Parameters<ExplainArgs>,
     ) -> Result<CallToolResult, McpError> {
-        match self.model.explain(&args.fact).map_err(|e| bad_input(&e))? {
-            Some(graph) => json_result(&json!({
-                "holds": true,
-                "proof": proof_json(&self.model, &graph),
-            })),
+        let model = model_for(&self.model, &args.facts)?;
+        match model.explain(&args.fact).map_err(|e| bad_input(&e))? {
+            Some(graph) => {
+                // A proof the independent checker refuses is never returned.
+                let report = check_proof(&model, &graph)
+                    .map_err(|e| McpError::internal_error(format!("proof rejected: {e}"), None))?;
+                json_result(&json!({
+                    "holds": true,
+                    "proof": proof_json(&model, &graph),
+                    "verified": report,
+                }))
+            }
             None => json_result(&json!({"holds": false})),
         }
     }

@@ -46,6 +46,7 @@ async fn blocks_from_different_sections_form_one_program() {
     let result = server
         .infer(Parameters(InferArgs {
             query: "risk(X, critical)".into(),
+            ..Default::default()
         }))
         .await
         .unwrap();
@@ -55,6 +56,7 @@ async fn blocks_from_different_sections_form_one_program() {
     let safe = server
         .infer(Parameters(InferArgs {
             query: "safe(X)".into(),
+            ..Default::default()
         }))
         .await
         .unwrap();
@@ -67,6 +69,7 @@ async fn explain_returns_the_proof_and_false_for_unknown_facts() {
     let proof = server
         .infer_explain(Parameters(ExplainArgs {
             fact: "risk(deploy, critical)".into(),
+            ..Default::default()
         }))
         .await
         .unwrap();
@@ -81,6 +84,7 @@ async fn explain_returns_the_proof_and_false_for_unknown_facts() {
     let none = server
         .infer_explain(Parameters(ExplainArgs {
             fact: "risk(read, critical)".into(),
+            ..Default::default()
         }))
         .await
         .unwrap();
@@ -94,7 +98,8 @@ async fn malformed_queries_are_invalid_params_not_crashes() {
         assert!(
             server
                 .infer(Parameters(InferArgs {
-                    query: query.into()
+                    query: query.into(),
+                    ..Default::default()
                 }))
                 .await
                 .is_err(),
@@ -105,7 +110,8 @@ async fn malformed_queries_are_invalid_params_not_crashes() {
     assert!(
         server
             .infer_explain(Parameters(ExplainArgs {
-                fact: "risk(X, critical)".into()
+                fact: "risk(X, critical)".into(),
+                ..Default::default()
             }))
             .await
             .is_err()
@@ -121,6 +127,7 @@ async fn a_large_answer_set_is_cut_and_flagged() {
         .unwrap()
         .infer(Parameters(InferArgs {
             query: "n(X)".into(),
+            ..Default::default()
         }))
         .await
         .unwrap();
@@ -291,10 +298,265 @@ async fn anonymous_variables_do_not_duplicate_answers() {
         .unwrap()
         .infer(Parameters(InferArgs {
             query: "parent(X, _)".into(),
+            ..Default::default()
         }))
         .await
         .unwrap();
     let body = text(&result);
     assert_eq!(body["count"], 2);
     assert_eq!(body["answers"], json!([{"X": "a"}, {"X": "d"}]));
+}
+
+const TASK_RULES: &str = "# Task\n\n```veritas\n\
+input(changed_file, 1). input(scan, 2).\n\
+waived(docs).\n\
+risky(F) :- changed_file(F), scan(F, flagged).\n\
+needs_review(F) :- risky(F), not waived(F).\n\
+approved(ok).\n\
+blocked(X) :- changed_file(X), not approved(X).\n\
+```\n";
+
+fn task_server() -> (EngineServer, Sealed) {
+    let sealed = Sealed::new(&[("TASK.md", TASK_RULES)]);
+    let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+    (EngineServer::new(model).unwrap(), sealed)
+}
+
+fn facts(items: &[(&str, &str)]) -> Vec<FactArg> {
+    items
+        .iter()
+        .map(|(fact, source)| FactArg {
+            fact: (*fact).into(),
+            source: (*source).into(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn task_facts_drive_an_answer_for_one_call_only() {
+    let (server, _keep) = task_server();
+    let with = server
+        .infer(Parameters(InferArgs {
+            query: "needs_review(F)".into(),
+            facts: facts(&[
+                ("changed_file(\"src/a.rs\")", "git_diff"),
+                ("scan(\"src/a.rs\", flagged)", "scanner"),
+            ]),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(text(&with)["answers"], json!([{"F": "\"src/a.rs\""}]));
+    // The next call has no memory of them.
+    let without = server
+        .infer(Parameters(InferArgs {
+            query: "needs_review(F)".into(),
+            ..Default::default()
+        }))
+        .await
+        .unwrap();
+    assert_eq!(text(&without)["holds"], false);
+}
+
+#[tokio::test]
+async fn the_proof_shows_the_evidence_and_is_marked_verified() {
+    let (server, _keep) = task_server();
+    let result = server
+        .infer_explain(Parameters(ExplainArgs {
+            fact: "needs_review(\"src/a.rs\")".into(),
+            facts: facts(&[
+                ("changed_file(\"src/a.rs\")", "git_diff"),
+                ("scan(\"src/a.rs\", flagged)", "scanner"),
+            ]),
+        }))
+        .await
+        .unwrap();
+    let body = text(&result);
+    let nodes = body["proof"]["nodes"].as_array().unwrap();
+    let evidence: Vec<&Json> = nodes.iter().filter(|n| n["basis"] == "evidence").collect();
+    assert_eq!(evidence.len(), 2);
+    assert!(evidence.iter().all(|n| n["source_verified"] == false));
+    assert!(evidence.iter().any(|n| n["source"] == "git_diff"));
+    assert_eq!(body["verified"]["nodes"], nodes.len());
+    assert_eq!(
+        body["verified"]["negations_confirmed_against_model"],
+        json!(["waived(\"src/a.rs\")"])
+    );
+}
+
+#[tokio::test]
+async fn an_agent_cannot_assert_what_the_constitution_defines() {
+    let (server, _keep) = task_server();
+    // `approved` is a constitution fact, `risky` is derived, `waived` is a fact: none is an input.
+    for atom in [
+        "approved(deploy)",
+        "waived(\"src/a.rs\")",
+        "risky(\"src/a.rs\")",
+        "needs_review(x)",
+        "input(approved, 1)",
+        "nothing_declared(1)",
+    ] {
+        let refused = server
+            .infer(Parameters(InferArgs {
+                query: "blocked(X)".into(),
+                facts: facts(&[(atom, "agent")]),
+            }))
+            .await;
+        assert!(refused.is_err(), "{atom} must be refused");
+    }
+}
+
+#[tokio::test]
+async fn task_facts_are_validated_before_they_are_used() {
+    let (server, _keep) = task_server();
+    let long = format!("changed_file(\"{}\")", "x".repeat(MAX_FACT_BYTES));
+    let many: Vec<FactArg> = (0..=MAX_TASK_FACTS)
+        .map(|i| FactArg {
+            fact: format!("changed_file({i})"),
+            source: "s".into(),
+        })
+        .collect();
+    let cases: Vec<Vec<FactArg>> = vec![
+        facts(&[("changed_file(X)", "s")]),              // not ground
+        facts(&[("changed_file(a, b)", "s")]),           // wrong arity
+        facts(&[("changed_file(a). scan(a, b).", "s")]), // two atoms
+        facts(&[("changed_file(a)", "")]),               // no source
+        facts(&[("changed_file(a)", "two\nlines")]),     // control character
+        facts(&[(long.as_str(), "s")]),                  // too long
+        many,                                            // too many
+    ];
+    for case in cases {
+        let refused = server
+            .infer(Parameters(InferArgs {
+                query: "blocked(X)".into(),
+                facts: case,
+            }))
+            .await;
+        assert!(refused.is_err());
+    }
+}
+
+/// Every way of damaging a real proof is refused by the checker: it is not only a rubber stamp.
+#[tokio::test]
+async fn damaging_a_real_proof_is_always_caught() {
+    use veritas_proof::{Basis as B, Graph, verify};
+    let (_server, sealed) = task_server();
+    let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+    let task = [
+        TaskFact::parse("changed_file(\"src/a.rs\")", "git_diff").unwrap(),
+        TaskFact::parse("scan(\"src/a.rs\", flagged)", "scanner").unwrap(),
+    ];
+    let model = model.with_task_facts(&task).unwrap();
+    let graph = model
+        .explain("needs_review(\"src/a.rs\")")
+        .unwrap()
+        .unwrap();
+    let (rules, good) = checker_inputs(&model, &graph);
+    verify(&rules, &good).unwrap();
+
+    let mut damaged: Vec<(String, Graph)> = Vec::new();
+    for (id, node) in good.nodes.iter().enumerate() {
+        let mut g = good.clone();
+        g.nodes[id].args.push("extra".into());
+        damaged.push((format!("node {id}: extra argument"), g));
+        let mut g = good.clone();
+        g.nodes[id].args[0] = format!("{}x", g.nodes[id].args[0]);
+        damaged.push((format!("node {id}: changed argument"), g));
+        let mut g = good.clone();
+        g.nodes[id].pred.push('x');
+        damaged.push((format!("node {id}: renamed predicate"), g));
+        match &node.basis {
+            B::Asserted => {
+                let mut g = good.clone();
+                g.nodes[id].basis = B::Evidence {
+                    source: "forged".into(),
+                    sha256: "0".repeat(64),
+                };
+                damaged.push((format!("node {id}: asserted turned into evidence"), g));
+            }
+            B::Evidence { .. } => {
+                let mut g = good.clone();
+                if let B::Evidence { sha256, .. } = &mut g.nodes[id].basis {
+                    sha256.replace_range(0..1, if sha256.starts_with('0') { "1" } else { "0" });
+                }
+                damaged.push((format!("node {id}: edited hash"), g));
+                let mut g = good.clone();
+                g.nodes[id].basis = B::Asserted;
+                damaged.push((format!("node {id}: evidence claimed as asserted"), g));
+            }
+            B::Rule {
+                premises, absent, ..
+            } => {
+                let mut g = good.clone();
+                if let B::Rule { rule, .. } = &mut g.nodes[id].basis {
+                    *rule += 1;
+                }
+                damaged.push((format!("node {id}: other rule"), g));
+                let mut g = good.clone();
+                if let B::Rule { premises, .. } = &mut g.nodes[id].basis {
+                    premises.pop();
+                }
+                damaged.push((format!("node {id}: dropped premise"), g));
+                if absent.len() == 1 {
+                    let mut g = good.clone();
+                    if let B::Rule { absent, .. } = &mut g.nodes[id].basis {
+                        absent[0] = "waived(other)".into();
+                    }
+                    damaged.push((format!("node {id}: other absence"), g));
+                }
+                if premises.len() == 2 {
+                    let mut g = good.clone();
+                    if let B::Rule { premises, .. } = &mut g.nodes[id].basis {
+                        premises.swap(0, 1);
+                    }
+                    damaged.push((format!("node {id}: swapped premises"), g));
+                }
+            }
+        }
+    }
+    assert!(
+        damaged.len() >= 20,
+        "the sweep must cover the proof: {}",
+        damaged.len()
+    );
+    for (what, graph) in damaged {
+        assert!(verify(&rules, &graph).is_err(), "{what} was accepted");
+    }
+}
+
+/// The checker accepts the proof of every fact the model derives, not only a hand-picked one.
+#[tokio::test]
+async fn every_derived_fact_has_a_proof_the_checker_accepts() {
+    let (_server, sealed) = task_server();
+    let model = build_model(&sealed.constitution(), Limits::default())
+        .unwrap()
+        .with_task_facts(&[
+            TaskFact::parse("changed_file(\"src/a.rs\")", "git_diff").unwrap(),
+            TaskFact::parse("changed_file(docs)", "git_diff").unwrap(),
+            TaskFact::parse("scan(\"src/a.rs\", flagged)", "scanner").unwrap(),
+            TaskFact::parse("scan(docs, flagged)", "scanner").unwrap(),
+        ])
+        .unwrap();
+    let mut checked = 0;
+    for (pred, arity) in [
+        ("changed_file", 1),
+        ("scan", 2),
+        ("waived", 1),
+        ("approved", 1),
+        ("risky", 1),
+        ("needs_review", 1),
+        ("blocked", 1),
+    ] {
+        let vars: Vec<String> = (0..arity).map(|i| format!("V{i}")).collect();
+        for binding in model
+            .query(&format!("{pred}({})", vars.join(", ")))
+            .unwrap()
+        {
+            let args: Vec<String> = vars.iter().map(|v| binding[v].to_string()).collect();
+            let fact = format!("{pred}({})", args.join(", "));
+            let graph = model.explain(&fact).unwrap().unwrap();
+            check_proof(&model, &graph).unwrap_or_else(|e| panic!("{fact}: {e}"));
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "only {checked} facts were checked");
 }

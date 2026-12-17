@@ -344,6 +344,8 @@ fn tool_call() -> impl Strategy<Value = (&'static str, Value)> {
         .prop_map(|(tool, a, b, any, shape)| {
             let args = match (shape, tool) {
                 (0, _) => any,
+                (1, "infer") => json!({"query": a, "facts": [{"fact": b, "source": a}]}),
+                (1, "infer_explain") => json!({"fact": a, "facts": [{"fact": b, "source": "s"}]}),
                 (_, "infer") => json!({"query": a}),
                 (_, "infer_explain") => json!({"fact": a}),
                 (_, "route") => json!({"text": a}),
@@ -542,4 +544,67 @@ fn closing_stdin_ends_the_server_cleanly() {
         .exit(std::time::Duration::from_secs(10))
         .expect("it must exit when stdin closes");
     assert!(status.success(), "{status:?}\n{}", server.stderr());
+}
+
+const TASK_RULES: &str = "# Task\n\n```veritas\n\
+input(changed_file, 1). input(scan, 2).\n\
+waived(docs).\n\
+risky(F) :- changed_file(F), scan(F, flagged).\n\
+needs_review(F) :- risky(F), not waived(F).\n\
+approved(ok).\n\
+```\n";
+
+#[test]
+fn task_facts_with_evidence_work_over_the_protocol_and_do_not_persist() {
+    let fx = Fixture::new(&[("TASK.md", TASK_RULES)]);
+    let mut server = Server::start(EXE, &fx.args());
+    let facts = json!([
+        {"fact": "changed_file(\"src/a.rs\")", "source": "git_diff"},
+        {"fact": "scan(\"src/a.rs\", flagged)", "source": "scanner"},
+    ]);
+    let answer = server
+        .tool("infer", json!({"query": "needs_review(F)", "facts": facts}))
+        .json();
+    assert_eq!(answer["answers"], json!([{"F": "\"src/a.rs\""}]));
+
+    let proof = server
+        .tool(
+            "infer_explain",
+            json!({"fact": "needs_review(\"src/a.rs\")", "facts": facts}),
+        )
+        .json();
+    let nodes = proof["proof"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.iter().filter(|n| n["basis"] == "evidence").count(), 2);
+    assert_eq!(proof["verified"]["nodes"], nodes.len());
+
+    // Nothing was kept: the next call, without facts, derives nothing.
+    let after = server
+        .tool("infer", json!({"query": "needs_review(F)"}))
+        .json();
+    assert_eq!(after["holds"], false);
+}
+
+#[test]
+fn the_server_refuses_facts_that_would_rewrite_the_constitution() {
+    let fx = Fixture::new(&[("TASK.md", TASK_RULES)]);
+    let mut server = Server::start(EXE, &fx.args());
+    for atom in [
+        "waived(\"src/a.rs\")",
+        "risky(x)",
+        "needs_review(x)",
+        "approved(deploy)",
+        "input(approved, 1)",
+    ] {
+        let out = server.tool(
+            "infer",
+            json!({"query": "approved(X)", "facts": [{"fact": atom, "source": "agent"}]}),
+        );
+        assert!(!out.is_ok(), "{atom} must be refused, got {out:?}");
+    }
+    // The server is still healthy and the constitution unchanged.
+    assert_eq!(
+        server.tool("infer", json!({"query": "approved(X)"})).json()["answers"],
+        json!([{"X": "ok"}])
+    );
+    assert!(server.alive());
 }

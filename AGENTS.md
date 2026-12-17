@@ -180,7 +180,7 @@ The repository started as a fork of ai-memory (MIT, Fabio Akita). Reused code ke
 optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constitution` (loads
 `.constitution/` markdown, refuses anything that does not match `MANIFEST.sha256`, extracts the
 `veritas` fenced blocks, manifest kept outside the tree) and `veritas-knowledge` (stdio MCP server,
-tool `constitution_get`, and with `--library <dir>` the tools `library_query`, `skill_get` and `library_write`; refuses to start on a manifest mismatch or a link in the library tree) and `veritas-library` (markdown entries, agent proposals quarantined in `pending/` until the operator approves them, rebuildable SQLite FTS5 index) `veritas-infer` (Datalog engine: stratified negation, step budget, proof traces, no IO) and
+tool `constitution_get`, and with `--library <dir>` the tools `library_query`, `skill_get` and `library_write`; refuses to start on a manifest mismatch or a link in the library tree) and `veritas-library` (markdown entries, agent proposals quarantined in `pending/` until the operator approves them, rebuildable SQLite FTS5 index) `veritas-infer` (Datalog engine: stratified negation, step budget, per-task `input` facts with evidence, proof graphs, no IO) and `veritas-proof` (independent checker for those proofs: shares no code with the engine) and
 `veritas-calc` (pure exact decimals, money, dates, aggregates; no IO, no clock, no floats) and
 `veritas-classify` (lexical skill and risk classifier fed by `keyword/3` facts, plus an evaluation
 harness) and `veritas-engine` (stdio MCP server: tools `infer`, `infer_explain`, `route` and
@@ -226,7 +226,7 @@ the three commands above with the pinned toolchain, for example
 
 - Small, scoped changes. No speculative abstractions or public surface without a caller.
 - Prefer explicit fallbacks over `unwrap`/`expect` in runtime paths; panics are fine in tests.
-- Engine crates (`infer`, `calc`, `classify`) are libraries with no IO. Only the two server
+- Engine crates (`infer`, `proof`, `calc`, `classify`) are libraries with no IO. `proof` must not depend on `infer`: its value is that a bug in the engine cannot also hide in the checker. Only the two server
   binaries (`veritas-knowledge`, `veritas-engine`) touch the network.
 - `calc` is pure and never calls back into `infer`.
 - The classifier never alone authorizes a destructive, financial or personal-data action.

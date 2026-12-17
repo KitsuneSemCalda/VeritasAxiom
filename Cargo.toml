@@ -27,6 +27,7 @@ veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.0"
 veritas-infer = { path = "crates/veritas-infer", version = "0.1.0" }
 veritas-docs = { path = "crates/veritas-docs", version = "0.1.0" }
 veritas-library = { path = "crates/veritas-library", version = "0.1.0" }
+veritas-proof = { path = "crates/veritas-proof", version = "0.1.0" }
 sha2 = "0.10"
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }

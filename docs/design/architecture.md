@@ -30,7 +30,8 @@ Agent-specific install helpers cover Claude Code and Codex only.
 | `veritas-docs` | confined atomic writes, tree validation, frontmatter (git optional, added later) |
 | `veritas-constitution` | loads `.constitution/*.md` as typed rules; never written by the agent |
 | `veritas-library` | knowledge library: markdown source of truth, quarantined agent proposals, SQLite FTS5 index (rebuildable) |
-| `veritas-infer` | Datalog engine: forward chaining, stratified negation, step budget, proof trace (no backward chaining) |
+| `veritas-infer` | Datalog engine: forward chaining, stratified negation, step budget, per-task input facts with evidence, proofs as a DAG (no backward chaining) |
+| `veritas-proof` | independent proof checker: shares no code with the engine, checks a proof graph step by step against the rules |
 | `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates), expression language on top later |
 | `veritas-classify` | lexical classifier: request text to skill and risk level, from `keyword/3` facts; evaluation harness |
 | `veritas-knowledge`, `veritas-engine` | the two MCP server binaries |
@@ -46,6 +47,22 @@ Agent-specific install helpers cover Claude Code and Codex only.
 Forward chaining derives everything derivable from the facts; a query is then answered from that
 model and each derived fact carries a proof trace. Backward chaining (query-directed unification and
 backtracking) was part of the first plan and is deferred.
+
+### Task facts, evidence and proofs
+
+The constitution declares which predicates an agent may assert, with `input(name, arity).` facts.
+`infer` and `infer_explain` accept `facts: [{fact, source}]` for exactly those predicates and for
+that one call only; the server keeps nothing between calls. A predicate that any rule or fact of
+the constitution defines cannot be declared, so an agent cannot forge a derived conclusion or
+switch off a `not ...` check by asserting it. Each task fact is evidence: its `source` is a label
+the server cannot verify (the proof marks it `source_verified: false`) next to the SHA-256 of the
+fact's text. Limits: 200 facts per call, 512 bytes each, source label 64 characters.
+
+`infer_explain` returns a proof graph: a fact used by several premises appears once, and nodes are
+ordered so premises come first. Before the proof is returned, `veritas-proof` checks it (it never
+sees the engine's evaluation code) and the engine confirms each negated premise against the model.
+A proof the checker rejects is an internal error, never an answer. The checker cannot decide
+absence on its own, which is why that last confirmation lives in the engine.
 
 Implemented in `veritas-infer`: bottom-up evaluation per stratum, safety and stratification checked at
 parse time, a step budget, proof traces for every derived fact. Backward chaining is not

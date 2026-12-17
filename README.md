@@ -5,7 +5,7 @@ library served over MCP, a Datalog-style inference engine, a pure calculation en
 classifier that routes skills and risk levels.
 
 Status: early design. Eight crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
-`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine) `veritas-calc` (exact decimals, money, dates), `veritas-classify` (keyword skill and risk
+`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine with per-task facts and proof graphs) `veritas-proof` (independent proof checker) `veritas-calc` (exact decimals, money, dates), `veritas-classify` (keyword skill and risk
 routing) and `veritas-engine` (stdio MCP server: inference, `route` and `calc`).
 
 ```bash

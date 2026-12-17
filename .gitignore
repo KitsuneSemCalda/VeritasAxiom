@@ -52,3 +52,8 @@ evals/runs/
 evals/datasets/
 evals/models/
 evals/.cache/
+
+# Knowledge library: approved entries under library/entries/ are versioned. Agent proposals are
+# unreviewed text and the index is a cache, so neither is committed by a wide `git add`.
+/library/pending/
+/library/.index/

@@ -6,7 +6,11 @@
         "--constitution",
         "${VERITAS_CONSTITUTION}",
         "--manifest",
-        "${VERITAS_MANIFEST}"
+        "${VERITAS_MANIFEST}",
+        "--library",
+        "${VERITAS_LIBRARY:-./library}",
+        "--author",
+        "claude-code"
       ]
     },
     "veritas-engine": {

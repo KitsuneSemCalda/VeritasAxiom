@@ -79,26 +79,184 @@ fn integers_and_strings_are_distinct_from_symbols() {
 }
 
 #[test]
-fn explain_returns_the_derivation_tree() {
+fn explain_returns_the_derivation_graph() {
     let m = model(FAMILY);
-    let proof = m.explain("ancestor(alice, carol)").unwrap().unwrap();
-    assert_eq!(proof.fact, "ancestor(alice, carol)");
+    let graph = m.explain("ancestor(alice, carol)").unwrap().unwrap();
+    let root = &graph.nodes[graph.root];
+    assert_eq!(root.fact, "ancestor(alice, carol)");
+    let Basis::Rule { rule, premises, .. } = &root.basis else {
+        panic!("the root is derived: {root:?}");
+    };
     assert_eq!(
-        proof.rule.as_deref(),
-        Some("ancestor(X, Z) :- parent(X, Y), ancestor(Y, Z).")
+        render_rule(&Program::parse(FAMILY).unwrap().rules()[*rule]),
+        "ancestor(X, Z) :- parent(X, Y), ancestor(Y, Z)."
     );
-    assert_eq!(proof.premises[0].fact, "parent(alice, bob)");
-    assert_eq!(proof.premises[0].rule, None);
-    assert_eq!(proof.premises[1].fact, "ancestor(bob, carol)");
+    assert_eq!(graph.nodes[premises[0]].fact, "parent(alice, bob)");
+    assert_eq!(graph.nodes[premises[0]].basis, Basis::Asserted);
+    assert_eq!(graph.nodes[premises[1]].fact, "ancestor(bob, carol)");
     assert!(m.explain("ancestor(dave, alice)").unwrap().is_none());
     assert!(m.explain("ancestor(alice, X)").is_err());
 }
 
 #[test]
+fn a_shared_premise_appears_once_in_the_graph() {
+    // `top` uses `base` twice, through `left` and `right`: a tree would list it twice.
+    let m = model("base(a). left(X) :- base(X). right(X) :- base(X). top(X) :- left(X), right(X).");
+    let graph = m.explain("top(a)").unwrap().unwrap();
+    let count = |fact: &str| graph.nodes.iter().filter(|n| n.fact == fact).count();
+    assert_eq!(count("base(a)"), 1);
+    assert_eq!(graph.nodes.len(), 4);
+    assert_eq!(
+        graph.root, 3,
+        "premises come before the node that uses them"
+    );
+}
+
+#[test]
 fn explain_records_negated_premises() {
     let m = model("request(b). blocked(X) :- request(X), not approved(X).");
-    let proof = m.explain("blocked(b)").unwrap().unwrap();
-    assert_eq!(proof.absent, ["approved(b)"]);
+    let graph = m.explain("blocked(b)").unwrap().unwrap();
+    let Basis::Rule { absent, .. } = &graph.nodes[graph.root].basis else {
+        panic!("derived");
+    };
+    assert_eq!(absent, &["approved(b)"]);
+}
+
+const INPUTS: &str = "input(changed_file, 1). input(evidence, 2).
+    risky(F) :- changed_file(F), evidence(F, flagged).
+    needs_review(F) :- risky(F), not waived(F).
+    waived(none).";
+
+fn fact(atom: &str, source: &str) -> TaskFact {
+    TaskFact::parse(atom, source).unwrap()
+}
+
+#[test]
+fn task_facts_drive_rules_and_carry_their_evidence() {
+    let program = Program::parse(INPUTS).unwrap();
+    let task = [
+        fact("changed_file(\"src/a.rs\")", "git_diff"),
+        fact("evidence(\"src/a.rs\", flagged)", "scanner"),
+    ];
+    let m = program.solve_with(Limits::default(), &task).unwrap();
+    assert_eq!(m.query("needs_review(F)").unwrap().len(), 1);
+    let graph = m.explain("needs_review(\"src/a.rs\")").unwrap().unwrap();
+    let evidence: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter_map(|n| match &n.basis {
+            Basis::Evidence { source, sha256 } => {
+                Some((n.fact.as_str(), source.as_str(), sha256.len()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        evidence,
+        [
+            ("changed_file(\"src/a.rs\")", "git_diff", 64),
+            ("evidence(\"src/a.rs\", flagged)", "scanner", 64)
+        ]
+    );
+    // Nothing persists: the same program without the facts derives nothing.
+    let bare = program.solve(Limits::default()).unwrap();
+    assert!(bare.query("needs_review(F)").unwrap().is_empty());
+}
+
+#[test]
+fn the_evidence_hash_is_the_sha256_of_the_fact_text() {
+    let m = Program::parse("input(p, 1).")
+        .unwrap()
+        .solve_with(Limits::default(), &[fact("p(a)", "user")])
+        .unwrap();
+    let graph = m.explain("p(a)").unwrap().unwrap();
+    let Basis::Evidence { sha256, .. } = &graph.nodes[0].basis else {
+        panic!("evidence");
+    };
+    // printf 'p(a)' | sha256sum
+    assert_eq!(
+        sha256,
+        "63f31d5d32c67c8a62bdae6a35258871c31d9d1039abe6adda8ae9f59ec0fc43"
+    );
+}
+
+#[test]
+fn only_declared_input_predicates_accept_task_facts() {
+    let program = Program::parse(INPUTS).unwrap();
+    // A predicate the rules define, a fact the constitution states, and an unknown name.
+    for atom in [
+        "risky(\"x\")",
+        "waived(x)",
+        "needs_review(x)",
+        "input(other, 1)",
+        "unknown(1)",
+    ] {
+        let result = program.solve_with(Limits::default(), &[fact(atom, "agent")]);
+        assert!(
+            matches!(result, Err(InferError::Input { .. })),
+            "{atom} must be refused, got {result:?}"
+        );
+    }
+    let wrong_arity = program.solve_with(Limits::default(), &[fact("changed_file(a, b)", "agent")]);
+    assert!(matches!(wrong_arity, Err(InferError::Input { .. })));
+}
+
+#[test]
+fn a_task_fact_cannot_forge_a_derived_conclusion() {
+    // The guard this protects: an agent must not be able to assert `approved(deploy)` and thereby
+    // switch off a `not approved(...)` check.
+    let program = Program::parse(
+        "input(note, 1). approved(X) :- reviewed(X). reviewed(ok). blocked(X) :- request(X), not approved(X). request(deploy).",
+    )
+    .unwrap();
+    let result = program.solve_with(Limits::default(), &[fact("approved(deploy)", "agent")]);
+    assert!(matches!(result, Err(InferError::Input { .. })));
+}
+
+#[test]
+fn input_declarations_are_checked() {
+    for source in [
+        "input(p, 1). p(a).",               // declared and also defined by a fact
+        "input(p, 1). p(X) :- q(X). q(a).", // declared and also defined by a rule
+        "input(p, 1). input(p, 2).",        // two arities
+        "input(p, -1).",                    // negative arity
+        "input(P, 1).",                     // not a ground declaration
+        "input(p).",                        // wrong shape
+        "input(p, 1) :- q(a). q(a).",       // a rule, not a fact
+        "input(p, 2). r(X) :- p(X).",       // arity clash with a use
+    ] {
+        assert!(
+            Program::parse(source).is_err(),
+            "{source:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn task_fact_sources_and_syntax_are_validated() {
+    assert!(
+        TaskFact::parse("p(X)", "s").is_err(),
+        "a variable is not a fact"
+    );
+    assert!(TaskFact::parse("p(a)", "").is_err());
+    assert!(TaskFact::parse("p(a)", "  ").is_err());
+    assert!(TaskFact::parse("p(a)", "line\nbreak").is_err());
+    assert!(TaskFact::parse("p(a)", &"x".repeat(MAX_SOURCE_CHARS + 1)).is_err());
+    assert!(TaskFact::parse("p(a)", &"x".repeat(MAX_SOURCE_CHARS)).is_ok());
+    assert!(TaskFact::parse("p(a). q(b).", "s").is_err());
+}
+
+#[test]
+fn a_repeated_task_fact_keeps_its_first_source() {
+    let m = Program::parse("input(p, 1).")
+        .unwrap()
+        .solve_with(
+            Limits::default(),
+            &[fact("p(a)", "first"), fact("p(a)", "second")],
+        )
+        .unwrap();
+    let graph = m.explain("p(a)").unwrap().unwrap();
+    assert!(matches!(&graph.nodes[0].basis, Basis::Evidence { source, .. } if source == "first"));
 }
 
 #[test]

@@ -72,7 +72,12 @@ async fn explain_returns_the_proof_and_false_for_unknown_facts() {
         .unwrap();
     let body = text(&proof);
     assert_eq!(body["holds"], true);
-    assert_eq!(body["proof"]["premises"][0]["fact"], "request(deploy)");
+    let nodes = body["proof"]["nodes"].as_array().unwrap();
+    let root = &nodes[body["proof"]["root"].as_u64().unwrap() as usize];
+    assert_eq!(root["fact"], "risk(deploy, critical)");
+    assert_eq!(root["basis"], "rule");
+    let first = root["premises"][0].as_u64().unwrap() as usize;
+    assert_eq!(nodes[first]["fact"], "request(deploy)");
     let none = server
         .infer_explain(Parameters(ExplainArgs {
             fact: "risk(read, critical)".into(),

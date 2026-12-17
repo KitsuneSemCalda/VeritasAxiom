@@ -21,7 +21,7 @@ use serde_json::{Value as Json, json};
 use thiserror::Error;
 use veritas_classify::{Classifier, ClassifyError, Report, Thresholds, Verdict};
 use veritas_constitution::Constitution;
-use veritas_infer::{InferError, Limits, Model, Program, Proof};
+use veritas_infer::{Basis, InferError, Limits, Model, Program, ProofGraph};
 
 /// Answers returned by one `infer` call before the result is cut.
 pub const MAX_ANSWERS: usize = 200;
@@ -121,13 +121,28 @@ fn instructions() -> String {
     text
 }
 
-fn proof_json(proof: &Proof) -> Json {
-    json!({
-        "fact": proof.fact,
-        "rule": proof.rule,
-        "premises": proof.premises.iter().map(proof_json).collect::<Vec<_>>(),
-        "absent": proof.absent,
-    })
+fn proof_json(model: &Model, graph: &ProofGraph) -> Json {
+    let nodes: Vec<Json> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(id, node)| match &node.basis {
+            Basis::Asserted => json!({"id": id, "fact": node.fact, "basis": "asserted"}),
+            Basis::Evidence { source, sha256 } => json!({
+                "id": id, "fact": node.fact, "basis": "evidence",
+                "source": source, "sha256": sha256, "source_verified": false,
+            }),
+            Basis::Rule {
+                rule,
+                premises,
+                absent,
+            } => json!({
+                "id": id, "fact": node.fact, "basis": "rule",
+                "rule": model.rule_text(*rule), "premises": premises, "absent": absent,
+            }),
+        })
+        .collect();
+    json!({"root": graph.root, "nodes": nodes})
 }
 
 fn bad_input(error: &InferError) -> McpError {
@@ -229,7 +244,10 @@ impl EngineServer {
         Parameters(args): Parameters<ExplainArgs>,
     ) -> Result<CallToolResult, McpError> {
         match self.model.explain(&args.fact).map_err(|e| bad_input(&e))? {
-            Some(proof) => json_result(&json!({"holds": true, "proof": proof_json(&proof)})),
+            Some(graph) => json_result(&json!({
+                "holds": true,
+                "proof": proof_json(&self.model, &graph),
+            })),
             None => json_result(&json!({"holds": false})),
         }
     }

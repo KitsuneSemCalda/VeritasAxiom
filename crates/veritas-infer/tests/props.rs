@@ -202,16 +202,31 @@ fn ground(fact: &Fact) -> String {
     format!("p{}({})", fact.0, args.join(", "))
 }
 
-/// Every proof must name the fact it proves, and every cited premise must itself hold.
-fn check_proof(model: &veritas_infer::Model, proof: &veritas_infer::Proof, depth: usize) {
-    assert!(depth < 200, "proof is suspiciously deep");
-    assert!(
-        model.explain(&proof.fact).unwrap().is_some(),
-        "{} is cited but does not hold",
-        proof.fact
-    );
-    for premise in &proof.premises {
-        check_proof(model, premise, depth + 1);
+/// Every node of a proof graph must hold in the model, cite only lower-numbered nodes, and every
+/// negated premise it records must really be absent.
+fn check_proof(model: &veritas_infer::Model, graph: &veritas_infer::ProofGraph) {
+    assert!(graph.root < graph.nodes.len());
+    for (id, node) in graph.nodes.iter().enumerate() {
+        assert!(
+            model.explain(&node.fact).unwrap().is_some(),
+            "{} is cited but does not hold",
+            node.fact
+        );
+        if let veritas_infer::Basis::Rule {
+            premises, absent, ..
+        } = &node.basis
+        {
+            assert!(
+                premises.iter().all(|&premise| premise < id),
+                "premise out of order"
+            );
+            for text in absent {
+                assert!(
+                    model.query(text).unwrap().is_empty(),
+                    "{text} is both absent and derived"
+                );
+            }
+        }
     }
 }
 
@@ -264,12 +279,8 @@ proptest! {
                 let proof = model.explain(&ground(&fact)).unwrap();
                 prop_assert!(proof.is_some(), "{} is an answer without a proof in\n{}", ground(&fact), source);
                 let proof = proof.unwrap();
-                prop_assert_eq!(&proof.fact, &ground(&fact));
-                check_proof(&model, &proof, 0);
-                // A negated premise recorded as absent must really be absent.
-                for absent in &proof.absent {
-                    prop_assert!(model.explain(absent).unwrap().is_none(), "{absent} is both absent and derived");
-                }
+                prop_assert_eq!(&proof.nodes[proof.root].fact, &ground(&fact));
+                check_proof(&model, &proof);
             }
         }
     }

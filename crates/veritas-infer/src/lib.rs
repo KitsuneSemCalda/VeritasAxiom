@@ -4,7 +4,12 @@
 //! evaluation terminates; the step budget in [`Limits`] still bounds the work, because a finite
 //! result can be enormous. Evaluation is bottom-up: each stratum is iterated to a fixpoint, and
 //! every derived fact remembers the rule and premises of its first derivation so it can be
-//! explained. No IO.
+//! explained as a proof graph. No IO.
+//!
+//! Per-task facts: the program declares which predicates the caller may assert with
+//! `input(name, arity).` facts, and [`Program::solve_with`] accepts [`TaskFact`]s for exactly those
+//! predicates. Each one is recorded as evidence (a source label and the SHA-256 of its text) and
+//! appears in proofs as such; nothing persists between calls.
 //!
 //! ```text
 //! parent(alice, bob).
@@ -20,8 +25,9 @@
 mod parse;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub use parse::parse_query_atom;
@@ -119,6 +125,12 @@ pub enum InferError {
         /// A predicate on the cycle.
         pred: String,
     },
+    /// An `input` declaration or a task fact is not acceptable.
+    #[error("{message}")]
+    Input {
+        /// What is wrong.
+        message: String,
+    },
     /// The step budget ran out before a fixpoint.
     #[error("step budget of {steps} exhausted before reaching a fixpoint")]
     BudgetExceeded {
@@ -148,6 +160,7 @@ pub struct Program {
     rules: Vec<Rule>,
     arity: BTreeMap<String, usize>,
     stratum: BTreeMap<String, usize>,
+    inputs: BTreeMap<String, usize>,
 }
 
 type Tuple = Vec<Value>;
@@ -160,24 +173,127 @@ struct Derivation {
     absent: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origin {
+    /// A fact written in the program.
+    Asserted,
+    /// A task fact; the index is into `Model::evidence`.
+    Evidence(usize),
+    Derived(Derivation),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EvidenceRecord {
+    source: String,
+    sha256: String,
+}
+
 /// All facts that follow from a [`Program`].
 #[derive(Debug, Clone)]
 pub struct Model {
-    rules: Vec<Rule>,
-    facts: BTreeMap<String, BTreeMap<Tuple, Option<Derivation>>>,
+    program: Program,
+    limits: Limits,
+    facts: BTreeMap<String, BTreeMap<Tuple, Origin>>,
+    evidence: Vec<EvidenceRecord>,
 }
 
-/// Why a fact holds.
+/// A ground fact the caller asserts for one task, with where it came from.
+///
+/// The source is a label the server cannot verify; the proof shows it next to the SHA-256 of the
+/// fact's text so a reader can tell which claim came from where.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Proof {
+pub struct TaskFact {
+    pred: String,
+    tuple: Tuple,
+    source: String,
+}
+
+/// Longest accepted source label, in characters.
+pub const MAX_SOURCE_CHARS: usize = 64;
+
+impl TaskFact {
+    /// Parse a ground atom such as `changed_file("src/lib.rs")`.
+    ///
+    /// # Errors
+    /// [`InferError::Syntax`] when `atom` is not one atom, [`InferError::Input`] when it has a
+    /// variable or when `source` is empty, too long or contains a control character.
+    pub fn parse(atom: &str, source: &str) -> Result<Self, InferError> {
+        let atom = parse_query_atom(atom)?;
+        let tuple: Option<Tuple> = atom
+            .args
+            .iter()
+            .map(|term| match term {
+                Term::Const(value) => Some(value.clone()),
+                Term::Var(_) => None,
+            })
+            .collect();
+        let tuple = tuple.ok_or_else(|| InferError::Input {
+            message: format!("task fact {} must be ground", atom.pred),
+        })?;
+        if source.trim().is_empty()
+            || source.chars().count() > MAX_SOURCE_CHARS
+            || source.chars().any(char::is_control)
+        {
+            return Err(InferError::Input {
+                message: format!(
+                    "the source of a task fact must be 1 to {MAX_SOURCE_CHARS} characters without control characters"
+                ),
+            });
+        }
+        Ok(Self {
+            pred: atom.pred,
+            tuple,
+            source: source.to_owned(),
+        })
+    }
+}
+
+/// How a fact in a proof is justified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Basis {
+    /// Written in the program.
+    Asserted,
+    /// Supplied for this task.
+    Evidence {
+        /// The unverified source label.
+        source: String,
+        /// Hex SHA-256 of the fact's text, `pred(a, b)`.
+        sha256: String,
+    },
+    /// Derived by a rule.
+    Rule {
+        /// Index into [`Program::rules`].
+        rule: usize,
+        /// Node ids of the positive premises, in the order of the rule's positive literals.
+        premises: Vec<usize>,
+        /// The negated literals that held, instantiated (`_` stands for any value), in rule order.
+        absent: Vec<String>,
+    },
+}
+
+/// One fact of a proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofNode {
+    /// Predicate name.
+    pub pred: String,
+    /// Arguments, rendered (`alice`, `7`, `"text"`).
+    pub args: Vec<String>,
     /// The fact, rendered.
     pub fact: String,
-    /// The rule that derived it; `None` for an asserted fact.
-    pub rule: Option<String>,
-    /// Proofs of the positive premises.
-    pub premises: Vec<Proof>,
-    /// Negated premises that held (the atom was absent).
-    pub absent: Vec<String>,
+    /// Why it holds.
+    pub basis: Basis,
+}
+
+/// Why a fact holds: a DAG in which a fact used by several premises appears once.
+///
+/// Nodes are ordered so that every premise has a lower id than the node that uses it, which also
+/// makes the graph acyclic by construction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofGraph {
+    /// The nodes.
+    pub nodes: Vec<ProofNode>,
+    /// Id of the fact being explained.
+    pub root: usize,
 }
 
 impl Program {
@@ -202,11 +318,23 @@ impl Program {
                 }
             }
         }
+        let inputs = read_inputs(&rules)?;
+        for (name, &declared) in &inputs {
+            let known = *arity.entry(name.clone()).or_insert(declared);
+            if known != declared {
+                return Err(InferError::Arity {
+                    pred: name.clone(),
+                    first: known,
+                    second: declared,
+                });
+            }
+        }
         let stratum = stratify(&rules, &arity)?;
         Ok(Self {
             rules,
             arity,
             stratum,
+            inputs,
         })
     }
 
@@ -225,7 +353,19 @@ impl Program {
     /// # Errors
     /// [`InferError::BudgetExceeded`].
     pub fn solve(&self, limits: Limits) -> Result<Model, InferError> {
-        let mut facts: BTreeMap<String, BTreeMap<Tuple, Option<Derivation>>> = BTreeMap::new();
+        self.solve_with(limits, &[])
+    }
+
+    /// Like [`Program::solve`], with `task` facts asserted for this call only.
+    ///
+    /// Only predicates declared with `input(name, arity).` accept task facts, so a caller cannot
+    /// add to or contradict what the rules define. A repeated fact keeps its first source.
+    ///
+    /// # Errors
+    /// [`InferError::Input`] for an undeclared predicate or a wrong arity;
+    /// [`InferError::BudgetExceeded`].
+    pub fn solve_with(&self, limits: Limits, task: &[TaskFact]) -> Result<Model, InferError> {
+        let mut facts: BTreeMap<String, BTreeMap<Tuple, Origin>> = BTreeMap::new();
         for pred in self.arity.keys() {
             facts.insert(pred.clone(), BTreeMap::new());
         }
@@ -242,7 +382,41 @@ impl Program {
             facts
                 .entry(rule.head.pred.clone())
                 .or_default()
-                .insert(tuple, None);
+                .insert(tuple, Origin::Asserted);
+        }
+        let mut evidence = Vec::new();
+        for fact in task {
+            match self.inputs.get(&fact.pred) {
+                None => {
+                    return Err(InferError::Input {
+                        message: format!(
+                            "{} is not declared as an input predicate; declared: [{}]",
+                            fact.pred,
+                            self.inputs.keys().cloned().collect::<Vec<_>>().join(", ")
+                        ),
+                    });
+                }
+                Some(&arity) if arity != fact.tuple.len() => {
+                    return Err(InferError::Input {
+                        message: format!(
+                            "{} takes {arity} arguments, got {}",
+                            fact.pred,
+                            fact.tuple.len()
+                        ),
+                    });
+                }
+                Some(_) => {}
+            }
+            let table = facts.entry(fact.pred.clone()).or_default();
+            if table.contains_key(&fact.tuple) {
+                continue;
+            }
+            let text = render_tuple(&fact.pred, &fact.tuple);
+            evidence.push(EvidenceRecord {
+                source: fact.source.clone(),
+                sha256: sha256_hex(&text),
+            });
+            table.insert(fact.tuple.clone(), Origin::Evidence(evidence.len() - 1));
         }
         let mut steps = 0u64;
         let top = self.stratum.values().copied().max().unwrap_or(0);
@@ -267,20 +441,22 @@ impl Program {
                         .entry(pred)
                         .or_default()
                         .entry(tuple)
-                        .or_insert(Some(derivation));
+                        .or_insert(Origin::Derived(derivation));
                 }
             }
         }
         Ok(Model {
-            rules: self.rules.clone(),
+            program: self.clone(),
+            limits,
             facts,
+            evidence,
         })
     }
 
     fn apply_rule(
         &self,
         index: usize,
-        facts: &BTreeMap<String, BTreeMap<Tuple, Option<Derivation>>>,
+        facts: &BTreeMap<String, BTreeMap<Tuple, Origin>>,
         derived: &mut BTreeMap<(String, Tuple), Derivation>,
         steps: &mut u64,
         limits: Limits,
@@ -352,6 +528,27 @@ impl Program {
 }
 
 impl Model {
+    /// The rules this model was solved from, in source order (index = [`Basis::Rule::rule`]).
+    #[must_use]
+    pub fn rules(&self) -> &[Rule] {
+        &self.program.rules
+    }
+
+    /// A rule rendered as source text.
+    #[must_use]
+    pub fn rule_text(&self, index: usize) -> Option<String> {
+        self.program.rules.get(index).map(render_rule)
+    }
+
+    /// The same program solved again with `task` facts, under the limits of the first solve.
+    /// This model is left unchanged.
+    ///
+    /// # Errors
+    /// As [`Program::solve_with`].
+    pub fn with_task_facts(&self, task: &[TaskFact]) -> Result<Self, InferError> {
+        self.program.solve_with(self.limits, task)
+    }
+
     /// Every binding of the variables in `query` (an atom such as `ancestor(alice, X)`).
     ///
     /// # Errors
@@ -371,7 +568,7 @@ impl Model {
     ///
     /// # Errors
     /// [`InferError::Syntax`] when `fact` is not a single ground atom.
-    pub fn explain(&self, fact: &str) -> Result<Option<Proof>, InferError> {
+    pub fn explain(&self, fact: &str) -> Result<Option<ProofGraph>, InferError> {
         let atom = parse_query_atom(fact)?;
         let tuple: Option<Tuple> = atom
             .args
@@ -385,30 +582,59 @@ impl Model {
             line: 1,
             message: "explain needs a ground atom".to_owned(),
         })?;
-        Ok(self.proof(&atom.pred, &tuple))
+        Ok(self.proof_graph(&atom.pred, &tuple))
     }
 
-    fn proof(&self, pred: &str, tuple: &Tuple) -> Option<Proof> {
-        let entry = self.facts.get(pred)?.get(tuple)?;
-        let fact = render_tuple(pred, tuple);
-        Some(match entry {
-            None => Proof {
-                fact,
-                rule: None,
-                premises: Vec::new(),
-                absent: Vec::new(),
-            },
-            Some(derivation) => Proof {
-                fact,
-                rule: Some(render_rule(&self.rules[derivation.rule])),
-                premises: derivation
-                    .premises
-                    .iter()
-                    .filter_map(|(pred, tuple)| self.proof(pred, tuple))
-                    .collect(),
-                absent: derivation.absent.clone(),
-            },
-        })
+    /// Post-order walk with an explicit stack: a long derivation chain must not overflow the call
+    /// stack, and a fact shared by several premises is visited once.
+    fn proof_graph(&self, pred: &str, tuple: &Tuple) -> Option<ProofGraph> {
+        self.facts.get(pred)?.get(tuple)?;
+        let mut nodes: Vec<ProofNode> = Vec::new();
+        let mut ids: BTreeMap<(String, Tuple), usize> = BTreeMap::new();
+        let mut stack = vec![(pred.to_owned(), tuple.clone(), false)];
+        while let Some((pred, tuple, expanded)) = stack.pop() {
+            if ids.contains_key(&(pred.clone(), tuple.clone())) {
+                continue;
+            }
+            let origin = self.facts.get(&pred)?.get(&tuple)?;
+            if let Origin::Derived(derivation) = origin
+                && !expanded
+            {
+                stack.push((pred.clone(), tuple.clone(), true));
+                for (p, t) in derivation.premises.iter().rev() {
+                    stack.push((p.clone(), t.clone(), false));
+                }
+                continue;
+            }
+            let basis = match origin {
+                Origin::Asserted => Basis::Asserted,
+                Origin::Evidence(index) => {
+                    let record = &self.evidence[*index];
+                    Basis::Evidence {
+                        source: record.source.clone(),
+                        sha256: record.sha256.clone(),
+                    }
+                }
+                Origin::Derived(derivation) => Basis::Rule {
+                    rule: derivation.rule,
+                    premises: derivation
+                        .premises
+                        .iter()
+                        .map(|key| ids.get(key).copied())
+                        .collect::<Option<Vec<_>>>()?,
+                    absent: derivation.absent.clone(),
+                },
+            };
+            nodes.push(ProofNode {
+                fact: render_tuple(&pred, &tuple),
+                args: tuple.iter().map(ToString::to_string).collect(),
+                pred: pred.clone(),
+                basis,
+            });
+            ids.insert((pred, tuple), nodes.len() - 1);
+        }
+        let root = nodes.len().checked_sub(1)?;
+        Some(ProofGraph { nodes, root })
     }
 }
 
@@ -443,6 +669,59 @@ fn unify(args: &[Term], tuple: &[Value], binding: &Binding) -> Option<Binding> {
         out.insert(name.to_owned(), value.clone());
     }
     Some(out)
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::with_capacity(64), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+}
+
+/// Read the `input(name, arity).` declarations. They are facts only, name a predicate no rule or
+/// fact defines, and so cannot be used to let a caller redefine what the constitution states.
+fn read_inputs(rules: &[Rule]) -> Result<BTreeMap<String, usize>, InferError> {
+    let bad = |message: String| InferError::Input { message };
+    let mut inputs = BTreeMap::new();
+    for rule in rules.iter().filter(|rule| rule.head.pred == "input") {
+        let [
+            Term::Const(Value::Sym(name)),
+            Term::Const(Value::Int(arity)),
+        ] = rule.head.args.as_slice()
+        else {
+            return Err(bad(
+                "input/2 declares a predicate: `input(name, arity).`".to_owned()
+            ));
+        };
+        if !rule.body.is_empty() {
+            return Err(bad(format!(
+                "input({name}, ...) must be a fact, not a rule"
+            )));
+        }
+        let arity = usize::try_from(*arity).map_err(|_| {
+            bad(format!(
+                "input({name}, {arity}): the arity cannot be negative"
+            ))
+        })?;
+        if inputs
+            .insert(name.clone(), arity)
+            .is_some_and(|old| old != arity)
+        {
+            return Err(bad(format!(
+                "input({name}, ...) is declared twice with different arities"
+            )));
+        }
+    }
+    for name in inputs.keys() {
+        if rules.iter().any(|rule| rule.head.pred == *name) {
+            return Err(bad(format!(
+                "{name} is declared as an input, so no rule or fact may define it"
+            )));
+        }
+    }
+    Ok(inputs)
 }
 
 fn is_anonymous(name: &str) -> bool {

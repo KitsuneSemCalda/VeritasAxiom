@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::decide::constant;
 
 struct Sealed {
     dir: tempfile::TempDir,

@@ -1,0 +1,235 @@
+//! The decision procedure behind the `decide` tool and the hooks: one function, so both give the
+//! same answer for the same facts.
+
+use serde_json::{Value as Json, json};
+use veritas_classify::Classifier;
+use veritas_infer::{Model, TaskFact};
+
+use crate::{MAX_TASK_FACTS, MeasureArg, check_proof, proof_json};
+
+/// Action classes accepted in one `decide` call.
+pub const MAX_ACTIONS: usize = 50;
+/// Measurements accepted in one `decide` call.
+pub const MAX_MEASUREMENTS: usize = 20;
+
+/// Why a decision could not be made.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DecideError {
+    /// The input is wrong; the caller can fix it.
+    Invalid(String),
+    /// The server failed: no single outcome, or a proof the checker refused.
+    Internal(String),
+}
+
+/// What to decide.
+#[derive(Debug, Default)]
+pub struct DecideInput<'a> {
+    /// The request text, routed by keywords.
+    pub text: Option<&'a str>,
+    /// Action classes the agent plans.
+    pub actions: Vec<String>,
+    /// `has_evidence(...)` facts: claimed by an agent, or computed by a hook that observed them.
+    pub evidence: Vec<TaskFact>,
+    /// `calc` calls whose single result becomes `measured(name, result)`.
+    pub measurements: &'a [MeasureArg],
+}
+
+fn invalid(message: impl Into<String>) -> DecideError {
+    DecideError::Invalid(message.into())
+}
+
+/// A bare lowercase symbol: the only shape accepted for action and measurement names.
+pub(crate) fn symbol(name: &str, what: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 64;
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} must be a lowercase name of letters, digits and `_` (at most 64)"
+        ))
+    }
+}
+
+/// A `calc` result as a Datalog constant: an integer, a bare symbol or a quoted string.
+pub(crate) fn constant(result: &str) -> Result<String, String> {
+    let integer = result.parse::<i64>().is_ok() && !result.starts_with('+');
+    let bare = symbol(result, "").is_ok();
+    if integer || bare {
+        return Ok(result.to_owned());
+    }
+    if result.chars().any(|c| c.is_control() && c != '\n') {
+        return Err("a measurement result contains a control character".to_owned());
+    }
+    let escaped = result
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    Ok(format!("\"{escaped}\""))
+}
+
+/// All values of `var` over the answers to `query`, sorted and without repeats.
+pub(crate) fn column(model: &Model, query: &str, var: &str) -> Vec<String> {
+    let mut out: Vec<String> = model
+        .query(query)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut binding| binding.remove(var).map(|value| value.to_string()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Decide from the constitution's rules. The text risk, the planned actions and the measurements
+/// are built here from the arguments, so a caller cannot forge them through `evidence`, which
+/// must be `has_evidence(...)` facts.
+///
+/// # Errors
+/// [`DecideError::Invalid`] for bad input, [`DecideError::Internal`] when the rules do not give
+/// exactly one outcome or the independent checker refuses the proof.
+pub fn decide(
+    model: &Model,
+    classifier: &Classifier,
+    input: DecideInput<'_>,
+) -> Result<Json, DecideError> {
+    if input.text.is_none() && input.actions.is_empty() {
+        return Err(invalid("give `text`, `actions` or both"));
+    }
+    if input.actions.len() > MAX_ACTIONS || input.measurements.len() > MAX_MEASUREMENTS {
+        return Err(invalid(format!(
+            "at most {MAX_ACTIONS} actions and {MAX_MEASUREMENTS} measurements per call"
+        )));
+    }
+    let mut task: Vec<TaskFact> = Vec::new();
+
+    // The classifier's verdict is computed here; the caller cannot supply it.
+    let routing = match input.text {
+        Some(text) => {
+            let got = classifier
+                .classify(text)
+                .map_err(|e| invalid(e.to_string()))?;
+            task.push(
+                TaskFact::computed(&format!("text_risk({})", got.risk.name()), "classifier")
+                    .map_err(|e| invalid(e.to_string()))?,
+            );
+            Some(got)
+        }
+        None => None,
+    };
+
+    let mut actions: Vec<&str> = input.actions.iter().map(String::as_str).collect();
+    actions.sort_unstable();
+    actions.dedup();
+    for action in &actions {
+        symbol(action, "an action").map_err(invalid)?;
+        task.push(
+            TaskFact::parse(&format!("planned_action({action})"), "agent")
+                .map_err(|e| invalid(e.to_string()))?,
+        );
+    }
+
+    // Evidence is the one kind of fact accepted from outside; the others are built here.
+    for fact in input.evidence {
+        if fact.pred() != "has_evidence" {
+            return Err(invalid(format!(
+                "`facts` takes only has_evidence(...) here, not {}; use `actions` and `measurements`",
+                fact.pred()
+            )));
+        }
+        task.push(fact);
+    }
+
+    let mut measured = Vec::new();
+    for measurement in input.measurements {
+        symbol(&measurement.name, "a measurement name").map_err(invalid)?;
+        let result = veritas_calc::call(&measurement.function, &measurement.args)
+            .map_err(|e| invalid(e.to_string()))?;
+        let [value] = result.as_slice() else {
+            return Err(invalid(format!(
+                "{} returned {} values; a measurement needs exactly one",
+                measurement.function,
+                result.len()
+            )));
+        };
+        task.push(
+            TaskFact::computed(
+                &format!(
+                    "measured({}, {})",
+                    measurement.name,
+                    constant(value).map_err(invalid)?
+                ),
+                &format!("calc:{}", measurement.function),
+            )
+            .map_err(|e| invalid(e.to_string()))?,
+        );
+        measured.push(json!({
+            "name": measurement.name,
+            "function": measurement.function,
+            "result": value,
+        }));
+    }
+    if task.len() > MAX_TASK_FACTS {
+        return Err(invalid(format!("at most {MAX_TASK_FACTS} facts per call")));
+    }
+
+    let model = model
+        .with_task_facts(&task)
+        .map_err(|e| invalid(e.to_string()))?;
+    let internal = |message: String| DecideError::Internal(message);
+    let overall = column(&model, "overall(O)", "O");
+    let [decision] = overall.as_slice() else {
+        return Err(internal(format!(
+            "expected one overall outcome, got {overall:?}"
+        )));
+    };
+    let graph = model
+        .explain(&format!("overall({decision})"))
+        .map_err(|e| internal(e.to_string()))?
+        .ok_or_else(|| internal(format!("no proof for overall({decision})")))?;
+    let verified =
+        check_proof(&model, &graph).map_err(|e| internal(format!("proof rejected: {e}")))?;
+
+    let per_action: Vec<Json> = actions
+        .iter()
+        .map(|action| {
+            json!({
+                "action": action,
+                "outcome": column(&model, &format!("decision({action}, O)"), "O"),
+            })
+        })
+        .collect();
+    let missing: Vec<Json> = model
+        .query("missing_check(A, C)")
+        .map_err(|e| internal(e.to_string()))?
+        .into_iter()
+        .map(|binding| {
+            let get = |name: &str| binding.get(name).map(ToString::to_string);
+            json!({"action": get("A"), "check": get("C")})
+        })
+        .collect();
+    Ok(json!({
+        "decision": decision,
+        "per_action": per_action,
+        "reasons": column(&model, "reason(R)", "R"),
+        "required_checks": {
+            "missing": missing,
+            "awaiting_person": column(&model, "completion_open(A)", "A"),
+        },
+        "routing": routing.map(|got| json!({
+            "skill": got.skill,
+            "candidates": got.candidates.iter()
+                .map(|(skill, count)| json!({"skill": skill, "keywords": count}))
+                .collect::<Vec<_>>(),
+            "risk": got.risk.name(),
+            "risk_defaulted": got.risk_defaulted,
+            "matched": got.matched,
+        })),
+        "measured": measured,
+        "justification": {"proof": proof_json(&model, &graph), "verified": verified},
+        "caveat": "Evidence, actions and measurement arguments are the agent's claims; the proof \
+                   marks which facts the server computed itself.",
+    }))
+}

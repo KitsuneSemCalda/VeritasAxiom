@@ -247,8 +247,9 @@ impl<'a> Hook<'a> {
     fn secret(&self, word: &str) -> bool {
         // `--key=/path/id_rsa` names a file after the `=`.
         let candidate = word.rsplit('=').next().unwrap_or(word);
+        // Both separators: a Windows path reaches the hook with backslashes.
         let name = candidate
-            .rsplit('/')
+            .rsplit(['/', '\\'])
             .next()
             .unwrap_or(candidate)
             .to_lowercase();

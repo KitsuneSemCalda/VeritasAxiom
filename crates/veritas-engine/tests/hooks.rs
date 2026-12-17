@@ -457,3 +457,17 @@ fn a_push_follows_the_policy_and_owes_tests() {
     post(&rig, "p", "cargo test");
     assert!(stop(&rig, "p", false).is_none());
 }
+
+/// A Windows path arrives with backslashes (and a `\\?\` prefix): the file name is still `.env`.
+#[test]
+fn a_secret_is_recognized_behind_either_path_separator() {
+    let rig = Rig::new();
+    for path in [
+        r"C:\Users\x\project\.env",
+        r"\\?\C:\Users\x\project\config\server.pem",
+        r"C:\Users\x\.ssh\id_rsa",
+    ] {
+        assert!(rig.asks("Write", json!({"file_path": path})), "{path}");
+        assert!(rig.asks("Read", json!({"file_path": path})), "{path}");
+    }
+}

@@ -141,14 +141,17 @@ impl Money {
             given += share;
             shares.push(share);
         }
-        // Each floor loses less than one unit, so the remainder is smaller than the part count.
+        // Each floor loses less than one unit, and only parts with a non-zero ratio lose any, so the
+        // remainder is smaller than the number of such parts. A zero ratio never receives money.
         let mut leftover = units - given;
-        for share in &mut shares {
+        for (share, &ratio) in shares.iter_mut().zip(ratios) {
             if leftover == 0 {
                 break;
             }
-            *share += 1;
-            leftover -= 1;
+            if ratio > 0 {
+                *share += 1;
+                leftover -= 1;
+            }
         }
         shares
             .into_iter()
@@ -241,6 +244,16 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_ratio_part_never_receives_the_leftover_unit() {
+        let parts = m("0.01 BRL").allocate(&[0, 1, 1]).unwrap();
+        let shown: Vec<_> = parts.iter().map(ToString::to_string).collect();
+        assert_eq!(shown, ["0.00 BRL", "0.01 BRL", "0.00 BRL"]);
+        let parts = m("0.05 BRL").allocate(&[0, 1, 1, 0]).unwrap();
+        let shown: Vec<_> = parts.iter().map(ToString::to_string).collect();
+        assert_eq!(shown, ["0.00 BRL", "0.03 BRL", "0.02 BRL", "0.00 BRL"]);
+    }
+
+    #[test]
     fn allocation_sums_back_to_the_total_for_many_inputs() {
         for cents in [0i128, 1, 2, 99, 100, 101, 12_345, 99_999_999] {
             for ratios in [
@@ -260,6 +273,9 @@ mod tests {
                     let sum: i128 = parts.iter().map(|p| p.amount().mantissa()).sum();
                     assert_eq!(sum, cents * sign, "{cents} {ratios:?}");
                     assert_eq!(parts.len(), ratios.len());
+                    for (part, ratio) in parts.iter().zip(&ratios) {
+                        assert!(*ratio > 0 || part.amount().mantissa() == 0, "{ratios:?}");
+                    }
                 }
             }
         }

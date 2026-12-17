@@ -176,7 +176,22 @@ impl EngineServer {
         &self,
         Parameters(args): Parameters<InferArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let all = self.model.query(&args.query).map_err(|e| bad_input(&e))?;
+        // Anonymous variables are not part of an answer, and tuples that differ only in them
+        // would otherwise repeat the same answer and inflate `count`.
+        let all: Vec<std::collections::BTreeMap<String, veritas_infer::Value>> = self
+            .model
+            .query(&args.query)
+            .map_err(|e| bad_input(&e))?
+            .into_iter()
+            .map(|binding| {
+                binding
+                    .into_iter()
+                    .filter(|(name, _)| !name.starts_with("_#"))
+                    .collect()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let truncated = all.len() > MAX_ANSWERS;
         let answers: Vec<Json> = all
             .iter()
@@ -185,7 +200,6 @@ impl EngineServer {
                 Json::Object(
                     binding
                         .iter()
-                        .filter(|(name, _)| !name.starts_with("_#"))
                         .map(|(name, value)| (name.clone(), Json::String(value.to_string())))
                         .collect(),
                 )

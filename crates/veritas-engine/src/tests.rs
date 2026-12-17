@@ -274,3 +274,22 @@ fn the_report_renders_a_verdict_and_the_mismatches() {
     );
     assert!(text.contains("INCONCLUSIVE"), "{text}");
 }
+
+#[tokio::test]
+async fn anonymous_variables_do_not_duplicate_answers() {
+    let sealed = Sealed::new(&[(
+        "P.md",
+        "# P\n```veritas\nparent(a, b). parent(a, c). parent(d, e).\n```\n",
+    )]);
+    let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+    let result = EngineServer::new(model)
+        .unwrap()
+        .infer(Parameters(InferArgs {
+            query: "parent(X, _)".into(),
+        }))
+        .await
+        .unwrap();
+    let body = text(&result);
+    assert_eq!(body["count"], 2);
+    assert_eq!(body["answers"], json!([{"X": "a"}, {"X": "d"}]));
+}

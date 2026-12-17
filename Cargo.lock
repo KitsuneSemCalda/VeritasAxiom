@@ -1230,6 +1230,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "veritas-proof"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

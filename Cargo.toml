@@ -9,6 +9,7 @@ members = [
     "crates/veritas-infer",
     "crates/veritas-knowledge",
     "crates/veritas-library",
+    "crates/veritas-proof",
 ]
 
 [workspace.package]

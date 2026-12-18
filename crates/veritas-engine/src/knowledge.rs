@@ -21,7 +21,7 @@ const LIST_SHOWN: usize = 100;
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct KnowledgeArgs {
     /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict`, `maintain`,
-    /// `premises` or `derive`.
+    /// `premises`, `derive` or `observe`.
     pub op: String,
     /// The entity, for `state`, `what_if`, `step` and `declare`.
     #[serde(default)]
@@ -63,6 +63,9 @@ pub struct KnowledgeArgs {
     /// predicate must be declared as an input there). Set once.
     #[serde(default)]
     pub statement: Option<String>,
+    /// For `observe`: what the hooks must have seen pass, such as `tests_passed`.
+    #[serde(default)]
+    pub check: Option<String>,
     /// For `derive`: an atom with variables, such as `affected(X)`.
     #[serde(default)]
     pub query: Option<String>,
@@ -162,6 +165,12 @@ impl EngineServer {
                 if !known {
                     return Err(refuse(format!("{kind} is not a kind")));
                 }
+                // `obs:` names are the server's own: an observation is only what it recorded.
+                if entity.starts_with("obs:") {
+                    return Err(refuse(
+                        "names starting with `obs:` are recorded by `observe`, not declared",
+                    ));
+                }
                 let statement = args.statement.as_deref();
                 store
                     .change(|s| {
@@ -217,10 +226,156 @@ impl EngineServer {
                 let query = need(&args.query, "query", op)?;
                 crate::derive::derive(model, &mut store, query, crate::check_proof).map_err(refuse)
             }
+            "observe" => self.observe_check(args, &mut store),
             other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises or derive"
+                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive or observe"
             ))),
         }
+    }
+}
+
+/// The step the server itself takes on an entity: the origin is `observed` and never from a payload.
+fn observed_step(entity: &str, kind: &str, axis: &str, to: &str, evidence: &str) -> Request {
+    Request {
+        entity: entity.to_owned(),
+        kind: kind.to_owned(),
+        axis: axis.to_owned(),
+        to: to.to_owned(),
+        rule: "hook_observation".to_owned(),
+        evidence: vec![evidence.to_owned()],
+        origin: "observed".to_owned(),
+        authority: None,
+        justification: format!(
+            "the hooks saw this run and the working tree still matches ({evidence}); the \
+             server read it, the agent only named the claim"
+        ),
+    }
+}
+
+impl EngineServer {
+    /// `observe`: record what the hooks watched as evidence for a claim. The agent names the claim
+    /// and the check; whether it passed, in which directory and on which working tree is read from
+    /// the shared evidence, never from the call. The evidence entity is `obs:<check>:<tree>`, so a
+    /// change of the tree is a different observation, and an older one for the same check goes
+    /// stale (and with it whatever rested only on it).
+    fn observe_check(&self, args: &KnowledgeArgs, store: &mut Store) -> Result<Json, McpError> {
+        let op = "observe";
+        let claim = need(&args.entity, "entity", op)?;
+        let check = need(&args.check, "check", op)?;
+        if !check.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+            return Err(refuse(format!("{check:?} is not a check name")));
+        }
+        let model = self.model();
+        let Some(context) = self.evidence.as_deref() else {
+            return Err(refuse(
+                "this server shares no hook evidence (started without a state directory), so \
+                 nothing can be observed",
+            ));
+        };
+        let seen = crate::evidence::observe(
+            context.state.as_deref(),
+            context.session.as_deref(),
+            context.cwd.to_str(),
+            Some(context.constitution.as_str()),
+        );
+        let Some(command) = seen.report["standing"][check].as_str().map(str::to_owned) else {
+            return Err(refuse(format!(
+                "no accepted observation of {check}: {} (set aside: {})",
+                seen.report["what_to_do"]
+                    .as_str()
+                    .unwrap_or("it was not run by a hook in this session"),
+                seen.report["set_aside"]
+            )));
+        };
+        if store.graph.kind_of(claim) != Some("claim") {
+            return Err(refuse(format!("{claim} is not a declared claim")));
+        }
+        let tree = crate::evidence::tree_fingerprint(&context.cwd)
+            .map_or_else(|| "untracked".to_owned(), |t| t[..12].to_owned());
+        let observation = format!("obs:{check}:{tree}");
+        let prefix = format!("obs:{check}:");
+        let version = store.version.clone();
+        let mut stale = Vec::new();
+        store
+            .change(|s| {
+                s.graph.declare(&observation, "evidence")?;
+                let at = |s: &Store, entity: &str, axis: &str| {
+                    s.ledger.state(model, entity, axis).unwrap_or_default()
+                };
+                // The observation itself: seen by the hooks, so `observed`, which may verify.
+                for to in ["unverified", "supported", "verified"] {
+                    let order = ["unknown", "unverified", "supported", "verified"];
+                    let have = at(s, &observation, "verification");
+                    let (here, next) = (
+                        order.iter().position(|o| *o == have),
+                        order.iter().position(|o| *o == to),
+                    );
+                    if here.zip(next).is_some_and(|(h, n)| n == h + 1) {
+                        let id = format!("hook:{check}:{tree}");
+                        s.ledger.apply(
+                            model,
+                            &version,
+                            observed_step(&observation, "evidence", "verification", to, &id),
+                        )?;
+                    }
+                }
+                // Older observations of this check, on another tree, no longer describe it.
+                let older: Vec<String> = s
+                    .graph
+                    .entities()
+                    .filter(|(e, k)| {
+                        *k == "evidence" && e.starts_with(&prefix) && *e != observation
+                    })
+                    .map(|(e, _)| e.to_owned())
+                    .collect();
+                for old in older {
+                    if at(s, &old, "freshness") == "current" {
+                        s.ledger.apply(
+                            model,
+                            &version,
+                            observed_step(&old, "evidence", "freshness", "stale", &observation),
+                        )?;
+                        stale.push(old);
+                    }
+                }
+                // The claim rests on it: supported, with a justification that can fail later.
+                for to in ["unverified", "supported"] {
+                    let have = at(s, claim, "verification");
+                    let wanted = (to == "unverified" && have == "unknown")
+                        || (to == "supported" && have == "unverified");
+                    if wanted {
+                        s.ledger.apply(
+                            model,
+                            &version,
+                            observed_step(claim, "claim", "verification", to, &observation),
+                        )?;
+                    }
+                }
+                s.graph.justify(Justification {
+                    id: format!("j:{claim}:{observation}"),
+                    conclusion: claim.to_owned(),
+                    premises: vec![observation.clone()],
+                    rule: "hook_observation".to_owned(),
+                })?;
+                let graph = s.graph.clone();
+                graph.maintain(model, &version, &mut s.ledger)?;
+                if at(s, claim, "freshness") == "stale" {
+                    s.ledger.apply(
+                        model,
+                        &version,
+                        observed_step(claim, "claim", "freshness", "current", &observation),
+                    )?;
+                }
+                Ok(())
+            })
+            .map_err(refuse)?;
+        Ok(json!({
+            "recorded": observation,
+            "claim": claim,
+            "command": command,
+            "older_observations_now_stale": stale,
+            "persisted": store.is_persisted(),
+        }))
     }
 }
 

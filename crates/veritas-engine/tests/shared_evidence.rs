@@ -454,3 +454,165 @@ fn without_a_state_flag_hook_and_server_share_through_the_default_directory() {
     hook(&["--no-state"]);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 }
+
+// ---- observations become evidence in the knowledge store -----------------------------------
+
+fn knowledge(server: &mut Server, arguments: Value) -> Value {
+    let out = server.tool("knowledge", arguments);
+    assert!(out.is_ok(), "{}", out.text());
+    out.json()
+}
+
+fn knowledge_refused(server: &mut Server, arguments: Value) -> String {
+    match server.tool("knowledge", arguments) {
+        common::Outcome::Ok(text) => panic!("expected a refusal, got {text}"),
+        common::Outcome::ToolError(text) | common::Outcome::Rpc(text) => text,
+    }
+}
+
+impl Site {
+    /// A server that shares the hooks' evidence and keeps its epistemic state in `store`.
+    fn server_with_store(&self, cwd: &Path, session: &str, store: &Path) -> Server {
+        let mut args = self.base();
+        args.extend(["--state".into(), self.state.clone().into()]);
+        args.extend(["--epistemic".into(), store.into()]);
+        Server::start_in(
+            EXE,
+            &args,
+            Some(cwd),
+            &[("CLAUDE_CODE_SESSION_ID", session)],
+        )
+    }
+}
+
+fn declare_claim(server: &mut Server, name: &str) {
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": name, "kind": "claim"}),
+    );
+}
+
+#[test]
+fn a_test_run_the_hooks_saw_becomes_observed_evidence_that_goes_stale_with_the_tree() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "k1", store.path());
+    declare_claim(&mut server, "works-a");
+    declare_claim(&mut server, "works-b");
+
+    // Nothing was run: nothing can be observed, and the refusal says what to do.
+    let refusal = knowledge_refused(
+        &mut server,
+        json!({"op": "observe", "entity": "works-a", "check": "tests_passed"}),
+    );
+    assert!(refusal.contains("no accepted observation"), "{refusal}");
+
+    // The hook watches the whole suite pass; the server records what it read, not what was said.
+    site.ran("k1", &project, "cargo test");
+    let first = knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "works-a", "check": "tests_passed"}),
+    );
+    let obs_a = first["recorded"].as_str().unwrap().to_owned();
+    assert!(obs_a.starts_with("obs:tests_passed:"), "{first}");
+    let state = knowledge(&mut server, json!({"op": "state", "entity": &obs_a}));
+    assert_eq!(state["verification"], "verified", "{state}");
+    assert!(
+        state["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|step| step["origin"] == "observed"),
+        "{state}"
+    );
+    let claim = knowledge(&mut server, json!({"op": "state", "entity": "works-a"}));
+    assert_eq!(claim["verification"], "supported", "{claim}");
+    assert_eq!(claim["support"], "valid", "{claim}");
+    // Observing supports a claim; it does not declare it verified (that is a different judgement).
+    let b = knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "works-b", "check": "tests_passed"}),
+    );
+    assert_eq!(b["recorded"], obs_a, "same tree, same observation");
+
+    // The tree changes and the suite is run again on the new tree: a new observation, the old
+    // one is stale, and works-a (which also rests on the new one) stays current.
+    std::fs::write(project.join("lib.rs"), "fn a() { /* changed */ }").unwrap();
+    site.edited("k1", &project);
+    site.ran("k1", &project, "cargo test");
+    let second = knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "works-a", "check": "tests_passed"}),
+    );
+    let obs_b = second["recorded"].as_str().unwrap();
+    assert_ne!(obs_b, obs_a);
+    assert_eq!(second["older_observations_now_stale"], json!([obs_a]));
+    let old = knowledge(&mut server, json!({"op": "state", "entity": &obs_a}));
+    assert_eq!(old["freshness"], "stale", "{old}");
+    let a = knowledge(&mut server, json!({"op": "state", "entity": "works-a"}));
+    assert_eq!(a["freshness"], "current", "{a}");
+    assert_eq!(a["support"], "valid", "{a}");
+    // works-b rested only on the old observation: transitively stale, and not silently current.
+    let b = knowledge(&mut server, json!({"op": "state", "entity": "works-b"}));
+    assert_eq!(b["freshness"], "stale", "{b}");
+    let owed = knowledge(&mut server, json!({"op": "owed"}));
+    assert!(owed["revalidate"].to_string().contains("works-b"), "{owed}");
+
+    // Observing works-b again, now on the new tree, revalidates it.
+    knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "works-b", "check": "tests_passed"}),
+    );
+    let b = knowledge(&mut server, json!({"op": "state", "entity": "works-b"}));
+    assert_eq!(b["freshness"], "current", "{b}");
+
+    // An edit nobody ran tests after: the run is set aside, so nothing new can be observed.
+    std::fs::write(project.join("lib.rs"), "fn a() { /* edited again */ }").unwrap();
+    let refusal = knowledge_refused(
+        &mut server,
+        json!({"op": "observe", "entity": "works-a", "check": "tests_passed"}),
+    );
+    assert!(refusal.contains("no accepted observation"), "{refusal}");
+
+    // The agent cannot write that namespace itself.
+    let forged = knowledge_refused(
+        &mut server,
+        json!({"op": "declare", "entity": "obs:tests_passed:forged", "kind": "evidence"}),
+    );
+    assert!(forged.contains("obs:"), "{forged}");
+
+    // And it all survives a restart of the server.
+    drop(server);
+    let mut again = site.server_with_store(&project, "k1", store.path());
+    let kept = knowledge(&mut again, json!({"op": "state", "entity": &obs_a}));
+    assert_eq!(kept["freshness"], "stale", "{kept}");
+    let kept = knowledge(&mut again, json!({"op": "state", "entity": obs_b}));
+    assert_eq!(kept["verification"], "verified", "{kept}");
+}
+
+#[test]
+fn a_server_without_shared_evidence_cannot_observe_anything() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut args = site.base();
+    args.extend([
+        "--no-state".into(),
+        "--epistemic".into(),
+        store.path().into(),
+    ]);
+    let mut server = Server::start_in(
+        EXE,
+        &args,
+        Some(&project),
+        &[("CLAUDE_CODE_SESSION_ID", "k2")],
+    );
+    declare_claim(&mut server, "c");
+    site.ran("k2", &project, "cargo test");
+    let refusal = knowledge_refused(
+        &mut server,
+        json!({"op": "observe", "entity": "c", "check": "tests_passed"}),
+    );
+    assert!(refusal.contains("shares no hook evidence"), "{refusal}");
+}

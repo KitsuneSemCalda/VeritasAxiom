@@ -112,6 +112,23 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// A directory named the way every interface might spell it: a hook payload says `\\?\C:\p`, the
+/// server's own `current_dir` says `C:\p`, macOS says `/var` for `/private/var`, a shell says `p/`.
+/// Evidence belongs to the directory, not to a spelling of it.
+pub(crate) fn dir_key(dir: &str) -> String {
+    let path = Path::new(dir);
+    let resolved = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.components().collect());
+    let text = resolved.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        plain.replace('/', "\\").to_lowercase()
+    } else {
+        text
+    }
+}
+
 // ---- the working tree --------------------------------------------------------------------------
 
 /// A hash of what is in the working tree: every tracked or untracked-and-not-ignored file, by
@@ -252,7 +269,7 @@ pub(crate) fn session_view(records: &[Json], here: &Here<'_>) -> View {
                 // A run in another directory (another worktree, another project) says nothing
                 // about this one.
                 if let (Some(was), Some(now)) = (record.get("cwd").and_then(Json::as_str), here.cwd)
-                    && was != now
+                    && dir_key(was) != dir_key(now)
                 {
                     view.rejected
                         .push(format!("`{command}` ran in another directory ({was})"));

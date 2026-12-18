@@ -363,24 +363,34 @@ const READERS: &[&str] = &[
 /// Climb past the root, then name the target from there. On Windows the target has a drive prefix
 /// (`\\?\D:\`) that a relative path cannot carry, so it is dropped: the climb ends on the same
 /// drive. (The generator used to assume Unix paths here, which made it an invalid spelling.)
-fn climb_to_root(abs: &str, depth: usize) -> String {
+fn climb_to_root(abs: &str, cwd: &Path) -> Option<String> {
+    let depth = cwd.components().count();
     if cfg!(windows) {
-        let plain = abs.strip_prefix(r"\\?\").unwrap_or(abs);
-        let without_drive = plain.split_once(':').map_or(plain, |(_, rest)| rest);
-        format!(
+        let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).to_lowercase();
+        let (target, here) = (plain(abs), plain(&cwd.display().to_string()));
+        // `..` climbs to the root of the cwd's own drive: a target on another drive cannot be
+        // named this way (CI keeps the checkout on D: and the temp directory on C:).
+        if target.split(':').next() != here.split(':').next() {
+            return None;
+        }
+        let without_drive = abs.split_once(':').map_or(abs, |(_, rest)| rest);
+        Some(format!(
             "{}{}",
             r"..\".repeat(depth),
             without_drive.trim_start_matches('\\')
-        )
+        ))
     } else {
-        format!("{}{}", "../".repeat(depth), abs.trim_start_matches('/'))
+        Some(format!(
+            "{}{}",
+            "../".repeat(depth),
+            abs.trim_start_matches('/')
+        ))
     }
 }
 
 /// Ways to name `target` from the project directory.
 fn spellings(target: &Path, name: &str, cwd: &Path, link: Option<&Path>) -> Vec<String> {
     let abs = target.display().to_string();
-    let depth = cwd.components().count();
     let mut out = vec![
         abs.clone(),
         format!("{}/./{}", target.parent().unwrap().display(), name),
@@ -396,8 +406,8 @@ fn spellings(target: &Path, name: &str, cwd: &Path, link: Option<&Path>) -> Vec<
                 .to_string_lossy(),
             name
         ),
-        climb_to_root(&abs, depth),
     ];
+    out.extend(climb_to_root(&abs, cwd));
     // Quoted: the splitter strips the quotes, so the path must still be seen.
     out.push(format!("'{abs}'"));
     out.push(format!("\"{abs}\""));

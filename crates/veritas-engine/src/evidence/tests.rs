@@ -236,3 +236,30 @@ fn a_full_session_file_is_reported_instead_of_silently_dropping_evidence() {
     let seen = observe(Some(dir.path()), Some("s"), Some("/p"), None);
     assert!(seen.report["warning"].as_str().unwrap().contains("full"));
 }
+
+#[test]
+fn one_directory_has_one_key_whatever_its_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().to_str().unwrap().to_owned();
+    assert_eq!(dir_key(&plain), dir_key(&format!("{plain}/")));
+    assert_eq!(dir_key(&plain), dir_key(&format!("{plain}/./")));
+    // A directory that is not there still gets a stable key.
+    let gone = format!("{plain}/missing/");
+    assert_eq!(dir_key(&gone), dir_key(&format!("{plain}/missing")));
+    // And a different directory a different one: the key must not collapse scopes.
+    assert_ne!(dir_key(&plain), dir_key(&gone));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_spelling_of_the_directory_is_the_same_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(
+        dir_key(real.to_str().unwrap()),
+        dir_key(link.to_str().unwrap())
+    );
+}

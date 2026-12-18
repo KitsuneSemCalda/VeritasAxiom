@@ -203,6 +203,13 @@ seen running on a remote.
   binaries and speak MCP over stdio through `tests/common/mod.rs` (standard library only). They cover
   startup refusals, full call flows, hostile tool arguments, malformed JSON-RPC, random call
   sequences against a model, and protocol answers compared with direct library calls.
+- `crates/veritas-engine/tests/hook_props.rs` drives the hook in process with generated commands and
+  payloads (it only ever asks, never panics, the strictest piece wins, reading is not interrupted,
+  every writer asks for every spelling of the constitution and manifest paths).
+  `tests/hook_attack.rs` replays the attack on a copy of the constitution with the real binary.
+  `src/options/tests.rs` has an oracle that runs the real `sort`, `uniq`, `sed` and `rg`: a command
+  line the allowlist accepts must create no file and run nothing (it skips a program that is not
+  installed, and fails if it executed fewer than 30 accepted lines).
 - `fuzz/` holds `cargo-fuzz` targets (nightly, Linux or macOS, outside the workspace):
   `cargo +nightly fuzz run <target>` from the repository root. `.github/workflows/fuzz.yml` runs each
   target for a short time on pull requests. Seed inputs are in `fuzz/corpus/`.

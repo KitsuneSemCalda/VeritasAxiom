@@ -204,6 +204,26 @@ fn longest_key<T>(words: &[&str], table: &BTreeMap<String, T>) -> Option<String>
     })
 }
 
+/// `path` with symlinks resolved, also when the file does not exist yet: the deepest ancestor that
+/// exists is resolved and the missing names are put back. `canonicalize` alone fails for a new
+/// file, which let `echo x > link-to-constitution/NEW.md` pass as a path outside the constitution.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(found) = at.canonicalize() {
+            return Some(
+                missing
+                    .iter()
+                    .rev()
+                    .fold(found, |real, name| real.join(name)),
+            );
+        }
+        missing.push(at.file_name()?);
+        at = at.parent()?;
+    }
+}
+
 fn is_write_class(action: &str) -> bool {
     !matches!(action, "read_files" | "run_tests")
 }
@@ -240,7 +260,7 @@ impl<'a> Hook<'a> {
             return false;
         }
         let lexical = Self::resolve(cwd, word);
-        let real = lexical.canonicalize().ok();
+        let real = real_path(&lexical);
         self.protected.iter().any(|protected| {
             lexical.starts_with(protected)
                 || real
@@ -347,6 +367,13 @@ impl<'a> Hook<'a> {
                     rest.iter().take(2).copied().collect::<Vec<_>>().join(" ")
                 ));
             };
+            // A command the list calls read-only may still write or run code through an option
+            // (`sort -o`, `sed s/x/y/e`, `rg --pre`); only options known to be harmless pass.
+            if !crate::options::accepts(&key, args) {
+                return Classified::unlisted(format!(
+                    "`{key}` with options not known to be read-only"
+                ));
+            }
             out.actions.insert(self.lists.commands[&key].clone());
             if let Some(flags) = self.lists.flags.get(&key) {
                 for arg in args {

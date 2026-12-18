@@ -107,6 +107,10 @@ fn ordinary_work_is_not_interrupted() {
         "(command -v cargo >/dev/null && cargo --version) || echo none",
         "(cd src && ls)",
         "jq . data.json | head",
+        "sort -u names.txt | uniq -c | sort -nr | head",
+        "sed -n 1,20p README.md",
+        "sed s/foo/bar/g notes.txt | head",
+        "rg -n -i todo src",
     ] {
         assert!(!rig.asks("Bash", json!({"command": command})), "{command}");
     }
@@ -263,6 +267,41 @@ fn the_constitution_and_secrets_are_protected_from_edits() {
     }
     // Reading the constitution is fine.
     assert!(!rig.asks("Read", json!({"file_path": c.join("PRINCIPLES.md")})));
+}
+
+/// Commands the lists call read-only that write a file or run a program through an option. Each
+/// one was silent before the options were checked; `sort --outp=` is an abbreviation of `--output`.
+#[test]
+fn read_only_commands_with_writing_or_running_options_ask() {
+    let rig = Rig::new();
+    for command in [
+        "sort -o out.txt in.txt",
+        "sort --output=out.txt in.txt",
+        "sort --outp=out.txt in.txt",
+        "sort -S 1b --compress-program sh in.txt",
+        "uniq in.txt out.txt",
+        "sed -n 'w out.txt' in.txt",
+        "sed 's/a/touch x/e' in.txt",
+        "sed -e 's/a/b/' in.txt",
+        "rg --pre=sh x .",
+        "rg --pre sh x .",
+        "tree -o out.txt",
+        "cat in.txt | sort -o out.txt",
+    ] {
+        assert!(rig.asks("Bash", json!({"command": command})), "{command}");
+    }
+    // The case that mattered: the constitution and its manifest, written by a `read_files` command.
+    if cfg!(unix) {
+        let c = constitution();
+        for shell in [
+            format!("sed -n 'w {}' evil.md", c.join("COMMANDS.md").display()),
+            format!("sed -n 'w {}' evil", rig.manifest.display()),
+            format!("sort -o {} evil.md", c.join("COMMANDS.md").display()),
+            format!("uniq evil.md {}", c.join("COMMANDS.md").display()),
+        ] {
+            assert!(rig.asks("Bash", json!({"command": shell})), "{shell}");
+        }
+    }
 }
 
 #[test]

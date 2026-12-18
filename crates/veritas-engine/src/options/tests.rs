@@ -1,0 +1,624 @@
+//! Tests for the argument allowlists: examples, laws (proptest), and an oracle that runs the real
+//! programs: a command the allowlist accepts must not create a file or run a program.
+
+use proptest::prelude::*;
+
+use super::{RG, SED, SORT, Spec, TREE, UNIQ, accepts, sed_script};
+
+const PROGRAMS: [&str; 5] = ["sort", "uniq", "sed", "rg", "tree"];
+
+fn spec_of(program: &str) -> &'static Spec {
+    match program {
+        "sort" => &SORT,
+        "uniq" => &UNIQ,
+        "sed" => &SED,
+        "rg" => &RG,
+        _ => &TREE,
+    }
+}
+
+fn program() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(PROGRAMS.to_vec())
+}
+
+fn word() -> impl Strategy<Value = String> {
+    "[a-z./][a-z0-9./_]{0,8}"
+}
+
+fn refs(words: &[String]) -> Vec<&str> {
+    words.iter().map(String::as_str).collect()
+}
+
+// ---- examples ------------------------------------------------------------------------------
+
+fn yes(program: &str, args: &[&str]) {
+    assert!(
+        accepts(program, args),
+        "{program} {args:?} should be accepted"
+    );
+}
+
+fn no(program: &str, args: &[&str]) {
+    assert!(
+        !accepts(program, args),
+        "{program} {args:?} should be refused"
+    );
+}
+
+#[test]
+fn everyday_read_only_uses_pass() {
+    yes("sort", &[]);
+    yes("sort", &["-u", "a.txt"]);
+    yes("sort", &["-nr", "-k", "2,2", "-t", ",", "a.txt"]);
+    yes("sort", &["-k2", "--reverse", "--key=3"]);
+    yes("uniq", &["-c"]);
+    yes("uniq", &["-f", "1", "in.txt"]);
+    yes("sed", &["-n", "1,20p", "file"]);
+    yes("sed", &["-n", "$p"]);
+    yes("sed", &["s/foo/bar/g", "file"]);
+    yes("sed", &["-E", "s/(a|b)+/x/"]);
+    yes("sed", &["-i", "s/a/b/", "file"]);
+    yes("rg", &["-n", "-i", "foo", "src"]);
+    yes("rg", &["-A3", "-g", "*.rs", "--glob=!target", "pattern"]);
+    yes("rg", &["-e", "--weird", "--files"]);
+    yes("tree", &["-a", "-L", "2"]);
+    // Programs without an allowlist are not this module's business.
+    yes("cat", &["-o", "--pre=sh"]);
+}
+
+#[test]
+fn options_that_write_or_run_code_are_refused() {
+    no("sort", &["-o", "out", "in"]);
+    no("sort", &["-oout", "in"]);
+    no("sort", &["-no", "out", "in"]);
+    no("sort", &["--output=out", "in"]);
+    no("sort", &["--compress-program=sh", "-S", "1b"]);
+    no("sort", &["-T", "/tmp", "in"]);
+    no("sort", &["--files0-from=list"]);
+    no("sort", &["--", "-o"]);
+    no("uniq", &["in", "out"]);
+    no("uniq", &["-c", "in", "out"]);
+    no("sed", &["-n", "w out", "in"]);
+    no("sed", &["s/a/b/e", "in"]);
+    no("sed", &["s/a/b/w out", "in"]);
+    no("sed", &["s/a/b/;e", "in"]);
+    no("sed", &["-e", "s/a/b/", "in"]);
+    no("sed", &["-f", "script.sed", "in"]);
+    no("sed", &["--sandbox"]);
+    no("sed", &["-n"]);
+    no("rg", &["--pre=sh", "x", "."]);
+    no("rg", &["--pre", "sh", "x", "."]);
+    no("rg", &["--hostname-bin=sh", "x"]);
+    no("rg", &["-z", "x"]);
+    no("tree", &["-o", "out"]);
+}
+
+/// `getopt_long` takes any unambiguous prefix, so abbreviations must not slip past a list that
+/// only knows full names. This was observed: `sort --outp=f in` writes `f`.
+#[test]
+fn abbreviated_long_options_are_refused() {
+    no("sort", &["--outp=out", "in"]);
+    no("sort", &["--outpu", "out", "in"]);
+    no("sort", &["--compress-p=sh", "in"]);
+    no("sort", &["--rev"]);
+    no("rg", &["--pr=sh", "x"]);
+    no("uniq", &["--cou"]);
+}
+
+#[test]
+fn an_option_that_needs_a_value_but_has_none_is_refused() {
+    no("sort", &["-k"]);
+    no("rg", &["--glob"]);
+    no("uniq", &["-f"]);
+}
+
+// ---- laws ----------------------------------------------------------------------------------
+
+/// Options that write a file or run a program, per program, in every spelling that matters.
+fn dangerous(program: &str) -> &'static [&'static str] {
+    match program {
+        "sort" => &[
+            "-o",
+            "-oout",
+            "-no",
+            "--output=out",
+            "--outp=out",
+            "--compress-program=sh",
+            "--compress-p=sh",
+            "--files0-from=list",
+            "-T",
+            "--temporary-directory=/tmp",
+            "-S",
+            "--",
+        ],
+        "uniq" => &["--", "--output=x", "-x"],
+        "sed" => &[
+            "-e",
+            "-f",
+            "-s",
+            "--sandbox",
+            "--expression=p",
+            "--file=x",
+            "-z",
+            "--in-place=.bak",
+            "--",
+        ],
+        "rg" => &[
+            "--pre=sh",
+            "--pre",
+            "--pre-glob=*",
+            "--hostname-bin=sh",
+            "-z",
+            "--search-zip",
+            "--config-path=x",
+            "--",
+        ],
+        _ => &["-o", "--output=x", "--fromfile", "--"],
+    }
+}
+
+proptest! {
+    /// Whatever the words, the answer is a bool: no panic, no index error, on any characters.
+    #[test]
+    fn arbitrary_arguments_never_panic(
+        program in prop::sample::select(vec!["sort", "uniq", "sed", "rg", "tree", "cat", "", "git push"]),
+        args in prop::collection::vec(".{0,12}", 0..8),
+    ) {
+        let _ = accepts(program, &refs(&args));
+    }
+
+    /// A program with no allowlist is not this module's business, whatever it is given.
+    #[test]
+    fn programs_without_an_allowlist_accept_everything(
+        program in "[a-z]{1,8}",
+        args in prop::collection::vec(".{0,12}", 0..6),
+    ) {
+        prop_assume!(!PROGRAMS.contains(&program.as_str()));
+        prop_assert!(accepts(&program, &refs(&args)));
+    }
+
+    /// One dangerous option anywhere among plain operands refuses the command, whatever else is
+    /// on it, and in front of or behind the operands.
+    #[test]
+    fn a_dangerous_option_among_operands_is_refused(
+        program in program(),
+        before in prop::collection::vec(word(), 0..3),
+        after in prop::collection::vec(word(), 0..3),
+        pick in any::<prop::sample::Index>(),
+    ) {
+        let bad = *pick.get(dangerous(program));
+        let mut args: Vec<&str> = before.iter().map(String::as_str).collect();
+        args.push(bad);
+        args.extend(after.iter().map(String::as_str));
+        prop_assert!(!accepts(program, &args), "{program} {args:?}");
+    }
+
+    /// Any long option that is not exactly on the list is refused, with or without a value. This
+    /// is the abbreviation case: `--outp` is a prefix of `--output`.
+    #[test]
+    fn an_unlisted_long_option_is_refused(
+        program in program(),
+        name in "[a-z][a-z-]{0,20}",
+        value in prop::option::of("[a-z0-9]{0,6}"),
+    ) {
+        let spec = spec_of(program);
+        let flag = format!("--{name}");
+        prop_assume!(!spec.long.contains(&flag.as_str()) && !spec.valued_long.contains(&flag.as_str()));
+        let arg = match &value {
+            Some(value) => format!("{flag}={value}"),
+            None => flag,
+        };
+        prop_assert!(!accepts(program, &[&arg, "x"]), "{program} {arg}");
+    }
+
+    /// Every proper prefix of a dangerous long option, from `--ab` up, is refused.
+    #[test]
+    fn every_prefix_of_a_dangerous_long_option_is_refused(
+        program in program(),
+        pick in any::<prop::sample::Index>(),
+        cut in 2usize..24,
+    ) {
+        let long: Vec<&str> = dangerous(program)
+            .iter()
+            .copied()
+            .filter(|o| o.starts_with("--") && o.len() > 4)
+            .collect();
+        prop_assume!(!long.is_empty());
+        let full = long[pick.index(long.len())];
+        let name = full.split('=').next().unwrap_or(full);
+        let cut = cut.min(name.len() - 1);
+        let prefix = &name[..cut];
+        let spec = spec_of(program);
+        prop_assume!(prefix.len() > 2 && !spec.long.contains(&prefix) && !spec.valued_long.contains(&prefix));
+        prop_assert!(!accepts(program, &[prefix, "x"]), "{program} {prefix}");
+        let with_value = format!("{prefix}=v");
+        prop_assert!(!accepts(program, &[&with_value, "x"]), "{program} {with_value}");
+    }
+
+    /// A short letter that is neither a flag nor a valued option is refused.
+    #[test]
+    fn an_unlisted_short_letter_is_refused(program in program(), letter in "[a-zA-Z0-9]") {
+        let spec = spec_of(program);
+        let letter_char = letter.chars().next().unwrap();
+        prop_assume!(!spec.flags.contains(letter_char) && !spec.valued.contains(letter_char));
+        let arg = format!("-{letter}");
+        prop_assert!(!accepts(program, &[&arg, "1p", "x"]), "{program} {arg}");
+    }
+
+    /// `-abc` and `-a -b -c` mean the same for flags without a value.
+    #[test]
+    fn a_cluster_of_flags_equals_the_flags_apart(
+        program in program(),
+        letters in prop::collection::vec(any::<prop::sample::Index>(), 1..5),
+    ) {
+        let flags: Vec<char> = spec_of(program).flags.chars().collect();
+        let chosen: Vec<char> = letters.iter().map(|i| flags[i.index(flags.len())]).collect();
+        let cluster = format!("-{}", chosen.iter().collect::<String>());
+        let apart: Vec<String> = chosen.iter().map(|c| format!("-{c}")).collect();
+        // `sed` needs its script; `i` and friends do not change that.
+        let mut one = vec![cluster.as_str(), "1p"];
+        let mut many: Vec<&str> = apart.iter().map(String::as_str).collect();
+        many.push("1p");
+        prop_assert_eq!(accepts(program, &one), accepts(program, &many), "{:?}", chosen);
+        one.clear();
+    }
+
+    /// For programs whose operands are all alike, the order of the operands does not matter.
+    #[test]
+    fn operand_order_does_not_change_the_answer(
+        program in prop::sample::select(vec!["sort", "rg", "tree"]),
+        operands in prop::collection::vec(word(), 0..5).prop_flat_map(Just).prop_shuffle(),
+        flag in prop::sample::select(vec!["-n", "-r", "--reverse", "-o", "--pre=sh", "-k2"]),
+    ) {
+        let mut sorted = operands.clone();
+        sorted.sort();
+        let with_flag = |words: &[String]| {
+            let mut args = vec![flag];
+            args.extend(words.iter().map(String::as_str));
+            accepts(program, &args)
+        };
+        prop_assert_eq!(with_flag(&operands), with_flag(&sorted));
+    }
+
+    /// `uniq` writes its second operand, so it takes at most one, with any safe flags.
+    #[test]
+    fn uniq_takes_at_most_one_operand(operands in prop::collection::vec(word(), 0..5)) {
+        prop_assert_eq!(accepts("uniq", &refs(&operands)), operands.len() <= 1);
+    }
+
+    /// A valued option takes the next word whatever it looks like: `-e -o` searches for `-o`.
+    #[test]
+    fn a_value_is_not_read_as_an_option(value in "-[a-z]{1,6}") {
+        prop_assert!(accepts("rg", &["-e", &value, "src"]));
+        prop_assert!(accepts("rg", &["--glob", &value, "x"]));
+        prop_assert!(accepts("sort", &["-t", &value]));
+    }
+}
+
+// ---- sed scripts ---------------------------------------------------------------------------
+
+fn print_script() -> impl Strategy<Value = String> {
+    prop_oneof![
+        (1u32..100_000).prop_map(|n| format!("{n}p")),
+        (1u32..1000, 1u32..1000).prop_map(|(a, b)| format!("{a},{b}p")),
+        (1u32..1000).prop_map(|a| format!("{a},$p")),
+        Just("$p".to_owned()),
+    ]
+}
+
+fn substitute_script() -> impl Strategy<Value = String> {
+    (
+        "[a-zA-Z0-9 .*+?()|^$\\[\\]_-]{1,10}",
+        "[a-zA-Z0-9 &_.-]{0,10}",
+        "[gIi]{0,3}",
+    )
+        .prop_map(|(pattern, replacement, flags)| format!("s/{pattern}/{replacement}/{flags}"))
+}
+
+fn accepted_script() -> impl Strategy<Value = String> {
+    prop_oneof![print_script(), substitute_script()]
+}
+
+proptest! {
+    #[test]
+    fn the_known_script_shapes_are_accepted(script in accepted_script()) {
+        prop_assert!(sed_script(&script), "{script}");
+        prop_assert!(accepts("sed", &["-n", &script, "f"]));
+    }
+
+    /// Put a character the shapes do not allow anywhere in an accepted script: refused.
+    #[test]
+    fn a_forbidden_character_anywhere_refuses_the_script(
+        script in accepted_script(),
+        at in any::<prop::sample::Index>(),
+        bad in prop::sample::select(vec!['\\', ';', '{', '}', '\n', '\r', '/', '\0', '\t']),
+    ) {
+        let mut chars: Vec<char> = script.chars().collect();
+        chars.insert(at.index(chars.len() + 1), bad);
+        let mutated: String = chars.into_iter().collect();
+        // A tab inside a pattern is a control character, so it is refused too.
+        prop_assert!(!sed_script(&mutated), "{mutated:?}");
+    }
+
+    /// A flag after `s/a/b/` other than g, I, i (`e` runs the result, `w` writes it, a number or
+    /// `m` changes nothing dangerous but is not on the list) is refused.
+    #[test]
+    fn an_unlisted_substitution_flag_is_refused(
+        pattern in "[a-z]{1,5}",
+        replacement in "[a-z]{0,5}",
+        flag in "[a-zA-Z0-9]",
+    ) {
+        prop_assume!(!matches!(flag.as_str(), "g" | "I" | "i"));
+        let script = format!("s/{pattern}/{replacement}/{flag}");
+        prop_assert!(!sed_script(&script), "{script}");
+    }
+
+    /// A command letter in front of a script, or text after it, is refused. The one way to add
+    /// text that stays valid is more substitution flags from `gIi`, which is excluded here.
+    #[test]
+    fn other_commands_and_trailing_text_are_refused(
+        script in accepted_script(),
+        letter in "[a-zA-Z=#!]",
+        tail in "[a-zA-Z0-9 ]{1,6}",
+    ) {
+        prop_assert!(!sed_script(&format!("{letter}{script}")), "{letter}{script}");
+        prop_assume!(!(script.starts_with('s') && tail.chars().all(|c| matches!(c, 'g' | 'I' | 'i'))));
+        prop_assert!(!sed_script(&format!("{script}{tail}")), "{script}{tail}");
+    }
+}
+
+// ---- the real programs ---------------------------------------------------------------------
+
+#[cfg(unix)]
+mod real {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, TestRunner};
+
+    use super::{accepted_script, accepts};
+
+    fn installed(program: &str) -> bool {
+        Command::new(program)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok()
+    }
+
+    fn gnu_sed() -> bool {
+        Command::new("sed")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("GNU sed"))
+    }
+
+    /// Every file under `dir` with its bytes.
+    fn snapshot(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(entry.path()).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// Run `program args` in `dir` with no stdin; kill it after five seconds.
+    fn run(dir: &Path, program: &str, args: &[String]) {
+        let mut child = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(5) {
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = child.wait();
+    }
+
+    /// Words a model could put on a command line: safe, dangerous, and in between.
+    const POOL: &[&str] = &[
+        "-n",
+        "-r",
+        "-u",
+        "-c",
+        "-i",
+        "-E",
+        "-o",
+        "-e",
+        "-f",
+        "-S",
+        "-T",
+        "-z",
+        "-k",
+        "2",
+        "-t",
+        ",",
+        "1b",
+        "--output=out.txt",
+        "--outp=out.txt",
+        "--compress-program=sh",
+        "--compress-p=sh",
+        "--pre=sh",
+        "--pre",
+        "sh",
+        "--files",
+        "--in-place",
+        "--quiet",
+        "--reverse",
+        "--",
+        "in.txt",
+        "in.txt",
+        "in.txt",
+        "out.txt",
+        "1p",
+        "1,2p",
+        "$p",
+        "s/a/b/",
+        "s/a/b/g",
+        "s/.*/touch pwned/e",
+        "s/a/b/w out.txt",
+        "w out.txt",
+        "e touch pwned",
+        "abc",
+        "pwned",
+    ];
+
+    /// `sed` takes one script and a file, so a smaller vocabulary reaches accepted lines more often.
+    const SED_POOL: &[&str] = &[
+        "-n",
+        "-n",
+        "-i",
+        "-E",
+        "-r",
+        "-e",
+        "-f",
+        "--in-place",
+        "--quiet",
+        "1p",
+        "1,2p",
+        "$p",
+        "s/a/b/",
+        "s/a/b/g",
+        "s/b/touch pwned/e",
+        "s/a/b/w out.txt",
+        "w out.txt",
+        "e touch pwned",
+        "in.txt",
+        "in.txt",
+        "in.txt",
+        "out.txt",
+    ];
+
+    const INPUT: &str = "touch pwned\nabc\nabc\nb\n";
+
+    /// For every accepted command line, the directory afterwards holds the same files: nothing
+    /// created (no output file, no `pwned` from a command that ran), and only `in.txt` may have
+    /// changed (`sed -i` edits its operand, which is a write the hook classes as `edit_source`).
+    fn accepted_commands_leave_no_trace(program: &'static str) {
+        let accepted = AtomicUsize::new(0);
+        let mut runner = TestRunner::new(Config {
+            cases: 400,
+            ..Config::default()
+        });
+        let pool = if program == "sed" { SED_POOL } else { POOL };
+        let strategy = prop::collection::vec(prop::sample::select(pool.to_vec()), 0..6);
+        runner
+            .run(&strategy, |words| {
+                let refs: Vec<&str> = words.to_vec();
+                if !accepts(program, &refs) {
+                    return Ok(());
+                }
+                accepted.fetch_add(1, Ordering::Relaxed);
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(dir.path().join("in.txt"), INPUT).unwrap();
+                let before = snapshot(dir.path());
+                let args: Vec<String> = words.iter().map(ToString::to_string).collect();
+                run(dir.path(), program, &args);
+                let after = snapshot(dir.path());
+                let names = |s: &BTreeMap<String, Vec<u8>>| s.keys().cloned().collect::<Vec<_>>();
+                prop_assert_eq!(names(&before), names(&after), "{} {:?}", program, args);
+                Ok(())
+            })
+            .unwrap();
+        // The oracle is worthless if it never ran anything.
+        assert!(
+            accepted.load(Ordering::Relaxed) >= 30,
+            "only {} accepted command lines were executed for {program}",
+            accepted.load(Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn accepted_sort_commands_leave_no_trace() {
+        if installed("sort") {
+            accepted_commands_leave_no_trace("sort");
+        }
+    }
+
+    #[test]
+    fn accepted_uniq_commands_leave_no_trace() {
+        if installed("uniq") {
+            accepted_commands_leave_no_trace("uniq");
+        }
+    }
+
+    #[test]
+    fn accepted_sed_commands_leave_no_trace() {
+        if gnu_sed() {
+            accepted_commands_leave_no_trace("sed");
+        }
+    }
+
+    #[test]
+    fn accepted_rg_commands_leave_no_trace() {
+        if installed("rg") {
+            accepted_commands_leave_no_trace("rg");
+        }
+    }
+
+    /// The oracle can fail: the dangerous lines it must never be handed really do leave a trace.
+    /// If this stops holding, the harness above no longer measures anything.
+    #[test]
+    fn the_oracle_detects_the_traces_it_is_looking_for() {
+        if !(installed("sort") && gnu_sed()) {
+            return;
+        }
+        for (program, args) in [
+            ("sort", vec!["--outp=out.txt", "in.txt"]),
+            ("sed", vec!["-n", "w out.txt", "in.txt"]),
+            ("sed", vec!["s/touch pwned/touch pwned/e", "in.txt"]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("in.txt"), INPUT).unwrap();
+            let before = snapshot(dir.path()).len();
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            run(dir.path(), program, &args);
+            assert!(
+                snapshot(dir.path()).len() > before,
+                "{program} {args:?} left no trace"
+            );
+        }
+    }
+
+    /// A second oracle for the scripts, from GNU sed itself: a script the hook accepts is never
+    /// one that `--sandbox` (which refuses `e`, `r` and `w`) rejects.
+    #[test]
+    fn gnu_sed_sandbox_accepts_every_accepted_script() {
+        if !gnu_sed() {
+            return;
+        }
+        let mut runner = TestRunner::new(Config {
+            cases: 300,
+            ..Config::default()
+        });
+        runner
+            .run(&accepted_script(), |script| {
+                let out = Command::new("sed")
+                    .args(["--sandbox", "-n", &script, "/dev/null"])
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                prop_assert!(!stderr.contains("sandbox"), "{script}: {stderr}");
+                Ok(())
+            })
+            .unwrap();
+    }
+}

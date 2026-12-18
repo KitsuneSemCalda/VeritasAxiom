@@ -10,6 +10,7 @@
 
 mod decide;
 mod hook;
+mod options;
 mod shell;
 
 use std::sync::Arc;

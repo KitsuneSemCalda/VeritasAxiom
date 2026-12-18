@@ -14,10 +14,12 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 tempfile = "3"
+serde_json = "1"
 veritas-calc = { path = "../crates/veritas-calc" }
 veritas-classify = { path = "../crates/veritas-classify" }
 veritas-constitution = { path = "../crates/veritas-constitution" }
 veritas-docs = { path = "../crates/veritas-docs" }
+veritas-engine = { path = "../crates/veritas-engine" }
 veritas-infer = { path = "../crates/veritas-infer" }
 veritas-library = { path = "../crates/veritas-library" }
 
@@ -66,6 +68,13 @@ bench = false
 [[bin]]
 name = "constitution_doc"
 path = "fuzz_targets/constitution_doc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hook_command"
+path = "fuzz_targets/hook_command.rs"
 test = false
 doc = false
 bench = false

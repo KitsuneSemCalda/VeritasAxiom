@@ -264,19 +264,21 @@ impl<'a> Hook<'a> {
         self
     }
 
+    /// `path` the way the system reads it: on Windows without the verbatim prefix and with one
+    /// kind of separator, so `..` means what it says. Elsewhere unchanged.
+    fn plain(path: &Path) -> PathBuf {
+        match path.to_str() {
+            Some(text) if cfg!(windows) => PathBuf::from(windows_spelling(text)),
+            _ => path.to_path_buf(),
+        }
+    }
+
     fn resolve(cwd: &Path, word: &str) -> PathBuf {
-        let spelled;
-        let word = if cfg!(windows) {
-            spelled = windows_spelling(word);
-            spelled.as_str()
-        } else {
-            word
-        };
-        let path = Path::new(word);
+        let path = Self::plain(Path::new(word));
         normalize(&if path.is_absolute() {
-            path.to_path_buf()
+            path
         } else {
-            cwd.join(path)
+            Self::plain(cwd).join(path)
         })
     }
 
@@ -312,7 +314,7 @@ impl<'a> Hook<'a> {
 
     fn write_path_class(&self, cwd: &Path, word: &str) -> Option<&str> {
         let resolved = Self::resolve(cwd, word);
-        let relative = resolved.strip_prefix(cwd).ok()?;
+        let relative = resolved.strip_prefix(Self::plain(cwd)).ok()?;
         self.lists
             .write_paths
             .iter()

@@ -77,6 +77,10 @@ fn options_that_write_or_run_code_are_refused() {
     no("sort", &["--files0-from=list"]);
     no("sort", &["--", "-o"]);
     no("uniq", &["in", "out"]);
+    // BSD/macOS read `-u` here as the output file and create it (found by the macOS CI oracle).
+    no("uniq", &["in.txt", "-u"]);
+    no("uniq", &["in.txt", "-f", "1"]);
+    yes("uniq", &["-u", "in.txt"]);
     no("uniq", &["-c", "in", "out"]);
     no("sed", &["-n", "w out", "in"]);
     no("sed", &["s/a/b/e", "in"]);

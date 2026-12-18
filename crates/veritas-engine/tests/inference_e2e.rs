@@ -1,0 +1,355 @@
+//! Knowledge to inference to knowledge, over the real binary and a store that survives restarts:
+//! statements, admissibility, derivation under the constitution's rules, an independently checked
+//! proof, conclusions kept with their justifications, and what happens when a premise is lost.
+
+#[path = "../../veritas-knowledge/tests/common/mod.rs"]
+mod common;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use common::Server;
+use serde_json::{Value, json};
+
+const EXE: &str = env!("CARGO_BIN_EXE_veritas-engine");
+
+struct Site {
+    _manifest: tempfile::TempDir,
+    store: tempfile::TempDir,
+    constitution: PathBuf,
+}
+
+impl Site {
+    fn new() -> Self {
+        let constitution = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+        Self::with(constitution)
+    }
+
+    fn with(constitution: PathBuf) -> Self {
+        Self {
+            _manifest: tempfile::tempdir().unwrap(),
+            store: tempfile::tempdir().unwrap(),
+            constitution,
+        }
+    }
+
+    fn args(&self) -> Vec<OsString> {
+        let manifest = self._manifest.path().join("MANIFEST.sha256");
+        std::fs::write(
+            &manifest,
+            veritas_constitution::generate_manifest(&self.constitution).unwrap(),
+        )
+        .unwrap();
+        vec![
+            "--constitution".into(),
+            self.constitution.clone().into(),
+            "--manifest".into(),
+            manifest.into(),
+            "--epistemic".into(),
+            self.store.path().into(),
+        ]
+    }
+
+    fn server(&self) -> Server {
+        Server::start(EXE, &self.args())
+    }
+}
+
+fn call(server: &mut Server, arguments: Value) -> Value {
+    let out = server.tool("knowledge", arguments);
+    assert!(out.is_ok(), "{}", out.text());
+    out.json()
+}
+
+fn refused(server: &mut Server, arguments: Value) -> String {
+    match server.tool("knowledge", arguments) {
+        common::Outcome::Ok(text) => panic!("expected a refusal, got {text}"),
+        common::Outcome::ToolError(text) | common::Outcome::Rpc(text) => text,
+    }
+}
+
+/// A premise: declared with its statement and given evidence, so it is `supported`.
+fn premise(server: &mut Server, entity: &str, statement: &str) {
+    call(
+        server,
+        json!({"op": "declare", "entity": entity, "kind": "claim", "statement": statement}),
+    );
+    for (to, evidence) in [("unverified", json!([])), ("supported", json!(["read"]))] {
+        call(
+            server,
+            json!({"op": "step", "entity": entity, "kind": "claim", "axis": "verification",
+                   "to": to, "rule": "reading", "evidence": evidence, "justification": "read it"}),
+        );
+    }
+}
+
+fn derive(server: &mut Server, query: &str) -> Value {
+    call(server, json!({"op": "derive", "query": query}))
+}
+
+fn facts(answer: &Value) -> Vec<String> {
+    let mut out: Vec<String> = answer["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["fact"].as_str().unwrap().to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+fn chain(server: &mut Server) {
+    premise(server, "p-changed", "changed(a)");
+    premise(server, "p-b-on-a", "depends_on(b, a)");
+    premise(server, "p-c-on-b", "depends_on(c, b)");
+}
+
+#[test]
+fn a_conclusion_is_derived_checked_kept_and_found_by_the_next_session() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    let answer = derive(&mut server, "affected(X)");
+    assert_eq!(
+        facts(&answer),
+        ["affected(a)", "affected(b)", "affected(c)"]
+    );
+    let c = answer["derived"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["fact"] == "affected(c)")
+        .unwrap();
+    assert_eq!(c["proof_checked"], true);
+    assert_eq!(c["new"], true);
+    assert_eq!(c["premises"], json!(["p-b-on-a", "p-c-on-b", "p-changed"]));
+    let entity = c["entity"].as_str().unwrap().to_owned();
+    drop(server);
+
+    // Another session, no premises restated.
+    let mut next = site.server();
+    let state = call(&mut next, json!({"op": "state", "entity": entity}));
+    assert_eq!(state["statement"], "affected(c)");
+    assert_eq!(state["kind"], "conclusion");
+    assert_eq!(state["support"], "valid");
+    assert_eq!(state["label"], "supported");
+    assert_eq!(state["history"][0]["origin"], "computed");
+    let why = &state["justifications"][0];
+    assert_eq!(
+        why["premises"],
+        json!(["p-b-on-a", "p-c-on-b", "p-changed"])
+    );
+    assert!(why["rule"].as_str().unwrap().starts_with("datalog@"));
+    let listed = call(&mut next, json!({"op": "premises"}));
+    let kept: Vec<&str> = listed["retained_conclusions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["statement"].as_str().unwrap())
+        .collect();
+    assert!(kept.contains(&"affected(c)"), "{listed}");
+    // Asking again finds the same conclusions and keeps them, not duplicates.
+    let again = derive(&mut next, "affected(c)");
+    assert_eq!(again["derived"][0]["new"], false);
+    assert_eq!(again["derived"][0]["entity"], entity.as_str());
+    // A new premise extends what follows without restating the old ones.
+    premise(&mut next, "p-d-on-c", "depends_on(d, c)");
+    assert!(facts(&derive(&mut next, "affected(X)")).contains(&"affected(d)".to_owned()));
+}
+
+#[test]
+fn losing_a_premise_loses_the_conclusion_it_alone_supported() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    derive(&mut server, "affected(X)");
+    let stale = json!({"op": "step", "entity": "p-b-on-a", "kind": "claim", "axis": "freshness",
+        "to": "stale", "rule": "file_changed", "evidence": ["tree-2"], "justification": "edited"});
+    call(&mut server, stale);
+    call(&mut server, json!({"op": "maintain"}));
+    let owed = call(&mut server, json!({"op": "owed"}));
+    let to_revalidate = owed["revalidate"].to_string();
+    assert!(
+        to_revalidate.contains("p-b-on-a") && to_revalidate.contains("d:"),
+        "{owed}"
+    );
+    // The lost conclusion is no longer a premise, and deriving no longer finds it.
+    let after = derive(&mut server, "affected(X)");
+    assert_eq!(facts(&after), ["affected(a)"]);
+    assert!(
+        after["excluded"].to_string().contains("stale"),
+        "the stale premise is reported: {after}"
+    );
+}
+
+#[test]
+fn a_conclusion_with_another_way_to_hold_survives_the_loss_of_one_premise() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    premise(&mut server, "p-changed-z", "changed(z)");
+    premise(&mut server, "p-c-on-z", "depends_on(c, z)");
+    let answer = derive(&mut server, "affected(c)");
+    let c = &answer["derived"][0];
+    assert_eq!(c["alternatives"].as_array().unwrap().len(), 1, "{answer}");
+    let entity = c["entity"].as_str().unwrap().to_owned();
+    let state = call(&mut server, json!({"op": "state", "entity": entity}));
+    assert_eq!(state["justifications"].as_array().unwrap().len(), 2);
+
+    // Lose the first path: the conclusion stands, the intermediate fact does not.
+    call(
+        &mut server,
+        json!({"op": "step", "entity": "p-b-on-a", "kind": "claim", "axis": "freshness",
+               "to": "stale", "rule": "file_changed", "evidence": ["t"], "justification": "edited"}),
+    );
+    call(&mut server, json!({"op": "maintain"}));
+    let state = call(&mut server, json!({"op": "state", "entity": entity}));
+    assert_eq!(state["support"], "valid", "{state}");
+    // Lose the second as well: now it goes.
+    call(
+        &mut server,
+        json!({"op": "step", "entity": "p-c-on-z", "kind": "claim", "axis": "freshness",
+               "to": "stale", "rule": "file_changed", "evidence": ["t2"], "justification": "edited"}),
+    );
+    call(&mut server, json!({"op": "maintain"}));
+    let state = call(&mut server, json!({"op": "state", "entity": entity}));
+    assert_eq!(state["support"], "invalid", "{state}");
+}
+
+#[test]
+fn what_is_not_established_is_neither_used_nor_taken_as_false() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    // A claim nobody has evidence for; a statement the rules do not read; a refuted one.
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "hunch", "kind": "claim", "statement": "depends_on(e, c)"}),
+    );
+    premise(&mut server, "odd", "weather(sunny)");
+    premise(&mut server, "wrong", "depends_on(f, c)");
+    for (to, evidence) in [
+        ("contradicted", json!(["test"])),
+        ("refuted", json!(["test"])),
+    ] {
+        call(
+            &mut server,
+            json!({"op": "step", "entity": "wrong", "kind": "claim", "axis": "standing",
+                   "to": to, "rule": "disproved", "evidence": evidence, "justification": "no"}),
+        );
+    }
+    let answer = derive(&mut server, "affected(X)");
+    assert_eq!(
+        facts(&answer),
+        ["affected(a)", "affected(b)", "affected(c)"]
+    );
+    let excluded = answer["excluded"].to_string();
+    assert!(
+        excluded.contains("hunch") && excluded.contains("not treated as false"),
+        "{excluded}"
+    );
+    assert!(
+        excluded.contains("odd") && excluded.contains("not declared as an input"),
+        "{excluded}"
+    );
+    assert!(excluded.contains("wrong"), "{excluded}");
+
+    // Nothing was promoted: the premises are as they were, the claim is still unknown.
+    let hunch = call(&mut server, json!({"op": "state", "entity": "hunch"}));
+    assert_eq!(hunch["label"], "unknown");
+    let premise_state = call(&mut server, json!({"op": "state", "entity": "p-changed"}));
+    assert_eq!(premise_state["label"], "supported");
+    // And the agent cannot raise one to verified by saying so.
+    let text = refused(
+        &mut server,
+        json!({"op": "step", "entity": "p-changed", "kind": "claim", "axis": "verification",
+               "to": "verified", "rule": "reading", "evidence": ["me"], "justification": "trust me"}),
+    );
+    assert!(
+        text.contains("trusted") || text.contains("origin"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_statement_is_one_ground_atom_set_once_on_an_entity_that_can_carry_one() {
+    let site = Site::new();
+    let mut server = site.server();
+    for statement in [
+        "depends_on(X, a)",
+        "not an atom",
+        "a(b). c(d)",
+        &format!("p({})", "x".repeat(600)),
+    ] {
+        refused(
+            &mut server,
+            json!({"op": "declare", "entity": "e", "kind": "claim", "statement": statement}),
+        );
+    }
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "e", "kind": "claim", "statement": "changed(a)"}),
+    );
+    // The same claim again is fine; a different claim is a different entity.
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "e", "kind": "claim", "statement": "changed(a)"}),
+    );
+    let text = refused(
+        &mut server,
+        json!({"op": "declare", "entity": "e", "kind": "claim", "statement": "changed(b)"}),
+    );
+    assert!(text.contains("different entity"), "{text}");
+    refused(
+        &mut server,
+        json!({"op": "declare", "entity": "r", "kind": "rule", "statement": "changed(a)"}),
+    );
+    refused(
+        &mut server,
+        json!({"op": "declare", "entity": "n".repeat(60), "kind": "claim", "statement": "changed(a)"}),
+    );
+}
+
+#[test]
+fn a_conclusion_made_under_other_rules_is_not_reused_until_derived_again() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    derive(&mut server, "affected(X)");
+    drop(server);
+
+    // The operator edits the constitution: a copy with one more line, a new manifest.
+    let copy = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(&site.constitution).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, copy.path().join(path.file_name().unwrap())).unwrap();
+    }
+    let knowledge = copy.path().join("KNOWLEDGE.md");
+    let mut text = std::fs::read_to_string(&knowledge).unwrap();
+    text.push_str("\nA note added later.\n");
+    std::fs::write(&knowledge, text).unwrap();
+    let edited = Site {
+        _manifest: tempfile::tempdir().unwrap(),
+        store: tempfile::tempdir().unwrap(),
+        constitution: copy.path().to_path_buf(),
+    };
+    // Same store, new constitution version.
+    let mut args = edited.args();
+    let position = args.iter().position(|a| a == "--epistemic").unwrap();
+    args[position + 1] = site.store.path().into();
+    let mut server = Server::start(EXE, &args);
+    let listed = call(&mut server, json!({"op": "premises"}));
+    assert!(
+        listed["excluded"].to_string().contains("another version"),
+        "{listed}"
+    );
+    assert!(
+        listed["retained_conclusions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // Deriving again under the new rules restores them.
+    let again = derive(&mut server, "affected(X)");
+    assert_eq!(facts(&again).len(), 3);
+}

@@ -91,3 +91,41 @@ refuses, so with evidence present it silently returned nothing. It now passes th
   increments of the mission.
 - The scope of a test run is "no narrowing words"; a project whose bare test command runs less
   than the suite (a Go module with packages, `go test` with no `./...`) is judged partial.
+
+## Knowledge to inference (increments 4 and 5)
+
+The cycle the mission asks for, with what each step is in code:
+
+| Step | Where |
+|---|---|
+| investigate, record a claim, attach evidence | `knowledge` `declare` / `step` (origin forced to `agent_declared`) |
+| formal content of a claim | `declare` with `statement`: one ground atom, set once, on an entity that is not a rule, proof or contradiction (`Graph::set_statement`) |
+| classify its epistemic state | the 24-cell `epistemic_state` label, unchanged |
+| select admissible premises | `premise_admissible(V)` in `constitution/EPISTEMIC.md`: a leaf must be `supported` or `verified`; stale, contradicted, refuted or unsupported entities are out; unverified ones are out and reported as *not treated as false* |
+| which predicates knowledge may feed | the constitution's own `input(P, A)` declarations (`constitution/KNOWLEDGE.md`); anything else is left out and reported |
+| derive | `derive` runs the constitution's rules over the admissible statements (labelled `knowledge:<entity>`) |
+| verify | each answer's proof goes through `veritas-proof`, the independent checker; one it refuses is reported and not kept |
+| persist | a `conclusion` entity `d:<hash of the fact>`, a justification per premise set, rule id `datalog@<constitution version>:<rule hashes>`, steps recorded with origin `computed` up to `supported` |
+| next session | `premises` lists the retained conclusions; `state` shows statement, premises, rule, history; no premise needs restating |
+| alternatives | leaving each used premise out in turn finds other proofs (up to 5); each premise set becomes its own justification |
+| maintenance | the existing truth maintenance: a conclusion with another justification survives the loss of one premise, one without goes stale and is no longer a premise |
+
+Choices worth knowing:
+
+- Deriving never raises the standing of a premise, and the conclusion stops at `supported`: a
+  checked derivation is verified as a derivation, not as a fact about the world.
+- A conclusion made under another version of the constitution is not reused until derived again
+  (the justification's rule id carries the version). Changing a rule is therefore not silently
+  trusted by what was concluded under the old one.
+- Conclusions are re-derived from their premises each time instead of being fed back as facts: a
+  derived predicate is not an `input`, and this way a conclusion cannot outlive its premises.
+- The example domain (`changed`, `depends_on`, `affected`) is deliberately small. A project that
+  wants other knowledge declares its own `input` predicates and rules in the constitution; the
+  engine adds none.
+- Limits: one proof per answer plus one level of alternatives (leave one premise out), not every
+  derivation; no ranking of competing conclusions; a statement's entity name is at most 48
+  characters; statements are not retracted, only made stale or refuted.
+
+Tests: `tests/inference_e2e.rs` (six, real binary and a store across restarts). Mutations checked
+by hand: dropping the validity gate, the verification gate, the version gate or the alternatives
+each fails a named test.

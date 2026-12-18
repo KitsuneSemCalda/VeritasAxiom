@@ -20,7 +20,8 @@ const LIST_SHOWN: usize = 100;
 /// Arguments of `knowledge`.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct KnowledgeArgs {
-    /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict` or `maintain`.
+    /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict`, `maintain`,
+    /// `premises` or `derive`.
     pub op: String,
     /// The entity, for `state`, `what_if`, `step` and `declare`.
     #[serde(default)]
@@ -58,6 +59,13 @@ pub struct KnowledgeArgs {
     /// For `conflict`: the other side.
     #[serde(default)]
     pub b: Option<String>,
+    /// For `declare`: the formal content, one ground atom the constitution's rules can use (its
+    /// predicate must be declared as an input there). Set once.
+    #[serde(default)]
+    pub statement: Option<String>,
+    /// For `derive`: an atom with variables, such as `affected(X)`.
+    #[serde(default)]
+    pub query: Option<String>,
 }
 
 fn need<'a>(value: &'a Option<String>, name: &str, op: &str) -> Result<&'a str, McpError> {
@@ -154,8 +162,17 @@ impl EngineServer {
                 if !known {
                     return Err(refuse(format!("{kind} is not a kind")));
                 }
-                store.declare(entity, kind).map_err(refuse)?;
-                Ok(json!({"declared": entity, "persisted": persisted}))
+                let statement = args.statement.as_deref();
+                store
+                    .change(|s| {
+                        s.graph.declare(entity, kind)?;
+                        match statement {
+                            Some(text) => s.graph.set_statement(entity, text),
+                            None => Ok(()),
+                        }
+                    })
+                    .map_err(refuse)?;
+                Ok(json!({"declared": entity, "statement": statement, "persisted": persisted}))
             }
             "justify" => {
                 let j = Justification {
@@ -188,8 +205,20 @@ impl EngineServer {
                     .map_err(refuse)?;
                 Ok(json!({"recorded": added, "persisted": persisted}))
             }
+            "premises" => {
+                let found = crate::derive::admissible(model, &store);
+                Ok(json!({
+                    "admissible": found.premises.iter().map(|(e, t)| json!({"entity": e, "statement": t})).collect::<Vec<_>>(),
+                    "retained_conclusions": found.retained.iter().map(|(e, t)| json!({"entity": e, "statement": t})).collect::<Vec<_>>(),
+                    "excluded": found.excluded,
+                }))
+            }
+            "derive" => {
+                let query = need(&args.query, "query", op)?;
+                crate::derive::derive(model, &mut store, query, crate::check_proof).map_err(refuse)
+            }
             other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict or maintain"
+                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises or derive"
             ))),
         }
     }
@@ -228,6 +257,7 @@ fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Jso
     json!({
         "entity": entity,
         "kind": store.graph.kind_of(entity),
+        "statement": store.graph.statement_of(entity),
         "known": store.graph.kind_of(entity).is_some(),
         "label": label,
         "verification": v, "standing": s, "freshness": f,

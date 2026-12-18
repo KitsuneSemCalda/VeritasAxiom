@@ -28,9 +28,6 @@ struct Builder {
     simple: Simple,
     word: String,
     has_word: bool,
-    /// The word is a Windows path (`C:\x`, `\\?\C:\x`, `\\host\share`): its backslashes are
-    /// separators, not escapes, so the protected-path check sees the name that will be written.
-    windows_path: bool,
     pending: Option<Pending>,
 }
 
@@ -41,13 +38,11 @@ impl Builder {
             simple: Simple::default(),
             word: String::new(),
             has_word: false,
-            windows_path: false,
             pending: None,
         }
     }
 
     fn flush_word(&mut self) {
-        self.windows_path = false;
         if !self.has_word {
             return;
         }
@@ -99,26 +94,28 @@ fn push_write(simple: &mut Simple, target: String) {
     }
 }
 
-/// `C:` and nothing else: the start of a drive-letter path.
-fn is_drive(word: &str) -> bool {
-    matches!(word.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
-}
-
-/// Split `command` into simple commands.
+/// Split `command` into simple commands, reading a backslash as a POSIX shell does.
 ///
 /// # Errors
 /// A static description of what the splitter will not interpret.
 pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
+    split_with(command, false)
+}
+
+/// Split `command` with every backslash kept as a character: how `cmd`, PowerShell and a program
+/// given a Windows path read it. A guard must check both readings, since the same text names
+/// `constitution\COMMANDS.md` for one and `constitutionCOMMANDS.md` for the other.
+pub(crate) fn split_literal(command: &str) -> Result<Vec<Simple>, &'static str> {
+    split_with(command, true)
+}
+
+fn split_with(command: &str, literal: bool) -> Result<Vec<Simple>, &'static str> {
     let mut b = Builder::new();
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.peek() != Some(&'\n')
-                && (b.windows_path
-                    || (!b.has_word && chars.peek() == Some(&'\\'))
-                    || is_drive(&b.word)) =>
-            {
-                b.windows_path = true;
+            // Literal reading: a Windows path such as `..\a\C.md` keeps its separators.
+            '\\' if literal => {
                 b.word.push('\\');
                 b.has_word = true;
             }
@@ -149,15 +146,7 @@ pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
                         Some('$') if chars.peek() == Some(&'(') => {
                             return Err("command substitution");
                         }
-                        Some('\\')
-                            if chars.peek() != Some(&'\n')
-                                && (b.windows_path
-                                    || (b.word.is_empty() && chars.peek() == Some(&'\\'))
-                                    || is_drive(&b.word)) =>
-                        {
-                            b.windows_path = true;
-                            b.word.push('\\');
-                        }
+                        Some('\\') if literal => b.word.push('\\'),
                         Some('\\') => match chars.next() {
                             Some(escaped @ ('"' | '\\' | '$' | '`')) => b.word.push(escaped),
                             Some('\n') => {}
@@ -261,22 +250,17 @@ mod tests {
     }
 
     #[test]
-    fn windows_paths_keep_their_backslashes() {
-        assert_words(
-            r"sed -i s/a/b/ \\?\D:\a\b\COMMANDS.md",
-            &[&["sed", "-i", "s/a/b/", r"\\?\D:\a\b\COMMANDS.md"]],
+    fn the_literal_reading_keeps_every_backslash() {
+        let literal = |c: &str| split_literal(c).unwrap().remove(0).words;
+        assert_eq!(
+            literal(r"sed -i s/a/b/ \\?\D:\a\C.md"),
+            ["sed", "-i", "s/a/b/", r"\\?\D:\a\C.md"]
         );
-        assert_words(r"rm D:\a\b.md", &[&["rm", r"D:\a\b.md"]]);
-        assert_words(r"rm \\host\share\x", &[&["rm", r"\\host\share\x"]]);
-        assert_words(
-            r#"sed -i x "\\?\D:\a\C.md""#,
-            &[&["sed", "-i", "x", r"\\?\D:\a\C.md"]],
-        );
-        assert_words(r#"rm "D:\a\b.md""#, &[&["rm", r"D:\a\b.md"]]);
-        // Anywhere else a backslash still escapes.
-        assert_words(r#"echo "a\"b""#, &[&["echo", "a\"b"]]);
+        assert_eq!(literal(r"rm ..\..\x\C.md"), ["rm", r"..\..\x\C.md"]);
+        assert_eq!(literal(r#"rm "D:\a\b.md""#), ["rm", r"D:\a\b.md"]);
+        // The POSIX reading is unchanged: a backslash escapes.
         assert_words(r"echo a\ b", &[&["echo", "a b"]]);
-        assert_words(r"echo \$x", &[&["echo", "$x"]]);
+        assert_words(r"echo constit\ution", &[&["echo", "constitution"]]);
     }
 
     #[test]

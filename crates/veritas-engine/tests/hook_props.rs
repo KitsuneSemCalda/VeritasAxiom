@@ -21,6 +21,16 @@ struct Rig {
     manifest: PathBuf,
     /// A symlink inside the project that points at the constitution (Unix only).
     link: Option<PathBuf>,
+    server: &'static EngineServer,
+}
+
+impl Rig {
+    fn hook_model(&self) -> &'static veritas_infer::Model {
+        self.server.model()
+    }
+    fn hook_classifier(&self) -> &'static veritas_classify::Classifier {
+        self.server.classifier()
+    }
 }
 
 fn rig() -> &'static Rig {
@@ -58,6 +68,7 @@ fn rig() -> &'static Rig {
             constitution,
             manifest,
             link,
+            server,
         }
     })
 }
@@ -514,4 +525,27 @@ fn what_cannot_be_checked_asks() {
     ] {
         assert!(asks(command), "{command:?}");
     }
+}
+
+/// A Windows shell reads `rules\COMMANDS.md` as that path; a POSIX shell reads it as
+/// `rulesCOMMANDS.md`. The guard must ask under either reading. (On Unix a backslash is a legal
+/// file name character, so a protected path can contain one: that is how this is tested here.)
+#[cfg(unix)]
+#[test]
+fn a_command_is_checked_under_the_literal_backslash_reading_too() {
+    let rig = rig();
+    let protected = vec![rig.cwd.join(r"rules\COMMANDS.md")];
+    let hook = Hook::new(rig.hook_model(), rig.hook_classifier(), None, protected);
+    let ask = |command: &str| {
+        hook.handle(
+            Event::PreToolUse,
+            &json!({"hook_event_name": "PreToolUse", "session_id": "p2", "cwd": rig.cwd,
+                    "tool_name": "Bash", "tool_input": {"command": command}}),
+        )
+        .is_some()
+    };
+    assert!(ask(r"sed -i s/a/b/ rules\COMMANDS.md"));
+    assert!(ask(r#"sed -i s/a/b/ "rules\COMMANDS.md""#));
+    // The other reading is still checked, and an unrelated file is still silent.
+    assert!(!ask(r"sed -i s/a/b/ rules\OTHER.md"));
 }

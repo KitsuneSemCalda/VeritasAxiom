@@ -20,7 +20,7 @@ use veritas_infer::{Model, TaskFact, Value};
 use crate::decide::{DecideInput, decide};
 use crate::evidence::tree_fingerprint;
 use crate::evidence::{Here, append, now, observe, read_records, runs_whole_suite, session_view};
-use crate::shell::{Simple, split};
+use crate::shell::{Simple, split, split_literal};
 
 /// Longest payload read from stdin.
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
@@ -456,6 +456,17 @@ impl<'a> Hook<'a> {
             let one = self.classify_simple(simple, cwd);
             all.actions.extend(one.actions);
             all.unlisted.extend(one.unlisted);
+        }
+        // The same text read with every backslash literal (how a Windows shell or program reads
+        // a path): whatever it would make the command do is owed as well. Only the actions are
+        // taken, since a program name read that way is the POSIX reading's business.
+        if let Ok(literal) = split_literal(command)
+            && literal != simples
+        {
+            for simple in &literal {
+                all.actions
+                    .extend(self.classify_simple(simple, cwd).actions);
+            }
         }
         all
     }

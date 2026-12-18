@@ -25,7 +25,7 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use veritas_infer::TaskFact;
 
-/// Most records kept per session; later ones are dropped, never the earlier ones.
+/// A session file at this many records is compacted before the next one is appended.
 pub(crate) const MAX_RECORDS: usize = 2_000;
 /// How long a test run stays evidence, in seconds.
 pub(crate) const EVIDENCE_TTL_SECS: u64 = 12 * 3600;
@@ -128,18 +128,16 @@ fn count_lines(file: &Path) -> usize {
     std::fs::read(file).map_or(0, |bytes| bytes.iter().filter(|b| **b == b'\n').count())
 }
 
-/// Remove session files not touched for `max_age` seconds. Only `*.jsonl` and their `*.lock`
-/// files are considered, at most [`PRUNE_SCAN_LIMIT`] entries per call.
+/// Remove session files not touched for `max_age` seconds, with their lock. A lock is never judged
+/// on its own age (it is opened, not written, so it always looks old): removing the lock of a live
+/// session would let two writers hold different files. At most [`PRUNE_SCAN_LIMIT`] entries.
 pub(crate) fn prune(dir: &Path, now: u64, max_age: u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten().take(PRUNE_SCAN_LIMIT) {
         let path = entry.path();
-        if !matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("jsonl" | "lock")
-        ) {
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
         let age = entry
@@ -150,6 +148,7 @@ pub(crate) fn prune(dir: &Path, now: u64, max_age: u64) {
             .map_or(0, |d| now.saturating_sub(d.as_secs()));
         if age > max_age {
             let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(path.with_extension("lock"));
         }
     }
 }
@@ -198,8 +197,28 @@ pub(crate) fn compact(records: &[Json]) -> Vec<Json> {
     }
     let room = MAX_RECORDS / 2;
     if tail.len() > room {
-        elided += (tail.len() - room) as u64;
-        tail.drain(..tail.len() - room);
+        // Whatever is trimmed, the last record of each kind stays: it may be the only one of its
+        // kind, and `session_view` takes the newest per kind.
+        let mut last_of_kind = BTreeMap::new();
+        for (i, record) in tail.iter().enumerate() {
+            let key = record.get("e").and_then(Json::as_str).unwrap_or_default();
+            last_of_kind.insert(key.to_owned(), i);
+        }
+        let must: BTreeSet<usize> = last_of_kind.into_values().collect();
+        let spare = room.saturating_sub(must.len());
+        let newest_others: BTreeSet<usize> = (0..tail.len())
+            .rev()
+            .filter(|i| !must.contains(i))
+            .take(spare)
+            .collect();
+        let kept: Vec<Json> = tail
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| must.contains(i) || newest_others.contains(i))
+            .map(|(_, r)| r.clone())
+            .collect();
+        elided += (tail.len() - kept.len()) as u64;
+        tail = kept;
     }
     let mut out = vec![json!({"k": "compacted", "n": elided})];
     out.extend(
@@ -248,6 +267,13 @@ pub(crate) fn dir_key(dir: &str) -> String {
     }
 }
 
+/// What a run belongs to: its git work tree when it is in one (a run from `crates/foo` describes the
+/// tree the server at the repository root is asked about), else its directory. A linked worktree
+/// is its own work tree and stays apart.
+pub(crate) fn scope_key(dir: &str) -> String {
+    git_root(Path::new(dir)).map_or_else(|| dir_key(dir), |root| dir_key(&root.to_string_lossy()))
+}
+
 // ---- the working tree --------------------------------------------------------------------------
 
 /// A hash of what is in the working tree: every tracked or untracked-and-not-ignored file, by
@@ -255,9 +281,13 @@ pub(crate) fn dir_key(dir: &str) -> String {
 /// any means does. `None` when `dir` is not a git work tree, git is missing, or the tree is too
 /// large to read: the caller then says the tree is unverified instead of guessing.
 pub(crate) fn tree_fingerprint(dir: &Path) -> Option<String> {
+    // Listed from the root: `ls-files` names files relative to where it runs, and they are joined
+    // to the root below. From a subdirectory the two disagreed and every file looked deleted, so
+    // the hash was that of nothing and no edit could change it.
+    let root = git_root(dir)?;
     let out = Command::new("git")
         .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(dir)
+        .arg(&root)
         .args([
             "ls-files",
             "-z",
@@ -283,7 +313,6 @@ pub(crate) fn tree_fingerprint(dir: &Path) -> Option<String> {
     }
     names.sort_unstable();
     names.dedup();
-    let root = git_root(dir)?;
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     for name in names {
@@ -390,7 +419,7 @@ pub(crate) fn session_view(records: &[Json], here: &Here<'_>) -> View {
                 // A run in another directory (another worktree, another project) says nothing
                 // about this one.
                 if let (Some(was), Some(now)) = (record.get("cwd").and_then(Json::as_str), here.cwd)
-                    && dir_key(was) != dir_key(now)
+                    && scope_key(was) != scope_key(now)
                 {
                     view.rejected
                         .push(format!("`{command}` ran in another directory ({was})"));
@@ -442,6 +471,15 @@ pub(crate) fn session_view(records: &[Json], here: &Here<'_>) -> View {
     };
     view.tree_checked = recorded && current.is_some();
     for (kind, (command, tree)) in standing {
+        // A record made on a hashed tree needs the same comparison now. Without it (git failed,
+        // a file is unreadable, the tree outgrew its limits) the run cannot be shown to still
+        // describe this tree, and accepting it would pass exactly the case the check is for.
+        if tree.is_some() && current.is_none() {
+            view.rejected.push(format!(
+                "the working tree could not be compared with the one `{command}` ran on"
+            ));
+            continue;
+        }
         if let (Some(then), Some(now)) = (&tree, &current)
             && then != now
         {

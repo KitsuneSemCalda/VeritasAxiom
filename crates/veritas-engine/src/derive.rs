@@ -45,12 +45,6 @@ fn short(version: &str) -> &str {
 
 pub(crate) fn admissible(model: &Model, store: &Store) -> Admissible {
     let assessment = store.graph.assess(model, &store.ledger);
-    let derived: BTreeSet<&str> = store
-        .graph
-        .justifications()
-        .iter()
-        .map(|j| j.conclusion.as_str())
-        .collect();
     let allowed_verification = column(model, "premise_admissible(V)", "V");
     let inputs: BTreeSet<(String, usize)> = model
         .query("input(P, A)")
@@ -77,38 +71,37 @@ pub(crate) fn admissible(model: &Model, store: &Store) -> Admissible {
             leave_out("stale, contradicted, refuted, or without a standing justification");
             continue;
         }
-        if derived.contains(entity) {
+        // What the engine derived itself is judged by the rules it was derived under. Everything
+        // else, justified by an agent or not, is a leaf and has to be supported on its own: a
+        // `justify` call cannot lend a claim a standing nobody gave it.
+        let made_by_rules = store
+            .graph
+            .justifications()
+            .iter()
+            .any(|j| j.conclusion == entity && j.rule.starts_with("datalog@"));
+        if made_by_rules {
             let current = store
                 .graph
                 .justifications()
                 .iter()
                 .any(|j| j.conclusion == entity && j.rule.starts_with(&here));
-            // A derivation under other rules proves nothing under these; an agent's own
-            // justification is whatever it is and the graph already judges it.
-            let made_by_rules = store
-                .graph
-                .justifications()
-                .iter()
-                .any(|j| j.conclusion == entity && j.rule.starts_with("datalog@"));
-            if made_by_rules && !current {
+            // A derivation under other rules proves nothing under these.
+            if !current {
                 leave_out("derived under another version of the constitution: derive it again");
                 continue;
             }
-            if made_by_rules {
-                out.retained.push((entity.to_owned(), statement.to_owned()));
-                continue;
-            }
-        } else {
-            let verification = store
-                .ledger
-                .state(model, entity, "verification")
-                .unwrap_or_default();
-            if !allowed_verification.contains(&verification) {
-                leave_out(&format!(
-                    "{verification}: attach evidence and verify it first; not treated as false"
-                ));
-                continue;
-            }
+            out.retained.push((entity.to_owned(), statement.to_owned()));
+            continue;
+        }
+        let verification = store
+            .ledger
+            .state(model, entity, "verification")
+            .unwrap_or_default();
+        if !allowed_verification.contains(&verification) {
+            leave_out(&format!(
+                "{verification}: attach evidence and verify it first; not treated as false"
+            ));
+            continue;
         }
         let Ok(atom) = parse_query_atom(statement) else {
             leave_out("not an atom");

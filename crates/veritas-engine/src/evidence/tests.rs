@@ -431,3 +431,121 @@ mod store {
         assert!(dir.path().join("b.jsonl").exists());
     }
 }
+
+#[test]
+fn the_fingerprint_sees_an_edit_when_asked_from_a_subdirectory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub/a.rs"), "one").unwrap();
+    std::fs::write(root.join("top.rs"), "one").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "c"]);
+    let sub = root.join("sub");
+    let before = tree_fingerprint(&sub).unwrap();
+    std::fs::write(root.join("sub/a.rs"), "two").unwrap();
+    assert_ne!(
+        before,
+        tree_fingerprint(&sub).unwrap(),
+        "edit in the subdirectory"
+    );
+    let before = tree_fingerprint(&sub).unwrap();
+    std::fs::write(root.join("top.rs"), "two").unwrap();
+    assert_ne!(
+        before,
+        tree_fingerprint(&sub).unwrap(),
+        "edit above the subdirectory"
+    );
+    // The same tree gives the same hash from the root and from a subdirectory.
+    assert_eq!(tree_fingerprint(&root), tree_fingerprint(&sub));
+}
+
+#[test]
+fn evidence_recorded_on_a_hashed_tree_is_set_aside_when_the_tree_can_no_longer_be_hashed() {
+    // The record has a tree hash; the directory it is asked about is not a work tree any more
+    // (or git fails, or a file is unreadable): the comparison cannot be made, so it is not passed.
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_owned();
+    let record = |tree: Option<&str>| {
+        json!({"k": "evidence", "e": "tests_passed", "cmd": "cargo test", "scope": "full",
+               "cwd": cwd, "at": 1_000, "tree": tree})
+    };
+    let here = Here {
+        cwd: Some(&cwd),
+        constitution: None,
+        now: 1_000,
+    };
+    let hashed = session_view(&[record(Some("abc"))], &here);
+    assert!(hashed.evidence.is_empty(), "{:?}", hashed.evidence);
+    assert!(
+        hashed
+            .rejected
+            .iter()
+            .any(|r| r.contains("could not be compared"))
+    );
+    // A tree that never had a hash keeps the documented behaviour: kept, "not compared".
+    let never = session_view(&[record(None)], &here);
+    assert_eq!(never.evidence["tests_passed"], "cargo test");
+    assert!(!never.tree_checked);
+}
+
+#[test]
+fn trimming_old_evidence_keeps_the_only_record_of_a_kind() {
+    let mut records = vec![
+        json!({"k": "evidence", "e": "lint_passed", "cmd": "cargo clippy", "scope": "full", "at": 900}),
+    ];
+    records.extend((0..MAX_RECORDS).map(|n| {
+        json!({"k": "evidence", "e": "tests_passed", "cmd": format!("t{n}"), "scope": "full", "at": 900})
+    }));
+    let compacted = compact(&records);
+    assert!(compacted.len() <= MAX_RECORDS / 2 + 2);
+    let view = |rs: &[Json]| {
+        session_view(
+            rs,
+            &Here {
+                cwd: None,
+                constitution: None,
+                now: 1_000,
+            },
+        )
+    };
+    assert_eq!(view(&records).evidence, view(&compacted).evidence);
+    assert_eq!(view(&compacted).evidence["lint_passed"], "cargo clippy");
+}
+
+#[test]
+fn a_run_from_a_subdirectory_counts_for_the_same_work_tree_and_another_repository_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::create_dir_all(root.join("crates/foo")).unwrap();
+    std::fs::write(root.join("crates/foo/a.rs"), "x").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "c"]);
+    let other = tempfile::tempdir().unwrap();
+    let other_root = other.path().canonicalize().unwrap();
+    git(&other_root, &["init", "-q"]);
+
+    let sub = root.join("crates/foo");
+    let tree = tree_fingerprint(&sub);
+    let record = json!({"k": "evidence", "e": "tests_passed", "cmd": "cargo test --workspace",
+        "scope": "full", "cwd": sub, "at": 1_000, "tree": tree});
+    let ask = |cwd: &Path| {
+        let cwd = cwd.to_str().unwrap().to_owned();
+        session_view(
+            std::slice::from_ref(&record),
+            &Here {
+                cwd: Some(&cwd),
+                constitution: None,
+                now: 1_000,
+            },
+        )
+    };
+    // The server starts at the repository root, the agent ran tests from a subdirectory.
+    assert_eq!(
+        ask(&root).evidence["tests_passed"],
+        "cargo test --workspace"
+    );
+    assert!(ask(&other_root).evidence.is_empty());
+}

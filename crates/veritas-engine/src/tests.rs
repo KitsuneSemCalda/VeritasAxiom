@@ -887,6 +887,13 @@ async fn decide_understands_the_names_an_agent_uses() {
     );
     let unhinted = decided(&server, decide_args(None, &["frobnicate"])).await;
     assert_eq!(unhinted["did_you_mean"], json!({}));
+    // A name that is not a plain lowercase symbol would parse as a variable (or not parse) and
+    // match every hint: it gets none, and still asks.
+    for odd in ["Publish", "_x", "a-b", "push)"] {
+        let body = decided(&server, decide_args(None, &[odd])).await;
+        assert_eq!(body["did_you_mean"], json!({}), "{odd}");
+        assert_ne!(body["decision"], "allow", "{odd}");
+    }
 }
 
 /// A claim cannot clear a check that needs a witness, and the answer says so: which origins count.

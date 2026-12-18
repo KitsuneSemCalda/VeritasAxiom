@@ -353,3 +353,40 @@ fn a_conclusion_made_under_other_rules_is_not_reused_until_derived_again() {
     let again = derive(&mut server, "affected(X)");
     assert_eq!(facts(&again).len(), 3);
 }
+
+/// An agent's own `justify` must not launder a claim nobody supported into a premise: whatever the
+/// engine did not derive itself has to be at least `supported`, however it was justified.
+#[test]
+fn a_justification_the_agent_wrote_does_not_make_an_unsupported_claim_a_premise() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    // `k0` is declared and nothing more; `k1` carries a statement and is "justified" by k0.
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "k0", "kind": "claim"}),
+    );
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "k1", "kind": "claim", "statement": "depends_on(z, c)"}),
+    );
+    call(
+        &mut server,
+        json!({"op": "justify", "id": "j1", "conclusion": "k1", "premises": ["k0"], "rule": "because"}),
+    );
+    let premises = call(&mut server, json!({"op": "premises"}));
+    let admitted: Vec<&str> = premises["admissible"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["entity"].as_str().unwrap())
+        .collect();
+    assert!(!admitted.contains(&"k1"), "{premises}");
+    assert!(
+        premises["excluded"].to_string().contains("k1"),
+        "{premises}"
+    );
+    // And the conclusion built on it does not appear.
+    let answer = derive(&mut server, "affected(X)");
+    assert!(!facts(&answer).iter().any(|f| f.contains('z')), "{answer}");
+}

@@ -1,0 +1,385 @@
+//! Truth maintenance over the epistemic ledger.
+//!
+//! A conclusion rests on one or more justifications; a justification is a set of premises. A
+//! conclusion is *supported* while at least one of its justifications has every premise valid, and
+//! *valid* when it is also not stale, refuted or contradicted in the ledger. A premise with no
+//! justification of its own is valid while the ledger has nothing against it.
+//!
+//! Valid means "nothing has invalidated it", not "true": an entity nobody ever examined is valid
+//! here, and an entity absent from the graph is `Unknown`, never `false`. Support is the least
+//! fixpoint from the premises up, so a ring of conclusions that justify each other holds nothing
+//! up (the usual circular-support error).
+//!
+//! No IO, and nothing here chooses a state: the effect of lost support and of a conflict are
+//! `invalidation_effect/2` and `conflict_effect/2` in the constitution, and each is applied
+//! through [`Ledger::apply`], so it is a recorded, allowed step like any other.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use veritas_infer::Model;
+
+use crate::decide::column;
+use crate::epistemic::{Ledger, Record, Refusal, Request};
+
+/// Most justifications and conflicts a graph holds.
+pub const MAX_EDGES: usize = 10_000;
+
+/// One way a conclusion can be justified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Justification {
+    /// Its name, unique in the graph.
+    pub id: String,
+    /// What it supports.
+    pub conclusion: String,
+    /// What it rests on: evidence, claims, rules, axioms or other conclusions.
+    pub premises: Vec<String>,
+    /// The rule or procedure that connects them.
+    pub rule: String,
+}
+
+/// Two entities that cannot both stand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    /// Its name, unique in the graph.
+    pub id: String,
+    /// One side.
+    pub a: String,
+    /// The other.
+    pub b: String,
+}
+
+/// What can be said about an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// Not in the graph: nothing is known, which is not a finding that it is false.
+    Unknown,
+    /// In the graph and valid.
+    Valid,
+    /// In the graph and not valid.
+    Invalid,
+}
+
+/// The dependency graph.
+#[derive(Debug, Default, Clone)]
+pub struct Graph {
+    kinds: BTreeMap<String, String>,
+    justifications: Vec<Justification>,
+    conflicts: Vec<Conflict>,
+}
+
+/// What a state of the ledger means for the graph.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Assessment {
+    /// Every entity in the graph that is valid.
+    pub valid: BTreeSet<String>,
+    /// Derived entities the ledger still calls fine but that no justification supports.
+    pub unsupported: BTreeSet<String>,
+    /// Conflicts whose two sides are both valid.
+    pub open_conflicts: Vec<String>,
+}
+
+/// The effect a change would have, before it is made.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Consequences {
+    /// Entities that stop being valid.
+    pub lost: BTreeSet<String>,
+    /// Derived entities that lost a justification and are still supported by another.
+    pub kept: BTreeSet<String>,
+    /// Conflicts that become open.
+    pub conflicts: Vec<String>,
+}
+
+fn name_ok(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
+}
+
+impl Graph {
+    /// An empty graph.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Say what kind an entity is. An entity can be declared again only with the same kind.
+    ///
+    /// # Errors
+    /// [`Refusal::Unknown`] for a bad name or a different kind than before.
+    pub fn declare(&mut self, entity: &str, kind: &str) -> Result<(), Refusal> {
+        if !name_ok(entity) || !name_ok(kind) {
+            return Err(Refusal::Unknown(
+                "a name is empty, long or has a control character".into(),
+            ));
+        }
+        match self.kinds.get(entity) {
+            Some(old) if old != kind => Err(Refusal::Unknown(format!(
+                "{entity} is a {old}, not a {kind}"
+            ))),
+            _ => {
+                self.kinds.insert(entity.to_owned(), kind.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// Add a justification. The conclusion and every premise must be declared.
+    ///
+    /// # Errors
+    /// [`Refusal`] for an undeclared entity, a repeated id, no premises, a conclusion that is its
+    /// own premise, or too many edges.
+    pub fn justify(&mut self, j: Justification) -> Result<(), Refusal> {
+        if !name_ok(&j.id) || j.rule.trim().is_empty() {
+            return Err(Refusal::Missing("an id and a rule".into()));
+        }
+        if j.premises.is_empty() {
+            return Err(Refusal::Missing(format!(
+                "{} has no premises: that is an assertion, not a justification",
+                j.id
+            )));
+        }
+        if self.justifications.iter().any(|x| x.id == j.id) {
+            return Err(Refusal::Unknown(format!(
+                "{} is already a justification",
+                j.id
+            )));
+        }
+        for e in j.premises.iter().chain([&j.conclusion]) {
+            if !self.kinds.contains_key(e) {
+                return Err(Refusal::Unknown(format!("{e} was never declared")));
+            }
+        }
+        if j.premises.contains(&j.conclusion) {
+            return Err(Refusal::Unknown(format!(
+                "{} supports itself",
+                j.conclusion
+            )));
+        }
+        if self.justifications.len() + self.conflicts.len() >= MAX_EDGES {
+            return Err(Refusal::Unknown(format!("more than {MAX_EDGES} edges")));
+        }
+        self.justifications.push(j);
+        Ok(())
+    }
+
+    /// Say that two entities cannot both stand.
+    ///
+    /// # Errors
+    /// [`Refusal`] for an undeclared entity, a repeated id, the same entity twice or too many edges.
+    pub fn conflict(&mut self, c: Conflict) -> Result<(), Refusal> {
+        if !name_ok(&c.id) || c.a == c.b {
+            return Err(Refusal::Unknown(
+                "a conflict needs an id and two different entities".into(),
+            ));
+        }
+        if self.conflicts.iter().any(|x| x.id == c.id) {
+            return Err(Refusal::Unknown(format!("{} is already a conflict", c.id)));
+        }
+        for e in [&c.a, &c.b] {
+            if !self.kinds.contains_key(e) {
+                return Err(Refusal::Unknown(format!("{e} was never declared")));
+            }
+        }
+        if self.justifications.len() + self.conflicts.len() >= MAX_EDGES {
+            return Err(Refusal::Unknown(format!("more than {MAX_EDGES} edges")));
+        }
+        self.conflicts.push(c);
+        Ok(())
+    }
+
+    /// What the graph says about one entity under a ledger.
+    #[must_use]
+    pub fn support(&self, model: &Model, ledger: &Ledger, entity: &str) -> Support {
+        if !self.kinds.contains_key(entity) {
+            return Support::Unknown;
+        }
+        if self.assess(model, ledger).valid.contains(entity) {
+            Support::Valid
+        } else {
+            Support::Invalid
+        }
+    }
+
+    /// Whether the ledger has nothing against an entity on its own.
+    fn clean(model: &Model, ledger: &Ledger, entity: &str) -> bool {
+        let at = |axis| ledger.state(model, entity, axis);
+        at("standing").as_deref() == Some("open") && at("freshness").as_deref() == Some("current")
+    }
+
+    /// Compute validity from the ledger: least fixpoint from the premises up.
+    #[must_use]
+    pub fn assess(&self, model: &Model, ledger: &Ledger) -> Assessment {
+        let derived: BTreeSet<&str> = self
+            .justifications
+            .iter()
+            .map(|j| j.conclusion.as_str())
+            .collect();
+        let clean: BTreeMap<&str, bool> = self
+            .kinds
+            .keys()
+            .map(|e| (e.as_str(), Self::clean(model, ledger, e)))
+            .collect();
+        let mut valid: BTreeSet<&str> = clean
+            .iter()
+            .filter(|(e, ok)| **ok && !derived.contains(**e))
+            .map(|(e, _)| *e)
+            .collect();
+        loop {
+            let before = valid.len();
+            for j in &self.justifications {
+                let c = j.conclusion.as_str();
+                if !valid.contains(c)
+                    && clean[c]
+                    && j.premises.iter().all(|p| valid.contains(p.as_str()))
+                {
+                    valid.insert(c);
+                }
+            }
+            if valid.len() == before {
+                break;
+            }
+        }
+        let unsupported = derived
+            .iter()
+            .filter(|c| clean[**c] && !valid.contains(**c))
+            .map(|c| (*c).to_owned())
+            .collect();
+        let open_conflicts = self
+            .conflicts
+            .iter()
+            .filter(|c| valid.contains(c.a.as_str()) && valid.contains(c.b.as_str()))
+            .map(|c| c.id.clone())
+            .collect();
+        Assessment {
+            valid: valid.into_iter().map(str::to_owned).collect(),
+            unsupported,
+            open_conflicts,
+        }
+    }
+
+    /// What a step would do, without doing it.
+    ///
+    /// # Errors
+    /// The refusal the ledger would give for the step itself.
+    pub fn what_if(
+        &self,
+        model: &Model,
+        ledger: &Ledger,
+        request: Request,
+    ) -> Result<Consequences, Refusal> {
+        let before = self.assess(model, ledger);
+        let mut trial = ledger.clone();
+        trial.apply(model, "what-if", request.clone())?;
+        let after = self.assess(model, &trial);
+        let lost: BTreeSet<String> = before.valid.difference(&after.valid).cloned().collect();
+        // A derived entity that had a justification using something now lost, and is still valid.
+        let kept = self
+            .justifications
+            .iter()
+            .filter(|j| {
+                j.premises.iter().any(|p| lost.contains(p)) && after.valid.contains(&j.conclusion)
+            })
+            .map(|j| j.conclusion.clone())
+            .collect();
+        let conflicts = after
+            .open_conflicts
+            .into_iter()
+            .filter(|c| !before.open_conflicts.contains(c))
+            .collect();
+        Ok(Consequences {
+            lost,
+            kept,
+            conflicts,
+        })
+    }
+
+    /// Record, through the ledger, what the current state implies: a derived entity with no
+    /// support goes stale, and both sides of a conflict between valid entities are contradicted.
+    /// Repeats until nothing more follows. Returns the records added.
+    ///
+    /// # Errors
+    /// The refusal of the ledger if the constitution does not declare or allow an effect.
+    pub fn maintain(
+        &self,
+        model: &Model,
+        constitution: &str,
+        ledger: &mut Ledger,
+    ) -> Result<Vec<Record>, Refusal> {
+        let effect = |pred: &str, axis: &str| {
+            column(model, &format!("{pred}({axis}, V)"), "V")
+                .into_iter()
+                .next()
+        };
+        let (Some(stale), Some(contradicted)) = (
+            effect("invalidation_effect", "freshness"),
+            effect("conflict_effect", "standing"),
+        ) else {
+            return Err(Refusal::Missing(
+                "invalidation_effect and conflict_effect".into(),
+            ));
+        };
+        let mut added = Vec::new();
+        for _ in 0..=self.kinds.len() {
+            let report = self.assess(model, ledger);
+            let mut requests = Vec::new();
+            for entity in &report.unsupported {
+                let lost: Vec<String> = self
+                    .justifications
+                    .iter()
+                    .filter(|j| &j.conclusion == entity)
+                    .flat_map(|j| j.premises.iter())
+                    .filter(|p| !report.valid.contains(*p))
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                requests.push(self.request(
+                    entity,
+                    "freshness",
+                    &stale,
+                    lost,
+                    "no justification has every premise valid",
+                ));
+            }
+            for id in &report.open_conflicts {
+                if let Some(c) = self.conflicts.iter().find(|c| &c.id == id) {
+                    for side in [&c.a, &c.b] {
+                        requests.push(self.request(
+                            side,
+                            "standing",
+                            &contradicted,
+                            vec![c.id.clone()],
+                            "two valid entities conflict",
+                        ));
+                    }
+                }
+            }
+            if requests.is_empty() {
+                break;
+            }
+            for request in requests {
+                added.push(ledger.apply(model, constitution, request)?.clone());
+            }
+        }
+        Ok(added)
+    }
+
+    fn request(
+        &self,
+        entity: &str,
+        axis: &str,
+        to: &str,
+        evidence: Vec<String>,
+        why: &str,
+    ) -> Request {
+        Request {
+            entity: entity.to_owned(),
+            kind: self.kinds.get(entity).cloned().unwrap_or_default(),
+            axis: axis.to_owned(),
+            to: to.to_owned(),
+            rule: "truth_maintenance".to_owned(),
+            evidence,
+            origin: "computed".to_owned(),
+            authority: None,
+            justification: why.to_owned(),
+        }
+    }
+}

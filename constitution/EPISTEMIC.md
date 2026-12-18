@@ -103,6 +103,11 @@ initial_state(verification, unknown).
 initial_state(standing, open).
 initial_state(freshness, current).
 
+% What the system does by itself when support is lost or two valid things conflict. Both are
+% steps declared above; nothing else is done without a caller, and nothing is promoted.
+invalidation_effect(freshness, stale).
+conflict_effect(standing, contradicted).
+
 % The step that confers `verified` is the only one that asks for a trusted origin.
 step_needs_trusted_origin(verification, supported, verified).
 
@@ -133,6 +138,8 @@ typed(standing_step, 2, standing).
 typed(freshness_step, 1, freshness).
 typed(freshness_step, 2, freshness).
 
+refers(invalidation_effect, 2, freshness_step, 2).
+refers(conflict_effect, 2, standing_step, 2).
 grid3(epistemic_state, verification, standing, freshness).
 partition(trusted_origin, never_trusted, provenance).
 acyclic(verification_step, 1, 2).

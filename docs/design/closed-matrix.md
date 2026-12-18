@@ -1,6 +1,6 @@
 # Closed matrices (design and status)
 
-Status: increments 1 to 4 are implemented on `feat/closed-matrix`; 5 to 7 are not started.
+Status: increments 1 to 5 are implemented on `feat/closed-matrix`; 6 and 7 are not started.
 Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
 constitution, never here.
 
@@ -200,3 +200,32 @@ Limits:
 - `authority` is carried and stored but no step requires one yet.
 - `kind` restrictions (only a conclusion or proof can be derived; `basis` is not on the ledger)
   are declared, not enforced.
+
+## Increment 5: dependencies and truth maintenance
+
+`truth.rs` (no IO). A `Graph` holds declared entities (name and kind), justifications (a conclusion,
+the premises it rests on, the rule) and conflicts (two entities that cannot both stand).
+
+- An entity is *valid* when the ledger has nothing against it (standing open, freshness current)
+  and, if it has justifications, at least one has every premise valid. Computed as a least
+  fixpoint from the premises up, so conclusions that only justify each other hold nothing up.
+- Valid is not true: an entity nobody examined is valid, and an entity not in the graph is
+  `Unknown`, never `Invalid`. The closed-world reading is confined to the control vocabulary.
+- `what_if` applies a step to a copy of the ledger and reports what would be lost, what would be
+  kept by another justification, and which conflicts would open. `maintain` records the
+  consequences through the ledger: an unsupported conclusion gets the step named by
+  `invalidation_effect` (freshness to stale), both sides of a conflict between valid entities get
+  `conflict_effect` (standing to contradicted), with origin `computed`, rule `truth_maintenance` and the
+  lost premises or the conflict id as evidence. Repeated until nothing follows; a second call adds
+  nothing. Both effects must be steps the constitution declares (`refers` checks it at load).
+- Nothing is promoted and nothing is un-staled: revalidation stays an explicit step.
+
+Verified by: five scenario tests (chain, alternative justification kept, ring, unknown, conflict),
+`a_justification_needs_every_premise`, and a property test against a recursive reference over random
+acyclic graphs and random stale sets (it also checks idempotence and replay). Replacing `all` by
+`any` in the fixpoint fails both the property and the conjunction test.
+
+Limits: the cost of an assessment is O(entities x justifications) per fixpoint round, recomputed on
+every call; that is fine for the sizes the 10,000-edge cap allows and is not measured beyond that.
+Nothing stores a graph or exposes it yet (increment 6). Reevaluation of a stale conclusion when its
+premises become valid again is not automatic.

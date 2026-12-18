@@ -14,6 +14,7 @@ mod hook;
 mod matrix;
 mod options;
 mod shell;
+mod truth;
 
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use thiserror::Error;
+pub use truth::{Assessment, Conflict, Consequences, Graph, Justification, Support};
 use veritas_classify::{Classifier, ClassifyError, Report, Thresholds, Verdict};
 use veritas_constitution::Constitution;
 use veritas_infer::{Basis, InferError, Limits, Model, Program, ProofGraph, TaskFact};

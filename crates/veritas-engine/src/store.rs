@@ -40,6 +40,8 @@ pub struct Store {
     /// The fingerprint of the constitution steps are recorded under.
     pub version: String,
     file: Option<PathBuf>,
+    /// Held for as long as the store lives; the operating system releases it on exit.
+    _lock: Option<std::sync::Arc<std::fs::File>>,
 }
 
 impl Store {
@@ -51,6 +53,7 @@ impl Store {
             graph: Graph::new(),
             version,
             file: None,
+            _lock: None,
         }
     }
 
@@ -60,11 +63,22 @@ impl Store {
     /// A message when the file cannot be read or does not replay.
     pub fn open(model: &Model, version: String, dir: &Path) -> Result<Self, String> {
         let file = dir.join("epistemic.jsonl");
+        // One writer: two servers appending to one chain would break it for both.
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("epistemic.lock"))
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        lock.try_lock()
+            .map_err(|_| format!("{} is in use by another veritas-engine", dir.display()))?;
         let mut store = Self {
             ledger: Ledger::new(),
             graph: Graph::new(),
             version,
             file: Some(file.clone()),
+            _lock: Some(std::sync::Arc::new(lock)),
         };
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

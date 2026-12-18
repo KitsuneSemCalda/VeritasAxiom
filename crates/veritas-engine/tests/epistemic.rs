@@ -218,7 +218,7 @@ fn the_axes_are_independent_and_a_contradiction_stays_visible() {
             .apply(
                 &model,
                 &version,
-                step("c1", "standing", "open", "human", &["e"])
+                step("c1", "standing", "open", "independent", &["e"])
             )
             .is_err()
     );
@@ -226,7 +226,7 @@ fn the_axes_are_independent_and_a_contradiction_stays_visible() {
         .apply(
             &model,
             &version,
-            step("c1", "standing", "refuted", "human", &["e3"]),
+            step("c1", "standing", "refuted", "independent", &["e3"]),
         )
         .unwrap();
     // Staleness can be cleared: revalidation is a cycle by design.
@@ -406,4 +406,31 @@ proptest! {
             }
         }
     }
+}
+
+/// A human origin names who answers for it; the agent's calls never carry one.
+#[test]
+fn a_human_origin_needs_an_authority() {
+    let (model, version) = load();
+    let mut ledger = Ledger::new();
+    for to in ["unverified", "supported"] {
+        ledger
+            .apply(
+                &model,
+                &version,
+                step("c1", "verification", to, "agent_declared", &["e"]),
+            )
+            .unwrap();
+    }
+    for authority in [None, Some(String::new()), Some("  ".to_owned())] {
+        let mut request = step("c1", "verification", "verified", "human", &["e"]);
+        request.authority = authority;
+        assert!(
+            matches!(ledger.apply(&model, &version, request), Err(Refusal::Missing(ref w)) if w.contains("authority"))
+        );
+    }
+    let mut request = step("c1", "verification", "verified", "human", &["e"]);
+    request.authority = Some("the owner".into());
+    let record = ledger.apply(&model, &version, request).unwrap();
+    assert_eq!(record.request.authority.as_deref(), Some("the owner"));
 }

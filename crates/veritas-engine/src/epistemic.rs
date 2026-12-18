@@ -259,6 +259,14 @@ impl Ledger {
         if holds(model, &step("step_needs_evidence")) && r.evidence.is_empty() {
             return Err(Refusal::Missing(format!("evidence for {from} to {}", r.to)));
         }
+        if holds(model, &format!("origin_needs_authority({})", r.origin))
+            && r.authority.as_deref().is_none_or(|a| a.trim().is_empty())
+        {
+            return Err(Refusal::Missing(format!(
+                "an authority for origin {}",
+                r.origin
+            )));
+        }
         if holds(model, &step("step_needs_trusted_origin"))
             && !holds(model, &format!("trusted_origin({})", r.origin))
         {

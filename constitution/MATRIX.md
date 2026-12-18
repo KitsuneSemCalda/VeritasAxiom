@@ -91,6 +91,11 @@ refers(absolute_block, 1, action_risk, 1).
 refers(required_check, 1, action_risk, 1).
 refers2(check_stage, 1, 2, required_check, 1, 2).
 
+typed(action_alias, 2, action).
+key1(action_alias, 1).
+refers(action_alias, 2, action_risk, 1).
+forbidden(shadowed_alias).
+
 typed(check_accepts, 1, check).
 typed(check_accepts, 2, provenance).
 total(check_accepts, 1, check).

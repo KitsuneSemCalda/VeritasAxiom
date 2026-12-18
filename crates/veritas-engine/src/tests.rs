@@ -853,12 +853,44 @@ fn calc_results_become_safe_datalog_constants() {
 #[tokio::test]
 async fn decide_names_the_known_actions_when_one_is_unknown() {
     let server = reference();
-    let body = decided(&server, decide_args(None, &["git_commit", "push"])).await;
+    let body = decided(&server, decide_args(None, &["publish_it", "push"])).await;
     assert_eq!(body["decision"], "ask_human");
-    assert_eq!(body["unknown_actions"], json!(["git_commit"]));
+    assert_eq!(body["unknown_actions"], json!(["publish_it"]));
     let known = body["known_actions"].as_array().unwrap();
     assert!(known.contains(&json!("push")) && known.contains(&json!("edit_source")));
     let fine = decided(&server, decide_args(None, &["edit_source"])).await;
     assert_eq!(fine["unknown_actions"], json!([]));
     assert!(fine["known_actions"].is_null());
+}
+
+/// `commit` means `edit_source` and gets its answer; a guess that is not listed still asks.
+#[tokio::test]
+async fn decide_understands_the_names_an_agent_uses() {
+    let server = reference();
+    let body = decided(&server, decide_args(None, &["commit", "git_push"])).await;
+    assert_eq!(
+        body["aliased"],
+        json!([{"requested": "commit", "as": "edit_source"}, {"requested": "git_push", "as": "push"}])
+    );
+    assert_eq!(body["unknown_actions"], json!([]));
+    // The alias carries the checks of the action it names: a push is blocked until the tests ran.
+    assert_eq!(body["decision"], "blocked_pending");
+    let same = decided(&server, decide_args(None, &["edit_source", "push"])).await;
+    assert_eq!(same["decision"], body["decision"]);
+    assert_eq!(same["required_checks"], body["required_checks"]);
+    let guess = decided(&server, decide_args(None, &["publish"])).await;
+    assert_eq!(guess["decision"], "ask_human");
+}
+
+/// A claim cannot clear a check that needs a witness, and the answer says so: which origins count.
+#[tokio::test]
+async fn decide_says_which_origins_can_satisfy_an_owed_check() {
+    let server = reference();
+    let body = decided(&server, decide_args(None, &["push", "deploy"])).await;
+    assert_eq!(
+        body["required_checks"]["accepted_origins"],
+        json!({"business_day": ["computed"], "tests_passed": ["observed"]})
+    );
+    let none = decided(&server, decide_args(None, &["read_files"])).await;
+    assert_eq!(none["required_checks"]["accepted_origins"], json!({}));
 }

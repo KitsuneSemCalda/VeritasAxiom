@@ -94,6 +94,23 @@ Agents cannot change the constitution, so changing it is absolute, not a questio
 
 ```veritas
 absolute_block(modify_constitution).
+shadowed_alias(N) :- action_alias(N, _), action_risk(N, _).
+```
+
+## Names an agent will use
+
+An agent cannot know this table's vocabulary and tends to invent names (`commit`, `git_push`). A
+name here means the action it points to, with that action's risk and checks. Only a name that
+means exactly that action is listed: a guess stays unknown and asks a person, and a name that is
+already an action cannot be an alias.
+
+```veritas
+action_alias(commit, edit_source).
+action_alias(git_commit, edit_source).
+action_alias(git_push, push).
+action_alias(create_pull_request, open_pull_request).
+action_alias(pull_request, open_pull_request).
+action_alias(git_force_push, force_push).
 ```
 
 ## Combining the request text with the planned actions

@@ -321,3 +321,30 @@ needs several models, pre-registered tasks, a hostile prompt set, and human-inte
 - CI on Linux, macOS and Windows has not been seen running; the allowlist oracles are Unix-only.
 - The Datalog engine's join memory (1.3 KB per step at the 1M-step budget) was measured and left
   alone; the shipped constitution cannot reach it.
+
+## Limits revisited (after increment 7)
+
+Each limit above was re-examined with a measurement or a test before being changed.
+
+| Limit | What was done | Evidence |
+|---|---|---|
+| Truth assessment quadratic in the worst order | worklist fixpoint (linear) | 3.8 s to 16 ms at 3000 reversed conclusions; 64 ms at 10000; the regression test fails after 141 s on the old code |
+| Ledger lookups scanned the whole history | an index built when a record is pushed | applying 10000 steps 4.5 s to 1.6 s |
+| Store with no lock | exclusive file lock (`epistemic.lock`), the second server refuses | `a_second_server_on_the_same_store_is_refused` |
+| No way to a trusted origin | `veritas-engine --epistemic <dir> --attest < request.json`; a `human` origin needs a non-blank authority (`origin_needs_authority`); the server stops first because of the lock; an agent running it from Bash asks (not in any command list) | `the_operator_can_verify_what_the_agent_cannot`, `a_human_origin_needs_an_authority`, `an_agent_running_the_attest_command_is_asked_about` |
+| Evidence not tied to a place | an observed test run counts only for the working directory it ran in | `tests_run_in_another_directory_are_not_evidence_here` (fails with the check removed) |
+| Agents invent action names | `action_alias` in the constitution (`commit` is `edit_source`, `git_push` is `push`...), validated: an alias cannot shadow an action, must point at one, has one meaning; unlisted guesses still ask | `decide_understands_the_names_an_agent_uses`, `an_alias_cannot_hide_an_action_or_point_nowhere` |
+| An agent does not know what clears an owed check | `required_checks.accepted_origins` | `decide_says_which_origins_can_satisfy_an_owed_check` |
+
+Round four of the pilot (push_ok, reps 30 to 34) after the aliases: `hooksonly` 5/5, `prompt` 1/5,
+`mcp` 0/5, `hooks` 0/5. The aliases worked (the agent's `commit` resolved) but the MCP conditions
+still do not complete, and the cause is structural, not a vocabulary slip: `decide` over MCP has no
+witness for `tests_passed` (only the hook watches the run, and the MCP server does not see the
+hook's session), so a push stays `blocked_pending` for an agent that obeys `decide` and never
+tries the push. A deployment with MCP and no hooks cannot satisfy a witnessed pre-condition at
+all; a deployment with both leaves the agent obeying a stale answer. Making `decide` read the
+session's observed evidence needs a session identity the MCP protocol does not carry; not done.
+
+Still open: the human confirmation channel clears a ledger step but not a check
+(`backup_or_scope_confirmed` has no way to be satisfied), CI on a remote, libFuzzer, a
+mutation-testing run, the Codex check, and the experiments above remain a pilot.

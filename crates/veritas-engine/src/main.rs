@@ -26,10 +26,11 @@ struct Args {
     state: Option<PathBuf>,
     epistemic: Option<PathBuf>,
     check: bool,
+    attest: bool,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir>] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
+[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -39,10 +40,15 @@ fn parse_args() -> Result<Args, String> {
     let mut state = None;
     let mut epistemic = None;
     let mut check = false;
+    let mut attest = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--check" {
             check = true;
+            continue;
+        }
+        if flag == "--attest" {
+            attest = true;
             continue;
         }
         let value = args
@@ -60,13 +66,16 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [eval.is_some(), hook.is_some(), check]
+    if [eval.is_some(), hook.is_some(), check, attest]
         .iter()
         .filter(|on| **on)
         .count()
         > 1
     {
-        return Err("`--check`, `--eval` and `--hook` cannot be combined".to_owned());
+        return Err("`--check`, `--eval`, `--hook` and `--attest` cannot be combined".to_owned());
+    }
+    if attest && epistemic.is_none() {
+        return Err("`--attest` needs `--epistemic <dir>`".to_owned());
     }
     match (constitution, manifest) {
         (Some(constitution), Some(manifest)) => Ok(Args {
@@ -77,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
             state,
             epistemic,
             check,
+            attest,
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -132,6 +142,33 @@ fn run_hook(event: Event, server: &EngineServer, args: &Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The operator's channel for an origin an agent cannot claim: one request as JSON on stdin, the
+/// record on stdout. The server must not be running on the same store (the lock says so).
+fn run_attest(server: &EngineServer) -> ExitCode {
+    let mut raw = String::new();
+    if let Err(error) = std::io::stdin().take(65_536).read_to_string(&mut raw) {
+        eprintln!("veritas-engine: {error}");
+        return ExitCode::from(2);
+    }
+    let request: veritas_engine::Request = match serde_json::from_str(&raw) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("veritas-engine: not a request: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    match server.attest(request) {
+        Ok(record) => {
+            println!("{}", serde_json::to_string(&record).unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: refused: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = match parse_args() {
@@ -166,6 +203,9 @@ async fn main() -> ExitCode {
         Ok(server) => server,
         Err(error) => return refuse(&args, &format!("epistemic state: {error}")),
     };
+    if args.attest {
+        return run_attest(&server);
+    }
     if let Some(event) = args.hook {
         return run_hook(event, &server, &args);
     }

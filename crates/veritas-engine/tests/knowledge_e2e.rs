@@ -217,3 +217,83 @@ fn without_a_directory_the_state_lives_only_for_the_session() {
     );
     assert_eq!(out["persisted"], false);
 }
+
+/// Two servers on one store would interleave appends and break the chain for both: the second one
+/// refuses, and starts again once the first is gone.
+#[test]
+fn a_second_server_on_the_same_store_is_refused() {
+    let site = site();
+    let first = Server::start(EXE, &site.args);
+    let (code, _out, err) = run_to_exit(EXE, &site.args);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("in use by another veritas-engine"), "{err}");
+    drop(first);
+    assert!(Server::start(EXE, &site.args).alive());
+}
+
+fn attest(site: &Site, request: Value) -> (Option<i32>, String, String) {
+    let mut args = site.args.clone();
+    args.push("--attest".into());
+    let mut child = std::process::Command::new(EXE)
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        request.to_string().as_bytes(),
+    )
+    .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The one way to a trusted origin: the operator, on the command line, naming who answers for it.
+#[test]
+fn the_operator_can_verify_what_the_agent_cannot() {
+    let site = site();
+    {
+        let mut server = Server::start(EXE, &site.args);
+        for to in ["unverified", "supported"] {
+            call(
+                &mut server,
+                json!({"op": "step", "entity": "c1", "kind": "claim", "axis": "verification",
+                "to": to, "rule": "r", "evidence": ["e"], "justification": "j"}),
+            );
+        }
+        // While the server runs, the store is locked: the operator stops it first.
+        let (code, _, err) = attest(&site, json!({}));
+        assert_ne!(code, Some(0), "{err}");
+    }
+    let verify = |origin: &str, authority: Value| {
+        json!({"entity": "c1", "kind": "claim", "axis": "verification",
+        "to": "verified", "rule": "audit", "evidence": ["e"], "origin": origin, "authority": authority,
+        "justification": "reproduced the run"})
+    };
+    for (label, request) in [
+        ("no authority", verify("human", Value::Null)),
+        ("blank authority", verify("human", json!("  "))),
+        ("the agent's word", verify("agent_declared", json!("me"))),
+        ("not a request", json!({"entity": 3})),
+    ] {
+        let (code, _, err) = attest(&site, request);
+        assert_ne!(code, Some(0), "{label}: {err}");
+    }
+    let (code, out, err) = attest(&site, verify("human", json!("arthur")));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        out.contains("\"origin\":\"human\"") && out.contains("\"authority\":\"arthur\""),
+        "{out}"
+    );
+
+    let mut server = Server::start(EXE, &site.args);
+    let state = call(&mut server, json!({"op": "state", "entity": "c1"}));
+    assert_eq!(state["label"], "verified");
+    assert_eq!(state["history"][2]["origin"], "human");
+}

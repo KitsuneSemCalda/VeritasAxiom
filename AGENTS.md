@@ -210,6 +210,11 @@ seen running on a remote.
   `src/options/tests.rs` has an oracle that runs the real `sort`, `uniq`, `sed` and `rg`: a command
   line the allowlist accepts must create no file and run nothing (it skips a program that is not
   installed, and fails if it executed fewer than 30 accepted lines).
+- `crates/veritas-engine/tests/{epistemic,truth,knowledge_e2e}.rs` cover the epistemic ledger, truth
+  maintenance (against a recursive reference) and the `knowledge` tool with the real binary
+  (persistence, a damaged file, a second server, the operator's `--attest`). The constitution's
+  matrices are checked at load (`matrix.rs`) and by `veritas-engine --check`; change a table in
+  `constitution/` and `tests/reference_constitution.rs` says what you changed.
 - `fuzz/` holds `cargo-fuzz` targets (nightly, Linux or macOS, outside the workspace):
   `cargo +nightly fuzz run <target>` from the repository root. `.github/workflows/fuzz.yml` runs each
   target for a short time on pull requests. Seed inputs are in `fuzz/corpus/`.

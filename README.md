@@ -86,6 +86,10 @@ evidence and conclusions: what each is, what it rests on, what a change would in
 owed. What an agent says there is recorded as its own word and can never make something
 `verified`.
 
+The operator reaches the trusted origins with `veritas-engine ... --epistemic <dir> --attest <
+request.json` (stop the server first; the store is locked while one runs). A `human` origin has to
+name who answers for it. An agent cannot do this over MCP.
+
 `veritas-engine --check` loads the constitution, validates the closed matrices it declares in
 `constitution/MATRIX.md` (finite domains, a total order of outcomes, no conflicting or missing
 rows) and enumerates every action with every subset of the evidence it owes. Run it before

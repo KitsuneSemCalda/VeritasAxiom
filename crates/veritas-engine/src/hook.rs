@@ -514,7 +514,10 @@ fn read_records(dir: &Path, session: &str) -> Vec<Json> {
 }
 
 /// What happened in a session: the action classes seen, and the evidence still standing.
-fn session_view(records: &[Json]) -> (BTreeSet<String>, BTreeMap<String, String>) {
+fn session_view(
+    records: &[Json],
+    cwd: Option<&str>,
+) -> (BTreeSet<String>, BTreeMap<String, String>) {
     let mut actions = BTreeSet::new();
     let mut evidence = BTreeMap::new();
     for record in records {
@@ -528,6 +531,15 @@ fn session_view(records: &[Json]) -> (BTreeSet<String>, BTreeMap<String, String>
                 }
             }
             Some("evidence") => {
+                // A test run in another directory (another worktree, another project) says
+                // nothing about this one.
+                let elsewhere = matches!(
+                    (record.get("cwd").and_then(Json::as_str), cwd),
+                    (Some(was), Some(now)) if was != now
+                );
+                if elsewhere {
+                    continue;
+                }
                 if let (Some(kind), Some(command)) = (
                     record.get("e").and_then(Json::as_str),
                     record.get("cmd").and_then(Json::as_str),
@@ -688,7 +700,10 @@ impl Hook<'_> {
         else {
             return Vec::new();
         };
-        let (_, evidence) = session_view(&read_records(state, session));
+        let (_, evidence) = session_view(
+            &read_records(state, session),
+            payload.get("cwd").and_then(Json::as_str),
+        );
         evidence
             .keys()
             .filter_map(|kind| {
@@ -716,7 +731,7 @@ impl Hook<'_> {
             append(
                 state,
                 session,
-                &json!({"k": "evidence", "e": kind, "cmd": shown}),
+                &json!({"k": "evidence", "e": kind, "cmd": shown, "cwd": payload.get("cwd").and_then(Json::as_str)}),
             );
         }
     }
@@ -755,7 +770,7 @@ impl Hook<'_> {
         }
         let state = self.state?;
         let session = payload.get("session_id")?.as_str()?;
-        let (actions, _) = session_view(&read_records(state, session));
+        let (actions, _) = session_view(&read_records(state, session), None);
         if actions.is_empty() {
             return None;
         }

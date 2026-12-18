@@ -123,11 +123,24 @@ pub fn decide(
         None => None,
     };
 
-    let mut actions: Vec<&str> = input.actions.iter().map(String::as_str).collect();
+    // A name the constitution lists as an alias (`action_alias`) means the action it points to; an
+    // agent cannot know the table's vocabulary, and a name that means nothing known asks a person.
+    let mut actions: Vec<String> = Vec::new();
+    let mut aliased = Vec::new();
+    for requested in &input.actions {
+        symbol(requested, "an action").map_err(invalid)?;
+        let target = column(model, &format!("action_alias({requested}, T)"), "T");
+        match target.into_iter().next() {
+            Some(target) => {
+                aliased.push(json!({"requested": requested, "as": target}));
+                actions.push(target);
+            }
+            None => actions.push(requested.clone()),
+        }
+    }
     actions.sort_unstable();
     actions.dedup();
     for action in &actions {
-        symbol(action, "an action").map_err(invalid)?;
         task.push(
             TaskFact::parse(&format!("planned_action({action})"), "agent")
                 .map_err(|e| invalid(e.to_string()))?,
@@ -245,6 +258,16 @@ pub fn decide(
             json!({"action": get("A"), "check": get("C")})
         })
         .collect();
+    // What can satisfy each owed check, so the agent does not try a claim where only a witness
+    // counts. Empty when the constitution declares no `check_accepts`.
+    let accepted_origins: serde_json::Map<String, Json> = missing
+        .iter()
+        .filter_map(|m| m["check"].as_str().map(str::to_owned))
+        .map(|check| {
+            let origins = column(&model, &format!("check_accepts({check}, O)"), "O");
+            (check, json!(origins))
+        })
+        .collect();
     // An agent cannot guess the vocabulary: when an action is not in the table, say which are.
     let unknown = column(&model, "unknown_action(A)", "A");
     let known_actions = if unknown.is_empty() {
@@ -254,6 +277,7 @@ pub fn decide(
     };
     Ok(json!({
         "decision": decision,
+        "aliased": aliased,
         "unknown_actions": unknown,
         "known_actions": known_actions,
         "per_action": per_action,
@@ -261,6 +285,7 @@ pub fn decide(
         "required_checks": {
             "missing": missing,
             "before_execution": before_execution,
+            "accepted_origins": accepted_origins,
             "awaiting_person": column(&model, "completion_open(A)", "A"),
         },
         "routing": routing.map(|got| json!({

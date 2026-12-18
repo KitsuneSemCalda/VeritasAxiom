@@ -108,6 +108,10 @@ initial_state(freshness, current).
 invalidation_effect(freshness, stale).
 conflict_effect(standing, contradicted).
 
+% A human origin names who answers for it. The agent's own calls never carry an authority
+% (the server sets them), so this is reachable only through the operator's `--attest`.
+origin_needs_authority(human).
+
 % The step that confers `verified` is the only one that asks for a trusted origin.
 step_needs_trusted_origin(verification, supported, verified).
 
@@ -127,6 +131,7 @@ step_needs_evidence(freshness, current, stale).
 typed(derivable_kind, 1, kind).
 typed(trusted_origin, 1, provenance).
 typed(never_trusted, 1, provenance).
+typed(origin_needs_authority, 1, provenance).
 typed(epistemic_state, 1, verification).
 typed(epistemic_state, 2, standing).
 typed(epistemic_state, 3, freshness).

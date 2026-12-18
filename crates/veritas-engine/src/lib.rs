@@ -396,6 +396,25 @@ impl EngineServer {
         })
     }
 
+    /// Record a step the operator attests, with any origin and authority. Not reachable over MCP:
+    /// only the command line calls it.
+    ///
+    /// # Errors
+    /// The refusal of the ledger, or the write failing.
+    pub fn attest(&self, request: epistemic::Request) -> Result<epistemic::Record, String> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| "the store is poisoned".to_owned())?;
+        let version = store.version.clone();
+        let mut recorded = None;
+        store.change(|s| {
+            recorded = Some(s.ledger.apply(&self.model, &version, request)?.clone());
+            Ok(())
+        })?;
+        recorded.ok_or_else(|| "nothing was recorded".to_owned())
+    }
+
     /// Keep the epistemic state under the constitution `version`, in `dir` when given (replayed
     /// against the current rules; a file that does not replay is an error).
     ///
@@ -554,8 +573,8 @@ impl EngineServer {
         request `text`, the `actions` you plan (classes such as `edit_source`, `deploy`, \
         `delete_data`), evidence you claim in `facts` (`has_evidence(Kind)` with a `source`), and \
         `measurements` for `calc` calls whose result the rules need (e.g. `business_day`). \
-        Returns `decision` (ask_human, ask_owner, allow_with_checks or allow: the strictest of \
-        the actions), `per_action`, `reasons`, `required_checks` (what is still owed and what \
+        Returns `decision` (deny, ask_human, ask_owner, blocked_pending, allow_with_checks or \
+        allow: the strictest of the actions), `per_action`, `reasons`, `required_checks` (what is still owed, which origins can satisfy it, and what \
         waits for a person), `routing` of the text, and a `justification` proof checked by an \
         independent verifier. Nothing you claim can satisfy ask_human or ask_owner, the wording \
         of the text can only make the decision stricter, and an unknown action needs a human."

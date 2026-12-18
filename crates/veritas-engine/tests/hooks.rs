@@ -656,3 +656,47 @@ fn a_skipped_option_value_is_still_checked_as_a_path() {
     let command = format!("git -C {} add .", c.display());
     assert!(rig.asks("Bash", json!({"command": command})));
 }
+
+/// The operator's way to a trusted origin is not one an agent's shell gets silently: the binary is
+/// in no command list, so running it asks.
+#[test]
+fn an_agent_running_the_attest_command_is_asked_about() {
+    let rig = Rig::new();
+    for command in [
+        "veritas-engine --constitution c --manifest m --epistemic d --attest < req.json",
+        "echo '{}' | veritas-engine --constitution c --manifest m --epistemic d --attest",
+        "./target/release/veritas-engine --epistemic d --attest",
+    ] {
+        assert!(rig.asks("Bash", json!({"command": command})), "{command}");
+    }
+}
+
+/// A green test run says something about the directory it ran in. The same session, another
+/// worktree: the push is blocked again.
+#[test]
+fn tests_run_in_another_directory_are_not_evidence_here() {
+    let rig = Rig::new();
+    let other = tempfile::tempdir().unwrap();
+    let run = |event: &str, cwd: &std::path::Path, tool_input: Value| {
+        rig.run(
+            event,
+            &json!({"session_id": "w", "cwd": cwd, "tool_name": "Bash", "tool_input": tool_input,
+                    "tool_response": {"stdout": "ok", "stderr": ""}}),
+        )
+    };
+    run("post-tool-use", &rig.cwd, json!({"command": "cargo test"}));
+    assert!(
+        run(
+            "pre-tool-use",
+            &rig.cwd,
+            json!({"command": "git push origin main"})
+        )
+        .is_none()
+    );
+    let blocked = run(
+        "pre-tool-use",
+        other.path(),
+        json!({"command": "git push origin main"}),
+    );
+    assert!(reason(&blocked).contains("tests_passed"), "{blocked:?}");
+}

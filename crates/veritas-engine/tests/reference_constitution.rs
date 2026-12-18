@@ -953,3 +953,59 @@ fn a_check_owed_before_an_action_cannot_rest_on_the_agents_word() {
         "total",
     );
 }
+
+#[test]
+fn an_alias_cannot_hide_an_action_or_point_nowhere() {
+    // An alias that shadows a real action would rename its risk.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_alias(commit, edit_source).",
+            "action_alias(commit, edit_source).\naction_alias(deploy, read_files).",
+        ),
+        "forbidden",
+    );
+    // An alias to something that is not an action.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_alias(commit, edit_source).",
+            "action_alias(commit, nothing_like_it).",
+        ),
+        "refers",
+    );
+    // Two meanings for one name.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_alias(commit, edit_source).",
+            "action_alias(commit, edit_source).\naction_alias(commit, deploy).",
+        ),
+        "key",
+    );
+}
+
+/// An alias never lowers what a name would have cost: its outcome equals the action it names.
+#[test]
+fn an_alias_gets_exactly_the_outcome_of_its_action() {
+    let base = base();
+    for (alias, action) in [
+        ("commit", "edit_source"),
+        ("git_push", "push"),
+        ("git_force_push", "force_push"),
+    ] {
+        assert_eq!(
+            column(&base, &format!("action_alias({alias}, T)"), "T"),
+            [action]
+        );
+    }
+    for (_, target) in column(&base, "action_alias(_, T)", "T")
+        .iter()
+        .map(|t| ((), t))
+    {
+        assert!(
+            !column(&base, &format!("action_risk({target}, R)"), "R").is_empty(),
+            "{target}"
+        );
+    }
+}

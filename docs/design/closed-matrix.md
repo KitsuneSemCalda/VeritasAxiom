@@ -1,0 +1,138 @@
+# Closed matrices (design and status)
+
+Status: increments 1 and 2 are implemented on `feat/closed-matrix`; 3 to 7 are not started.
+Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
+constitution, never here.
+
+The principle: the universe of knowledge stays open to discovery; the universe of decisions,
+permissions and transitions is closed to arbitrariness. "Closed" means a finite, declared set of
+values, a rule that gives every combination exactly one answer, and a refusal to load a constitution
+that does not.
+
+## What already existed (verified in the code, not taken from the docs)
+
+- A sparse decision matrix written as Datalog: `action_risk` x `owner_approval_required` x
+  `required_check` give `decision/2`, and `overall/1` picks the strictest outcome.
+- The outcomes were `allow`, `allow_with_checks`, `ask_owner`, `ask_human`. Their order was a set
+  of pairs written by hand, so one forgotten pair gives two maximal outcomes and an error only at
+  run time.
+- `allow_with_checks` meant "go ahead, the checks are owed". The pre-tool-use hook only asked on
+  `ask_human` and `ask_owner`, and it did not read the session's evidence. So `git push` with no test
+  run went through in silence and the debt was collected at `Stop`, after the push. Verified with the
+  release binary before this work.
+- Evidence reached the rules as `has_evidence(Kind)`, with no origin. The origin (agent claim or
+  harness-observed) existed only in the proof (`computed`).
+
+## Decisions
+
+**No `veritas-matrix` crate.** The matrix is constitution data (Datalog facts and rules). The
+language-level pieces stay where they are: `veritas-infer` knows nothing about policy, and
+`veritas-engine` already owns what is specific to the constitution (`build_model`, `decide`, the
+hooks). The only new Rust is a validator, `veritas-engine/src/matrix.rs`, about the size of
+`options.rs`. A crate would add a dependency edge with a single caller. Revisit if a second binary
+needs the validator.
+
+**The schema is declared in the constitution, the checks are generic.** `MATRIX.md` declares
+domains and six kinds of constraint; the validator reads them from the solved model. Nothing about
+`risk` or `outcome` is hard-coded in Rust, so a stack pack can add a matrix without touching code.
+
+| Declaration | Means | Catches |
+|---|---|---|
+| `domain(D, V)` | V is a value of the finite domain D | values outside a domain |
+| `typed(P, Col, D)` | column Col of predicate P holds values of D | a typo in a table or a rule head |
+| `key1(P, C)` / `key2(P, C1, C2)` | at most one row per key | conflicting results for one key |
+| `total(P, Col, D)` | every value of D appears in column Col of P | a state with no handling |
+| `order(P, D)` | P is a strict total order on D | two maximal outcomes, a missing precedence pair |
+| `refers(P, C, Q, D)` / `refers2(...)` | values of P.C appear in Q.D | a reference to something that does not exist |
+| `monotone(RiskOrder, Table, OutcomeOrder)` | a higher risk never gets a milder outcome | risk raised, requirements lowered |
+
+**Totality is by construction, enumeration is a check.** Every rule that contributes to an outcome
+writes `candidate(Action, Outcome)`; `decision/2` keeps the strictest candidate. With a total order
+and at least one candidate per planned action (the unknown-action rule is the fallback), exactly
+one outcome exists. The loader checks this statically and cheaply (a hook starts a process per tool
+call and must stay near 10 ms). `veritas-engine --check` and the server start-up also enumerate the
+cells that can differ (every known action and every subset of the evidence it owes), one at a time,
+never as a stored product, and check the invariants below on the real answers.
+
+**New outcomes.** `deny` (absolute block: nobody approves it at run time; only the operator edits
+the constitution) and `blocked_pending` (a precondition is owed and can be met). The mission also
+named "needs investigation" and "indeterminate". They are not execution outcomes:
+indeterminate is the existing fail-closed path (an internal error asks, never allows), and
+investigate belongs to the epistemic matrix (increment 3), where a contradiction opens one.
+
+**Stage of a check.** `check_stage(Action, Check, before_execution)` marks a check that must hold
+before the action runs; the default is `completion` (owed before the task counts as done). A missing
+precondition gives `blocked_pending`; a missing completion check keeps giving `allow_with_checks`.
+The pre-tool-use hook now reads the session's observed evidence, so a `git push` after a green
+`cargo test` is silent and a push without one asks.
+
+**Evidence origin** (increment 4, not done here): `has_evidence` stays a claim; a separate
+`observed_evidence(Kind)` will be accepted only from facts the server computed, so a claim cannot
+satisfy a check that asks for observation.
+
+**Deferred on purpose, with the reason.**
+
+- *Environment* as a dimension: nothing observes the environment, so it would be an agent claim.
+  A claim can only raise care (like `text_risk`), which makes it cheap to add later; today it would
+  be a field nobody can set truthfully.
+- *Verified authority*: stdio MCP and the hooks have no channel that proves who approved something
+  (the permission prompt does not report back). A rule that consults `authority_verified` with no
+  producer is dead code. The invariant that matters today is already enforced: no claim by the agent
+  reaches `ask_human`, `ask_owner` or `deny`.
+- *Cartesian product of all dimensions*: not materialized, ever.
+
+## Invariants and the tests that pin them
+
+| Invariant | Test |
+|---|---|
+| Every domain is finite and declared; nothing outside it is used | `matrix::tests::a_value_outside_its_domain_is_refused`, `a_rule_head_that_cannot_fire_yet_is_still_checked`, `reference_constitution::an_inconsistent_constitution_is_refused_at_load` |
+| No state without handling; no conflicting answers for a key | `matrix::tests::a_state_with_no_handling_is_refused`, `two_answers_for_one_key_are_refused`, differential `the_total_check_reports_exactly_the_missing_values` |
+| References point at something that exists | `matrix::tests::a_reference_to_something_that_does_not_exist_is_refused`, `a_declaration_about_nothing_is_an_error_not_a_panic` |
+| The outcome order is strict and total | `matrix::tests::an_order_that_is_not_strict_and_total_is_refused`, property `the_order_check_agrees_with_a_reference_implementation` (against every permutation) |
+| One outcome per planned action, and the overall one is it | `matrix::tests::two_outcomes_for_one_action_are_caught`, `reference_constitution::every_cell_has_exactly_one_outcome` |
+| The strictest of several applicable policies wins | `reference_constitution::the_strictest_candidate_wins` |
+| An unknown action never gets an automatic go | `reference_constitution::an_unknown_action_fails_closed`, `matrix::tests::an_unknown_action_that_is_allowed_is_caught` |
+| More risk never lowers what is required | `matrix::tests::raising_the_risk_and_lowering_the_outcome_is_refused`, property `the_monotone_check_agrees_with_a_reference_implementation`, `reference_constitution::risk_never_lowers_the_outcome` |
+| Evidence only reduces; it never lifts `ask_*` or `deny` | `matrix::tests::evidence_that_makes_an_outcome_stricter_is_caught`, `a_claim_that_lifts_what_needs_a_person_is_caught`, `reference_constitution::no_claim_unlocks_an_action_that_needs_a_person` |
+| A precondition blocks the call; only evidence the hook watched clears it | `hooks::a_push_is_blocked_until_the_session_has_seen_the_tests_pass`, `what_the_agent_says_is_not_evidence_for_a_precondition` |
+| A new or unknown outcome never opens a door in the hook | `hook_attack::an_outcome_the_hook_does_not_know_stops_the_call`, `hooks::changing_the_constitution_is_denied_not_asked` |
+| An internal failure never allows | `hooks::a_hook_that_cannot_check_asks_instead_of_staying_silent`, `hook_props::*`, fuzz target `hook_command` |
+
+## Before and after
+
+| Case | Before | After |
+|---|---|---|
+| `git push` / `gh pr create` with no test run in the session | silent; the debt was collected at `Stop`, after the push | `ask`, reason "blocked_pending ... owed before this runs: tests_passed" |
+| The same after a green `cargo test` the hook watched | silent | silent |
+| The same after a later edit | silent | `ask` again (an edit clears the evidence) |
+| An agent writes the constitution | `ask_human` | `deny` (absolute; only the operator edits it) |
+| `release`, `deploy`, critical actions, unknown commands | `ask_owner` / `ask_human` | unchanged |
+| A constitution with a forgotten precedence pair, two risks for one action, a misspelled outcome | loaded; "expected one overall outcome" at run time | refused at load, naming the constraint |
+| An outcome the hook does not recognise | silent (it only asked on `ask_human` and `ask_owner`) | asks |
+| `decide` JSON | `required_checks.missing`, `awaiting_person` | the same, plus `required_checks.before_execution` |
+
+Measured on the release binary: a hook call went from about 11.5 ms to 12.2 ms with the static
+validation; `veritas-engine --check` enumerates the 36 cells of the reference constitution.
+
+## Known limits of increments 1 and 2
+
+- Over MCP, `decide` still treats `has_evidence(tests_passed)` as a claim and clears the check. Only
+  the hook distinguishes what it watched from what was said. Separating the two inside the rules
+  (`observed_evidence`) is increment 4. Until then `has_evidence(business_day)` also clears that
+  check, although the constitution intends it to come from the `measured` result.
+- The pre-tool-use hook sees evidence from earlier tool calls only: `cargo test && git push` in one
+  command asks, because the tests have not run yet. That is conservative on purpose.
+- Without `--state` the hook has no session evidence, so a push always asks.
+- `deny` makes an agent session that is also the operator's unable to edit the constitution through
+  the agent. The operator removes `absolute_block(modify_constitution)` (and regenerates the
+  manifest) if that is not wanted.
+- The enumeration covers action x subset of owed evidence. It does not cover text risk, which has
+  its own tests, or dimensions that are deferred above.
+
+## Increments
+
+1. Domains and invariants (this document, `constitution/MATRIX.md`, `matrix.rs`): done.
+2. Execution matrix and constitutional validation, `deny` and `blocked_pending`, check stages, the
+   hook reading session evidence: done, within the limits above.
+3. Epistemic matrix. 4. Transitions and evidence integrity. 5. Dependencies and truth
+   maintenance. 6. MCP and hooks. 7. Experimental validation: not started.

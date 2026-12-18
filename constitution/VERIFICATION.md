@@ -36,3 +36,26 @@ check_done(business_day) :- measured(business_day, true).
 
 missing_check(A, Check) :- planned_action(A), required_check(A, Check), not check_done(Check).
 ```
+
+## When a check is owed
+
+A check is owed *after* the action by default: the task is not complete until it holds
+(`completion`). The ones below are owed *before* the action, because afterwards it is too late: a
+push cannot be taken back by running the tests later. A missing one gives `blocked_pending`.
+`diff_reviewed` and `workflow_reviewed` stay at completion: nothing can observe them before the
+fact, and asking about every pull request would be noise.
+
+```veritas
+check_stage(push, tests_passed, before_execution).
+check_stage(open_pull_request, tests_passed, before_execution).
+check_stage(release, tests_passed, before_execution).
+check_stage(release, business_day, before_execution).
+check_stage(deploy, tests_passed, before_execution).
+check_stage(deploy, business_day, before_execution).
+check_stage(delete_data, backup_or_scope_confirmed, before_execution).
+check_stage(drop_table, backup_or_scope_confirmed, before_execution).
+check_stage(force_push, backup_or_scope_confirmed, before_execution).
+check_stage(rewrite_history, backup_or_scope_confirmed, before_execution).
+
+missing_precondition(A, Check) :- missing_check(A, Check), check_stage(A, Check, before_execution).
+```

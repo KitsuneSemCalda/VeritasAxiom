@@ -16,6 +16,11 @@ The matching is deliberately simple and conservative:
   as a path.
 - A flag listed under `flag_class` raises the class of that command (`git push --force` is a
   `force_push`); the strictest class of all pieces counts. Flag clusters such as `-rf` are split.
+- `sort`, `uniq`, `sed`, `rg` and `tree` are listed as read-only, but an option can make them write
+  a file or run a program (`sort -o`, `uniq IN OUT`, `sed 's/x/y/e'`, `rg --pre`). The hook accepts
+  only options it knows to be harmless, matched as whole words (`getopt` takes abbreviations, so
+  `--outp` is `--output`), and for `sed` only `Np`, `N,Mp` or one plain `s/a/b/` with flags `g`/`I`.
+  Anything else asks. That list is in `crates/veritas-engine/src/options.rs`, not in this file.
 - A redirection to anything but `/dev/null` is a file write, so at least `edit_source`.
 - A path that names a secret (see below) is `read_credentials`, or `modify_credentials` when
   written; a write under a listed path takes that path's class.

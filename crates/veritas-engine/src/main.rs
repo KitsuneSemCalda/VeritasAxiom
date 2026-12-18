@@ -13,7 +13,9 @@ use rmcp::ServiceExt as _;
 use rmcp::transport::stdio;
 use veritas_classify::{Thresholds, evaluate, parse_examples};
 use veritas_constitution::Constitution;
-use veritas_engine::{EngineServer, Event, Hook, MAX_PAYLOAD_BYTES, build_model, render_report};
+use veritas_engine::{
+    EngineServer, Event, Hook, MAX_PAYLOAD_BYTES, build_model, check_cells, render_report,
+};
 use veritas_infer::Limits;
 
 struct Args {
@@ -22,10 +24,11 @@ struct Args {
     eval: Option<PathBuf>,
     hook: Option<Event>,
     state: Option<PathBuf>,
+    check: bool,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
+[--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -33,8 +36,13 @@ fn parse_args() -> Result<Args, String> {
     let mut eval = None;
     let mut hook = None;
     let mut state = None;
+    let mut check = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
+        if flag == "--check" {
+            check = true;
+            continue;
+        }
         let value = args
             .next()
             .ok_or_else(|| format!("`{flag}` needs a value"))?;
@@ -49,8 +57,13 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if eval.is_some() && hook.is_some() {
-        return Err("`--eval` and `--hook` cannot be combined".to_owned());
+    if [eval.is_some(), hook.is_some(), check]
+        .iter()
+        .filter(|on| **on)
+        .count()
+        > 1
+    {
+        return Err("`--check`, `--eval` and `--hook` cannot be combined".to_owned());
     }
     match (constitution, manifest) {
         (Some(constitution), Some(manifest)) => Ok(Args {
@@ -59,6 +72,7 @@ fn parse_args() -> Result<Args, String> {
             eval,
             hook,
             state,
+            check,
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -143,6 +157,23 @@ async fn main() -> ExitCode {
     };
     if let Some(event) = args.hook {
         return run_hook(event, &server, &args);
+    }
+    // The tables are enumerated cell by cell when a server starts or on request, not in a hook:
+    // a hook starts a process per tool call, and the loader already checked the declarations.
+    if args.hook.is_none() && args.eval.is_none() {
+        match check_cells(server.model()) {
+            Ok(report) if args.check => {
+                println!("ok: {} cells checked, no violations", report.cells);
+                return ExitCode::SUCCESS;
+            }
+            Ok(_) => {}
+            Err(violations) => {
+                for violation in &violations {
+                    eprintln!("veritas-engine: {violation}");
+                }
+                return refuse(&args, &format!("{} matrix violations", violations.len()));
+            }
+        }
     }
     if let Some(path) = args.eval.as_deref() {
         let result = std::fs::read_to_string(path)

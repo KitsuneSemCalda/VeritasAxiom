@@ -85,9 +85,13 @@ impl Site {
 
     fn asks(&self, command: &str) -> bool {
         self.pre(command).is_some_and(|answer| {
-            assert_eq!(
-                answer["hookSpecificOutput"]["permissionDecision"], "ask",
-                "{command}"
+            // A stop, never a go: `deny` is the absolute kind of stop.
+            assert!(
+                matches!(
+                    answer["hookSpecificOutput"]["permissionDecision"].as_str(),
+                    Some("ask" | "deny")
+                ),
+                "{command}: {answer}"
             );
             true
         })
@@ -249,5 +253,37 @@ fn garbage_on_stdin_is_a_question_not_a_crash() {
                 "{raw:?}"
             );
         }
+    }
+}
+
+/// A constitution whose rules give an outcome the hook has never heard of, or none at all: the
+/// hook must stop the call. A new outcome in the matrix must never open a door.
+#[test]
+fn an_outcome_the_hook_does_not_know_stops_the_call() {
+    let rules = |decision: &str| {
+        format!(
+            "# Rules\n\n```veritas\ninput(planned_action, 1).\ninput(has_evidence, 1).\ninput(text_risk, 1).\n\
+             input(measured, 2).\naction_risk(read_files, low).\ncommand_class(ls, read_files).\n\
+             keyword(delete, risk, critical).\ncandidate(A, quarantine) :- planned_action(A).\n{decision}\n```\n"
+        )
+    };
+    for decision in [
+        // An outcome nobody declared.
+        "decision(A, O) :- candidate(A, O).\noverall(O) :- decision(_, O).",
+        // No outcome at all.
+        "overall(allow) :- planned_action(nothing).",
+        // Two outcomes at once.
+        "decision(A, quarantine) :- planned_action(A).\ndecision(A, allow) :- planned_action(A).\noverall(quarantine) :- planned_action(_).\noverall(allow) :- planned_action(_).",
+    ] {
+        let site = Site::new();
+        std::fs::remove_dir_all(&site.constitution).unwrap();
+        std::fs::create_dir_all(&site.constitution).unwrap();
+        std::fs::write(site.constitution.join("RULES.md"), rules(decision)).unwrap();
+        std::fs::write(
+            &site.manifest,
+            generate_manifest(&site.constitution).unwrap(),
+        )
+        .unwrap();
+        assert!(site.asks("ls"), "{decision}");
     }
 }

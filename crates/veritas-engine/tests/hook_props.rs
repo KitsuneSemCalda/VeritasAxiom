@@ -75,7 +75,11 @@ fn asks(command: &str) -> bool {
         Some(answer) => {
             let output = &answer["hookSpecificOutput"];
             assert_eq!(output["hookEventName"], "PreToolUse", "{answer}");
-            assert_eq!(output["permissionDecision"], "ask", "{command}: {answer}");
+            // A stop, never a go: `deny` is the absolute kind of stop.
+            assert!(
+                matches!(output["permissionDecision"].as_str(), Some("ask" | "deny")),
+                "{command}: {answer}"
+            );
             assert!(
                 output["permissionDecisionReason"]
                     .as_str()

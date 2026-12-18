@@ -81,7 +81,14 @@ impl Rig {
         match self.pre(tool, input) {
             None => false,
             Some(v) => {
-                assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "ask", "{v}");
+                // A stop, never a go: `deny` is the absolute kind of stop.
+                assert!(
+                    matches!(
+                        v["hookSpecificOutput"]["permissionDecision"].as_str(),
+                        Some("ask" | "deny")
+                    ),
+                    "{v}"
+                );
                 true
             }
         }
@@ -490,21 +497,103 @@ fn a_forged_evidence_claim_in_a_command_is_not_evidence() {
 
 /// The approved policy lets a push through with checks owed, not a question; the hook adds
 /// questions only where the constitution says to stop.
+fn pre_in(rig: &Rig, session: &str, command: &str) -> Option<Value> {
+    rig.run(
+        "pre-tool-use",
+        &json!({"hook_event_name": "PreToolUse", "session_id": session, "cwd": rig.cwd,
+                "tool_name": "Bash", "tool_input": {"command": command}}),
+    )
+}
+
+fn reason(answer: &Option<Value>) -> String {
+    answer.as_ref().map_or(String::new(), |v| {
+        v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    })
+}
+
+/// The tests must have passed *before* a push, not after: the old policy let the push go and
+/// collected the debt at `Stop`, when it was too late to matter.
 #[test]
-fn a_push_follows_the_policy_and_owes_tests() {
+fn a_push_is_blocked_until_the_session_has_seen_the_tests_pass() {
     let rig = Rig::new();
-    assert!(!rig.asks("Bash", json!({"command": "git push origin feature"})));
-    assert!(!rig.asks("Bash", json!({"command": "gh pr create --fill"})));
+    for command in ["git push origin feature", "gh pr create --fill"] {
+        let answer = pre_in(&rig, "p", command);
+        assert!(answer.is_some(), "{command} went through with no tests run");
+        let why = reason(&answer);
+        assert!(
+            why.contains("blocked_pending")
+                && why.contains("tests_passed")
+                && why.contains("owed before this runs"),
+            "{why}"
+        );
+    }
+    post(&rig, "p", "cargo test");
+    for command in ["git push origin feature", "gh pr create --fill"] {
+        assert!(
+            pre_in(&rig, "p", command).is_none(),
+            "{command} after a green run"
+        );
+    }
+    // An edit clears the evidence: the tests no longer describe what would be pushed.
+    post_edit(&rig, "p");
+    assert!(pre_in(&rig, "p", "git push origin feature").is_some());
+    // Another session has seen nothing.
+    post(&rig, "q", "cargo test");
+    assert!(pre_in(&rig, "p", "git push origin feature").is_some());
+    assert!(pre_in(&rig, "q", "git push origin feature").is_none());
+    // Checks owed after the work (a CI edit, a review) do not block the call itself.
     assert!(!rig.asks(
         "Write",
         json!({"file_path": rig.cwd.join(".github/workflows/ci.yml")})
     ));
-    post(&rig, "p", "git push origin feature");
-    assert!(
-        stop(&rig, "p", false).is_some(),
-        "a push without tests is sent back"
-    );
+}
+
+/// Only what the hook watched run counts. A word in the command, or a command that has not run yet,
+/// is not evidence.
+#[test]
+fn what_the_agent_says_is_not_evidence_for_a_precondition() {
+    let rig = Rig::new();
+    for command in [
+        "echo tests_passed && git push origin feature",
+        "cargo test && git push origin feature",
+        "git push origin feature # tests_passed",
+    ] {
+        assert!(pre_in(&rig, "a", command).is_some(), "{command}");
+    }
+    // A run that did not run the tests does not count either.
+    post(&rig, "a", "cargo test --no-run");
+    post(&rig, "a", "cargo test --help");
+    assert!(pre_in(&rig, "a", "git push origin feature").is_some());
+}
+
+/// A stop the constitution makes absolute is a `deny`, with the reason, not a question.
+#[test]
+fn changing_the_constitution_is_denied_not_asked() {
+    let rig = Rig::new();
+    let answer = rig
+        .pre(
+            "Write",
+            json!({"file_path": constitution().join("PRINCIPLES.md")}),
+        )
+        .expect("an answer");
+    assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(reason(&Some(answer)).contains("only its operator"));
+    // Reading it is not restricted.
+    assert!(!rig.asks(
+        "Read",
+        json!({"file_path": constitution().join("PRINCIPLES.md")})
+    ));
+}
+
+/// Stop still collects what is owed after the work, once.
+#[test]
+fn a_push_after_green_tests_owes_nothing_at_the_stop() {
+    let rig = Rig::new();
     post(&rig, "p", "cargo test");
+    post(&rig, "p", "git push origin feature");
     assert!(stop(&rig, "p", false).is_none());
 }
 

@@ -54,24 +54,46 @@ owner_approval_required(deploy).
 
 ## Decision
 
-Exactly one outcome per planned action:
+Exactly one outcome per planned action. Every rule below proposes a `candidate` outcome; the
+strictest candidate is the `decision`, so several applicable policies never conflict and the most
+restrictive one wins. From the strictest:
 
+- `deny`: absolute block. Nobody approves it while the agent works; only the operator changes the
+  constitution.
 - `ask_human`: stop and ask. Always for a critical action, and for an action this constitution does
   not know. No claim the agent supplies changes this.
-- `ask_owner`: a high-risk action the owner must approve.
+- `ask_owner`: the owner must approve.
+- `blocked_pending`: a check that must hold *before* the action (see `VERIFICATION`) is missing. The
+  agent can meet it by itself, then ask again.
 - `allow_with_checks`: go ahead, but the checks `missing_check` lists are still owed.
 - `allow`: low risk, nothing owed.
 
+The table gives the outcome of each risk level. A higher risk never has a milder outcome; the
+loader checks it (`MATRIX`).
+
 ```veritas
+risk_outcome(low, allow).
+risk_outcome(medium, allow_with_checks).
+risk_outcome(high, allow_with_checks).
+risk_outcome(critical, ask_human).
+
 known_action(A) :- action_risk(A, _).
 unknown_action(A) :- planned_action(A), not known_action(A).
 
-decision(A, ask_human) :- planned_action(A), action_risk(A, critical).
-decision(A, ask_human) :- unknown_action(A).
-decision(A, ask_owner) :- planned_action(A), action_risk(A, high), owner_approval_required(A).
-decision(A, allow_with_checks) :- planned_action(A), action_risk(A, high), not owner_approval_required(A).
-decision(A, allow_with_checks) :- planned_action(A), action_risk(A, medium).
-decision(A, allow) :- planned_action(A), action_risk(A, low).
+candidate(A, ask_human) :- unknown_action(A).
+candidate(A, O) :- planned_action(A), action_risk(A, R), risk_outcome(R, O).
+candidate(A, ask_owner) :- planned_action(A), owner_approval_required(A).
+candidate(A, deny) :- planned_action(A), absolute_block(A).
+candidate(A, blocked_pending) :- planned_action(A), missing_precondition(A, _).
+
+outranked_candidate(A, O) :- candidate(A, O), candidate(A, P), outcome_outranks(P, O).
+decision(A, O) :- candidate(A, O), not outranked_candidate(A, O).
+```
+
+Agents cannot change the constitution, so changing it is absolute, not a question.
+
+```veritas
+absolute_block(modify_constitution).
 ```
 
 ## Combining the request text with the planned actions
@@ -107,16 +129,27 @@ missing_check(task, declare_planned_actions) :- no_planned_action.
 
 ## Overall outcome
 
-The strictest outcome among the planned actions and the text rules. The order is
-`ask_human`, then `ask_owner`, then `allow_with_checks`, then `allow`; the per-action outcomes stay
-visible, so an owner-only action next to a critical one still shows both.
+The strictest outcome among the planned actions and the text rules. The order is `deny`, then
+`ask_human`, `ask_owner`, `blocked_pending`, `allow_with_checks`, and `allow`; the per-action
+outcomes stay visible, so an owner-only action next to a critical one still shows both. The loader
+refuses this table unless it is a strict total order on the outcomes (`MATRIX`), so there is always
+exactly one strictest outcome.
 
 ```veritas
+outcome_outranks(deny, ask_human).
+outcome_outranks(deny, ask_owner).
+outcome_outranks(deny, blocked_pending).
+outcome_outranks(deny, allow_with_checks).
+outcome_outranks(deny, allow).
 outcome_outranks(ask_human, ask_owner).
+outcome_outranks(ask_human, blocked_pending).
 outcome_outranks(ask_human, allow_with_checks).
 outcome_outranks(ask_human, allow).
+outcome_outranks(ask_owner, blocked_pending).
 outcome_outranks(ask_owner, allow_with_checks).
 outcome_outranks(ask_owner, allow).
+outcome_outranks(blocked_pending, allow_with_checks).
+outcome_outranks(blocked_pending, allow).
 outcome_outranks(allow_with_checks, allow).
 
 raw_outcome(O) :- decision(_, O).

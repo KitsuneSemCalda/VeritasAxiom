@@ -68,7 +68,10 @@ fuzz_target!(|data: &[u8]| {
     let command = String::from_utf8_lossy(rest);
     let answer = pre(&command);
     if let Some(answer) = &answer {
-        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "ask");
+        assert!(matches!(
+            answer["hookSpecificOutput"]["permissionDecision"].as_str(),
+            Some("ask" | "deny")
+        ));
         assert!(!reason(answer).is_empty());
     }
     assert_eq!(answer, pre(&command), "not deterministic");

@@ -7,6 +7,7 @@ human has approved a critical or owner-only action: that is `decision`, which no
 completion_blocked(A) :- missing_check(A, _).
 completion_open(A) :- planned_action(A), decision(A, ask_human).
 completion_open(A) :- planned_action(A), decision(A, ask_owner).
+completion_open(A) :- planned_action(A), decision(A, deny).
 ```
 
 `completion_blocked(Action)` lists the actions with unfinished checks. `completion_open(Action)`

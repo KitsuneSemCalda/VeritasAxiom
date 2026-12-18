@@ -69,7 +69,7 @@ impl Event {
     }
 }
 
-fn text_of(value: &Value) -> String {
+pub(crate) fn text_of(value: &Value) -> String {
     match value {
         Value::Sym(s) | Value::Str(s) => s.clone(),
         Value::Int(i) => i.to_string(),
@@ -551,6 +551,14 @@ fn ask(reason: &str) -> Json {
     }})
 }
 
+fn deny(reason: &str) -> Json {
+    json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }})
+}
+
 impl Hook<'_> {
     /// Handle one event; `None` means "say nothing".
     #[must_use]
@@ -598,23 +606,27 @@ impl Hook<'_> {
         classified.unlisted.dedup();
         let input = DecideInput {
             actions,
+            evidence: self.observed_evidence_of(payload),
             ..DecideInput::default()
         };
         let body = match decide(self.model, self.classifier, input) {
             Ok(body) => body,
             Err(error) => return Some(Self::fail_closed(&format!("{error:?}"))),
         };
+        // Only these two go ahead in silence. Every other outcome, including one this code has
+        // never heard of, stops: a new outcome in the constitution must not open a door here.
         let decision = body["decision"].as_str().unwrap_or("ask_human");
-        if !matches!(decision, "ask_human" | "ask_owner") {
+        if matches!(decision, "allow" | "allow_with_checks") {
             return None;
         }
+        let stops = |outcome: &str| !matches!(outcome, "allow" | "allow_with_checks");
         let mut reason = format!("VeritasAxiom: {decision}");
         if let Some(list) = body["per_action"].as_array() {
             let shown: Vec<String> = list
                 .iter()
                 .filter_map(|entry| {
-                    let outcome = entry["outcome"][0].as_str()?;
-                    matches!(outcome, "ask_human" | "ask_owner")
+                    let outcome = entry["outcome"][0].as_str().unwrap_or("ask_human");
+                    stops(outcome)
                         .then(|| format!("{} ({outcome})", entry["action"].as_str().unwrap_or("?")))
                 })
                 .collect();
@@ -628,8 +640,59 @@ impl Hook<'_> {
                 classified.unlisted.join(", ")
             ));
         }
-        reason.push_str(". A claim by the agent cannot lift this; you decide.");
-        Some(ask(&reason))
+        let pending: Vec<String> = body["required_checks"]["before_execution"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| {
+                        Some(format!(
+                            "{} (for {})",
+                            item["check"].as_str()?,
+                            item["action"].as_str()?
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !pending.is_empty() {
+            reason.push_str(&format!("; owed before this runs: {}", pending.join(", ")));
+        }
+        match decision {
+            // Nobody approves this while the agent works: the operator edits the constitution.
+            "deny" => {
+                reason.push_str(
+                    ". The constitution forbids this; only its operator can change that.",
+                );
+                Some(deny(&reason))
+            }
+            "blocked_pending" => {
+                reason.push_str(
+                    ". Do that first and try again; or approve this call if you know it holds.",
+                );
+                Some(ask(&reason))
+            }
+            _ => {
+                reason.push_str(". A claim by the agent cannot lift this; you decide.");
+                Some(ask(&reason))
+            }
+        }
+    }
+
+    /// What this session's tool calls proved, as facts the hook computed itself: a test run the
+    /// hook saw succeed, and not since cleared by an edit. Empty without a state directory.
+    fn observed_evidence_of(&self, payload: &Json) -> Vec<TaskFact> {
+        let (Some(state), Some(session)) =
+            (self.state, payload.get("session_id").and_then(Json::as_str))
+        else {
+            return Vec::new();
+        };
+        let (_, evidence) = session_view(&read_records(state, session));
+        evidence
+            .keys()
+            .filter_map(|kind| {
+                TaskFact::computed(&format!("has_evidence({kind})"), "hook:observed").ok()
+            })
+            .collect()
     }
 
     fn post_tool_use(&self, payload: &Json) {
@@ -690,16 +753,11 @@ impl Hook<'_> {
         }
         let state = self.state?;
         let session = payload.get("session_id")?.as_str()?;
-        let (actions, evidence) = session_view(&read_records(state, session));
+        let (actions, _) = session_view(&read_records(state, session));
         if actions.is_empty() {
             return None;
         }
-        let facts: Vec<TaskFact> = evidence
-            .keys()
-            .filter_map(|kind| {
-                TaskFact::computed(&format!("has_evidence({kind})"), "hook:observed").ok()
-            })
-            .collect();
+        let facts = self.observed_evidence_of(payload);
         let input = DecideInput {
             actions: actions.into_iter().collect(),
             evidence: facts,

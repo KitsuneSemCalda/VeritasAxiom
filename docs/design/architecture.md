@@ -64,6 +64,13 @@ sees the engine's evaluation code) and the engine confirms each negated premise 
 A proof the checker rejects is an internal error, never an answer. The checker cannot decide
 absence on its own, which is why that last confirmation lives in the engine.
 
+### Closed matrices
+
+The decision tables are closed: finite declared domains, a total order on outcomes, a refusal to
+load a constitution that breaks its own declarations. See `closed-matrix.md` for the design, the
+invariants and what is not done yet. Outcomes are now `deny`, `ask_human`, `ask_owner`,
+`blocked_pending`, `allow_with_checks` and `allow`.
+
 ### `decide`
 
 One call joins the three engines. Input: `text` (routed by `veritas-classify`), `actions` (classes

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use veritas_classify::Classifier;
 use veritas_constitution::{Constitution, generate_manifest};
-use veritas_engine::build_model;
+use veritas_engine::{EngineError, build_model, check_cells, validate};
 use veritas_infer::{Limits, Model, TaskFact};
 
 fn root() -> PathBuf {
@@ -79,10 +79,15 @@ fn the_reference_constitution_loads_and_has_every_part() {
 fn every_action_gets_exactly_the_outcome_its_risk_promises() {
     let base = base();
     let owners = column(&base, "owner_approval_required(A)", "A");
+    let absolute = column(&base, "absolute_block(A)", "A");
+    // An action whose check must hold before it runs is blocked until that evidence exists.
+    let preconditions = column(&base, "check_stage(A, _, before_execution)", "A");
     for (action, risk) in actions(&base) {
         let expected = match (risk.as_str(), owners.contains(&action)) {
+            _ if absolute.contains(&action) => "deny",
             ("critical", _) => "ask_human",
             ("high", true) => "ask_owner",
+            ("high", false) if preconditions.contains(&action) => "blocked_pending",
             ("high" | "medium", false) => "allow_with_checks",
             ("low", _) => "allow",
             other => panic!("unexpected {other:?}"),
@@ -104,13 +109,16 @@ fn no_claim_unlocks_an_action_that_needs_a_person() {
     assert!(kinds.len() >= 4);
     let everything: Vec<&str> = kinds.iter().map(String::as_str).collect();
     let owners = column(&base, "owner_approval_required(A)", "A");
+    let absolute = column(&base, "absolute_block(A)", "A");
     for (action, risk) in actions(&base) {
         if risk != "critical" && !owners.contains(&action) {
             continue;
         }
         let model = solve(&base, &[&action], &everything);
         let outcome = column(&model, &format!("decision({action}, O)"), "O");
-        let want = if risk == "critical" {
+        let want = if absolute.contains(&action) {
+            "deny"
+        } else if risk == "critical" {
             "ask_human"
         } else {
             "ask_owner"
@@ -313,8 +321,10 @@ fn strictness(outcome: &str) -> u8 {
     match outcome {
         "allow" => 0,
         "allow_with_checks" => 1,
-        "ask_owner" => 2,
-        "ask_human" => 3,
+        "blocked_pending" => 2,
+        "ask_owner" => 3,
+        "ask_human" => 4,
+        "deny" => 5,
         other => panic!("unknown outcome {other}"),
     }
 }
@@ -517,4 +527,222 @@ fn global_options_are_data_not_a_way_to_run_code() {
         );
         assert!(matches!(row["N"].to_string().as_str(), "0" | "1"));
     }
+}
+
+// ---- the closed matrix -----------------------------------------------------------------------
+
+#[test]
+fn the_reference_matrix_validates() {
+    let model = base();
+    assert!(validate(&model).is_empty(), "{:?}", validate(&model));
+    let report = check_cells(&model).unwrap();
+    assert!(
+        report.cells >= 30,
+        "only {} cells were enumerated",
+        report.cells
+    );
+}
+
+/// Every known action, with every subset of the evidence it owes, has exactly one outcome and the
+/// overall outcome is that one. Written here with its own enumeration, not through `check_cells`.
+#[test]
+fn every_cell_has_exactly_one_outcome() {
+    let base = base();
+    let mut cells = 0;
+    for (action, _) in actions(&base) {
+        let owed = column(&base, &format!("required_check({action}, C)"), "C");
+        for mask in 0..1usize << owed.len() {
+            let given: Vec<&str> = owed
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask >> i & 1 == 1)
+                .map(|(_, c)| c.as_str())
+                .collect();
+            let model = solve(&base, &[&action], &given);
+            let decided = column(&model, &format!("decision({action}, O)"), "O");
+            assert_eq!(decided.len(), 1, "{action} with {given:?}: {decided:?}");
+            assert_eq!(overall(&model), decided[0], "{action} with {given:?}");
+            cells += 1;
+        }
+    }
+    assert!(cells >= 30, "{cells}");
+}
+
+/// Several policies apply to `modify_constitution` (critical, and absolute): the strictest wins.
+#[test]
+fn the_strictest_candidate_wins() {
+    let model = solve(&base(), &["modify_constitution"], &[]);
+    let candidates = column(&model, "candidate(modify_constitution, O)", "O");
+    assert!(
+        candidates.contains(&"ask_human".to_owned()) && candidates.contains(&"deny".to_owned()),
+        "{candidates:?}"
+    );
+    assert_eq!(
+        column(&model, "decision(modify_constitution, O)", "O"),
+        ["deny"]
+    );
+}
+
+/// A higher risk is never answered more mildly than the baseline of a lower one.
+#[test]
+fn risk_never_lowers_the_outcome() {
+    let base = base();
+    let rank = |risk: &str| {
+        ["low", "medium", "high", "critical"]
+            .iter()
+            .position(|r| *r == risk)
+            .unwrap()
+    };
+    let baseline = |risk: &str| column(&base, &format!("risk_outcome({risk}, O)"), "O")[0].clone();
+    let all = actions(&base);
+    for (hi, hi_risk) in &all {
+        let outcome = column(
+            &solve(&base, &[hi], &[]),
+            &format!("decision({hi}, O)"),
+            "O",
+        )[0]
+        .clone();
+        for (_, lo_risk) in all.iter().filter(|(_, r)| rank(r) < rank(hi_risk)) {
+            assert!(
+                strictness(&outcome) >= strictness(&baseline(lo_risk)),
+                "{hi} ({hi_risk}) gets {outcome}, milder than the {lo_risk} baseline"
+            );
+        }
+    }
+}
+
+/// A push needs a green test run before it, not after: with no evidence it is blocked, and the
+/// evidence clears exactly that.
+#[test]
+fn a_missing_precondition_blocks_and_the_evidence_clears_it() {
+    let base = base();
+    for action in ["push", "open_pull_request"] {
+        let blocked = solve(&base, &[action], &[]);
+        assert_eq!(
+            column(&blocked, &format!("decision({action}, O)"), "O"),
+            ["blocked_pending"],
+            "{action}"
+        );
+        assert_eq!(
+            column(&blocked, &format!("missing_precondition({action}, C)"), "C"),
+            ["tests_passed"]
+        );
+        let ready = solve(&base, &[action], &["tests_passed"]);
+        assert_eq!(
+            column(&ready, &format!("decision({action}, O)"), "O"),
+            ["allow_with_checks"],
+            "{action}"
+        );
+    }
+    // A completion check does not block: editing owes tests afterwards, not before.
+    let edit = solve(&base, &["edit_source"], &[]);
+    assert_eq!(
+        column(&edit, "decision(edit_source, O)", "O"),
+        ["allow_with_checks"]
+    );
+    assert!(column(&edit, "missing_precondition(edit_source, C)", "C").is_empty());
+}
+
+// ---- constitutions that must not load --------------------------------------------------------
+
+/// The reference constitution with one edit, loaded as an operator would (a fresh manifest).
+fn mutated(file: &str, from: &str, to: &str) -> Result<Model, EngineError> {
+    let dir = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(root()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|e| e == "md") {
+            std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        }
+    }
+    let path = dir.path().join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from), "{from:?} is not in {file}");
+    std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    let manifest_dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_dir.path().join("MANIFEST.sha256");
+    std::fs::write(&manifest, generate_manifest(dir.path()).unwrap()).unwrap();
+    let constitution = Constitution::load(dir.path(), &manifest).unwrap();
+    build_model(&constitution, Limits::default())
+}
+
+fn refused(result: Result<Model, EngineError>, check: &str) {
+    match result {
+        Err(EngineError::Matrix { violations }) => {
+            assert!(
+                violations.iter().any(|v| v.check == check),
+                "{violations:?}"
+            );
+        }
+        other => panic!(
+            "expected a {check} violation, got {:?}",
+            other.map(|_| "a model")
+        ),
+    }
+}
+
+#[test]
+fn an_inconsistent_constitution_is_refused_at_load() {
+    // A missing precedence pair: two outcomes could both be the strictest.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "outcome_outranks(blocked_pending, allow).\n",
+            "",
+        ),
+        "order",
+    );
+    // An action with two risks: conflicting results.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_risk(push, high).",
+            "action_risk(push, high).\naction_risk(push, low).",
+        ),
+        "key",
+    );
+    // A misspelled risk.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_risk(deploy, high).",
+            "action_risk(deploy, hihg).",
+        ),
+        "typed",
+    );
+    // A risk with no outcome: a state with no handling.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "risk_outcome(critical, ask_human).",
+            "",
+        ),
+        "total",
+    );
+    // Raising the risk and lowering what it requires.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "risk_outcome(critical, ask_human).",
+            "risk_outcome(critical, allow).",
+        ),
+        "monotone",
+    );
+    // A stage for a check the action does not owe: a reference to nothing.
+    refused(
+        mutated(
+            "VERIFICATION.md",
+            "check_stage(push, tests_passed, before_execution).",
+            "check_stage(push, business_day, before_execution).",
+        ),
+        "refers",
+    );
+    // An outcome nobody declared.
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "candidate(A, deny) :-",
+            "candidate(A, forbid) :-",
+        ),
+        "typed",
+    );
 }

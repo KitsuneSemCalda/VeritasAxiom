@@ -10,6 +10,7 @@
 
 mod decide;
 mod hook;
+mod matrix;
 mod options;
 mod shell;
 
@@ -18,6 +19,7 @@ use std::sync::Arc;
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
+pub use matrix::{CellReport, Violation, check_cells, validate};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -54,6 +56,26 @@ pub enum EngineError {
     /// Blocks are each valid but wrong together (arity, stratification) or evaluation failed.
     #[error("constitution rules: {0}")]
     Program(#[from] InferError),
+    /// A table breaks a constraint the constitution declares in `MATRIX`.
+    #[error("constitution matrix: {}", summary(.violations))]
+    Matrix {
+        /// Every broken constraint.
+        violations: Vec<Violation>,
+    },
+}
+
+/// The first few violations on one line, and how many more there are.
+fn summary(violations: &[Violation]) -> String {
+    const SHOWN: usize = 5;
+    let mut text: Vec<String> = violations
+        .iter()
+        .take(SHOWN)
+        .map(ToString::to_string)
+        .collect();
+    if violations.len() > SHOWN {
+        text.push(format!("and {} more", violations.len() - SHOWN));
+    }
+    text.join("; ")
 }
 
 /// Join the constitution's `veritas` blocks into one solved model.
@@ -72,7 +94,13 @@ pub fn build_model(constitution: &Constitution, limits: Limits) -> Result<Model,
         source.push_str(&block.source);
         source.push('\n');
     }
-    Ok(Program::parse(&source)?.solve(limits)?)
+    let model = Program::parse(&source)?.solve(limits)?;
+    let violations = validate(&model);
+    if violations.is_empty() {
+        Ok(model)
+    } else {
+        Err(EngineError::Matrix { violations })
+    }
 }
 
 /// A fact asserted for one call, with where it came from.

@@ -61,8 +61,12 @@ settings; this repository does not touch your `.claude/`:
 
 - `pre-tool-use` puts each Bash command (split at `;`, `&&`, `||`, `|`, newlines, quote-aware) and
   each tool call into action classes using the lists in `constitution/COMMANDS.md`, asks the same
-  `decide`, and answers `permissionDecision: "ask"` with the reason when the outcome is
-  `ask_human` or `ask_owner`. It never approves anything. **Anything not in the lists asks**, as does
+  `decide` with the evidence the hook itself watched in this session, and answers
+  `permissionDecision: "ask"` with the reason for every outcome but `allow` and `allow_with_checks`
+  (`ask_human`, `ask_owner`, and `blocked_pending` when a check owed *before* the call, such as the
+  tests before a `git push`, has not been seen), or `"deny"` for an action the constitution makes
+  absolute (changing itself). It never approves anything, and an outcome it does not know asks.
+  **Anything not in the lists asks**, as does
   a command it cannot parse (`$(...)`, backticks, here-documents, subshells), a payload it cannot
   read and a constitution that does not load (the hook exits 0 with a question: exit 1 would let
   the call through).
@@ -72,6 +76,11 @@ settings; this repository does not touch your `.claude/`:
   only fires on success, so success is what is observed.
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
+
+`veritas-engine --check` loads the constitution, validates the closed matrices it declares in
+`constitution/MATRIX.md` (finite domains, a total order of outcomes, no conflicting or missing
+rows) and enumerates every action with every subset of the evidence it owes. Run it before
+regenerating the manifest.
 
 Limits: paths inside a shell command are compared as written, so on Windows Git Bash (`/c/Users/...`
 against `C:\Users\...`) the protection of the constitution tree through Bash is not verified; the

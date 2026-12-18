@@ -210,12 +210,23 @@ pub fn decide(
             json!({"action": get("A"), "check": get("C")})
         })
         .collect();
+    // The checks that must hold before the action runs (`check_stage`), a subset of `missing`.
+    let before_execution: Vec<Json> = model
+        .query("missing_precondition(A, C)")
+        .map_err(|e| internal(e.to_string()))?
+        .into_iter()
+        .map(|binding| {
+            let get = |name: &str| binding.get(name).map(ToString::to_string);
+            json!({"action": get("A"), "check": get("C")})
+        })
+        .collect();
     Ok(json!({
         "decision": decision,
         "per_action": per_action,
         "reasons": column(&model, "reason(R)", "R"),
         "required_checks": {
             "missing": missing,
+            "before_execution": before_execution,
             "awaiting_person": column(&model, "completion_open(A)", "A"),
         },
         "routing": routing.map(|got| json!({

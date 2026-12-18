@@ -136,6 +136,10 @@ fn digest(record: &Record) -> String {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Ledger {
     records: Vec<Record>,
+    /// The last value of each (entity, axis) and the kind of each entity: derived from `records`
+    /// when one is pushed, so a lookup does not scan the history.
+    latest: BTreeMap<(String, String), String>,
+    kinds: BTreeMap<String, String>,
 }
 
 impl Ledger {
@@ -164,11 +168,9 @@ impl Ledger {
         if !symbol(axis) {
             return None;
         }
-        self.records
-            .iter()
-            .rev()
-            .find(|r| r.request.entity == entity && r.request.axis == axis)
-            .map(|r| r.request.to.clone())
+        self.latest
+            .get(&(entity.to_owned(), axis.to_owned()))
+            .cloned()
             .or_else(|| column(model, &format!("initial_state({axis}, V)"), "V").pop())
     }
 
@@ -196,8 +198,18 @@ impl Ledger {
             hash: String::new(),
         };
         record.hash = digest(&record);
+        Ok(self.push(record))
+    }
+
+    fn push(&mut self, record: Record) -> &Record {
+        let r = &record.request;
+        self.latest
+            .insert((r.entity.clone(), r.axis.clone()), r.to.clone());
+        self.kinds
+            .entry(r.entity.clone())
+            .or_insert_with(|| r.kind.clone());
         self.records.push(record);
-        Ok(&self.records[self.records.len() - 1])
+        &self.records[self.records.len() - 1]
     }
 
     /// Everything the constitution requires for this step; returns the value before it.
@@ -223,12 +235,12 @@ impl Ledger {
         if !holds(model, &format!("domain(provenance, {})", r.origin)) {
             return Err(Refusal::Unknown(format!("{} is not an origin", r.origin)));
         }
-        if let Some(first) = self.history(&r.entity).next()
-            && first.request.kind != r.kind
+        if let Some(kind) = self.kinds.get(&r.entity)
+            && *kind != r.kind
         {
             return Err(Refusal::Unknown(format!(
-                "{} is a {}, not a {}",
-                r.entity, first.request.kind, r.kind
+                "{} is a {kind}, not a {}",
+                r.entity, r.kind
             )));
         }
         let Some(from) = self.state(model, &r.entity, &r.axis) else {
@@ -298,7 +310,7 @@ impl Ledger {
                     record.from
                 )));
             }
-            ledger.records.push(record);
+            ledger.push(record);
         }
         Ok(ledger)
     }

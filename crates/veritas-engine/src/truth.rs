@@ -246,19 +246,25 @@ impl Graph {
             .filter(|(e, ok)| **ok && !derived.contains(**e))
             .map(|(e, _)| *e)
             .collect();
-        loop {
-            let before = valid.len();
-            for j in &self.justifications {
-                let c = j.conclusion.as_str();
-                if !valid.contains(c)
-                    && clean[c]
-                    && j.premises.iter().all(|p| valid.contains(p.as_str()))
-                {
-                    valid.insert(c);
-                }
+        // Worklist: a justification fires when its last premise becomes valid. Linear in the
+        // size of the graph, whatever order the justifications were added in.
+        let mut missing: Vec<usize> = Vec::with_capacity(self.justifications.len());
+        let mut used_by: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (index, j) in self.justifications.iter().enumerate() {
+            let premises: BTreeSet<&str> = j.premises.iter().map(String::as_str).collect();
+            missing.push(premises.len());
+            for p in premises {
+                used_by.entry(p).or_default().push(index);
             }
-            if valid.len() == before {
-                break;
+        }
+        let mut queue: Vec<&str> = valid.iter().copied().collect();
+        while let Some(premise) = queue.pop() {
+            for &index in used_by.get(premise).map_or(&[][..], Vec::as_slice) {
+                missing[index] -= 1;
+                let conclusion = self.justifications[index].conclusion.as_str();
+                if missing[index] == 0 && clean[conclusion] && valid.insert(conclusion) {
+                    queue.push(conclusion);
+                }
             }
         }
         let unsupported = derived

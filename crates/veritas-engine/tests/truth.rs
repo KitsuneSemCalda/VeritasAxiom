@@ -299,3 +299,37 @@ fn a_justification_needs_every_premise() {
         .unwrap();
     assert_eq!(g.support(&model, &ledger, "k"), Support::Invalid);
 }
+
+/// Justifications added in the worst order for a naive fixpoint (the last conclusion first): the
+/// assessment stays linear. At this size the round-by-round version took over thirty seconds.
+#[test]
+fn a_long_chain_added_backwards_is_assessed_in_linear_time() {
+    let (model, v) = load();
+    let n = 9_000;
+    let mut g = Graph::new();
+    for i in 0..n {
+        g.declare(&format!("n{i}"), "claim").unwrap();
+    }
+    for i in (1..n).rev() {
+        g.justify(just(
+            &format!("j{i}"),
+            &format!("n{i}"),
+            &[&format!("n{}", i - 1)],
+        ))
+        .unwrap();
+    }
+    let started = std::time::Instant::now();
+    let mut ledger = Ledger::new();
+    assert_eq!(g.assess(&model, &ledger).valid.len(), n);
+    ledger
+        .apply(&model, &v, change("n0", "freshness", "stale"))
+        .unwrap();
+    let after = g.assess(&model, &ledger);
+    assert_eq!(after.valid.len(), 0);
+    assert_eq!(after.unsupported.len(), n - 1);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}

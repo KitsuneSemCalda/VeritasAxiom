@@ -524,7 +524,8 @@ fn a_push_is_blocked_until_the_session_has_seen_the_tests_pass() {
         assert!(answer.is_some(), "{command} went through with no tests run");
         let why = reason(&answer);
         assert!(
-            why.contains("blocked_pending")
+            why.contains("own plain command")
+                && why.contains("blocked_pending")
                 && why.contains("tests_passed")
                 && why.contains("owed before this runs"),
             "{why}"

@@ -667,7 +667,9 @@ impl Hook<'_> {
             }
             "blocked_pending" => {
                 reason.push_str(
-                    ". Do that first and try again; or approve this call if you know it holds.",
+                    ". Do that first and try again; or approve this call if you know it holds. \
+                     The hook counts a test run only when it is its own plain command (no pipe, \
+                     no `&&`, not `--no-run`), run after the last edit.",
                 );
                 Some(ask(&reason))
             }

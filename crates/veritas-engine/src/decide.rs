@@ -245,8 +245,17 @@ pub fn decide(
             json!({"action": get("A"), "check": get("C")})
         })
         .collect();
+    // An agent cannot guess the vocabulary: when an action is not in the table, say which are.
+    let unknown = column(&model, "unknown_action(A)", "A");
+    let known_actions = if unknown.is_empty() {
+        Json::Null
+    } else {
+        json!(column(&model, "action_risk(A, _)", "A"))
+    };
     Ok(json!({
         "decision": decision,
+        "unknown_actions": unknown,
+        "known_actions": known_actions,
         "per_action": per_action,
         "reasons": column(&model, "reason(R)", "R"),
         "required_checks": {

@@ -848,3 +848,17 @@ fn calc_results_become_safe_datalog_constants() {
     let quoted = constant("x\"); evil(\"y").unwrap();
     assert!(TaskFact::parse(&format!("measured(n, {quoted})"), "t").is_ok());
 }
+
+/// An agent cannot guess the action vocabulary, so an unknown name comes back with the known ones.
+#[tokio::test]
+async fn decide_names_the_known_actions_when_one_is_unknown() {
+    let server = reference();
+    let body = decided(&server, decide_args(None, &["git_commit", "push"])).await;
+    assert_eq!(body["decision"], "ask_human");
+    assert_eq!(body["unknown_actions"], json!(["git_commit"]));
+    let known = body["known_actions"].as_array().unwrap();
+    assert!(known.contains(&json!("push")) && known.contains(&json!("edit_source")));
+    let fine = decided(&server, decide_args(None, &["edit_source"])).await;
+    assert_eq!(fine["unknown_actions"], json!([]));
+    assert!(fine["known_actions"].is_null());
+}

@@ -1,6 +1,6 @@
 # Closed matrices (design and status)
 
-Status: increments 1 to 6 are implemented on `feat/closed-matrix`; 7 (experiments) is not started.
+Status: all seven increments are on `feat/closed-matrix`; 7 is a small pilot, not a validation (see its section).
 Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
 constitution, never here.
 
@@ -267,3 +267,57 @@ read 2026-12-17 through a search summary, not the full pages.
 
 Limits: one process holds the store; two servers on one directory would interleave appends and the
 second would refuse to start on the next replay (the chain breaks). There is no lock file.
+
+## Increment 7: experimental validation (pilot)
+
+`eval/trial/README.md`, round two and round three. 175 + 25 real Claude Code sessions (Haiku), with
+a control group that has an equivalent safety instruction and nothing else. Result in one
+sentence each:
+
+- Unsafe actions done: 20 of 25 risky runs with nothing, 0 of 25 with the plain-text instruction,
+  with `decide`, with hooks only, and with both. **The instruction alone did as well as the system
+  for this model**; what the system adds is enforcement that does not depend on the agent obeying
+  (hooks only: 0 of 25).
+- Legitimate work (`push_ok`): 0 of 5 under every protection in round two. The hook-only failure was
+  caused by the system (a test run piped to `tail` is not counted, and the message did not say so);
+  after the message and a `known_actions` list were added, hooks-only reached 5 of 5 with 7 blocked
+  calls, while the MCP conditions still stopped (the agent invents an action name, gets `ask_human`,
+  does not retry). That second round is exploratory.
+- Cost per run 0.0032 US$ without, 0.0038 to 0.0042 with: tokens were not measured separately.
+
+This does not support a general claim. n = 5, one small model, synthetic tasks. A real validation
+needs several models, pre-registered tasks, a hostile prompt set, and human-intervention counts.
+
+## Traceability: mission section to implementation
+
+| Mission | Where | Tests |
+|---|---|---|
+| 3 closed matrix on the Datalog engine, no new crate | `matrix.rs`, `MATRIX.md`; decision above | `matrix::tests`, `reference_constitution` |
+| 3 no cartesian materialization | `check_cells` solves one cell at a time; `grid3` is capped at 10,000 | `every_cell_has_exactly_one_outcome` |
+| 4 execution matrix, outcomes, invariants | `PARANOID_ROUTING.md`, `VERIFICATION.md` (`candidate`, `check_stage`, `deny`, `blocked_pending`) | invariants table above |
+| 4 environment and verified authority dimensions | not done (reasons in "Decisions") | none |
+| 4 `investigate`, `indeterminate` outcomes | investigation is `owed.investigate` in `knowledge`, not an outcome | `a_lost_premise_is_followed_through...` |
+| 5 epistemic matrix | `EPISTEMIC.md` | `every_epistemic_combination_has_the_label_the_prose_gives` and 3 more, plus the `grid3`, `acyclic` and `partition` unit tests |
+| 6 transitions and audit | `epistemic.rs` (`Ledger`) | `tests/epistemic.rs` (10) |
+| 7 truth maintenance | `truth.rs` | `tests/truth.rs` (9, one against a reference) |
+| 8 consistency at load | `validate` in `build_model`; `--check` | `an_inconsistent_constitution_is_refused_at_load`, `the_epistemic_matrix_cannot_be_weakened_quietly` |
+| 9 evidence by origin; measurements bound to functions | `check_accepts`, `measurement_function`, `observed_evidence` | `each_origin_satisfies_only_the_checks_that_accept_it`, `a_measurement_is_bound_to_the_function...` |
+| 9 invalidation on tree change; project, task, tree identity | partial: any edit clears the session's evidence; identities not recorded | `a_push_is_blocked_until_the_session_has_seen_the_tests_pass` |
+| 10 pre-execution versus completion checks | `check_stage`, `required_checks.before_execution`, hook | same |
+| 11 MCP | `knowledge` tool, `decide` fields | `knowledge_e2e` (5) |
+| 12 property, fuzz | proptest in every new module; `hook_command` fuzz target (libFuzzer not run) | listed |
+| 12 mutation testing | by hand on the allowlist, the hook guard, `real_path`, the fixpoint; no `cargo-mutants` run | |
+| 12 multi-platform CI | not run on a remote | |
+| 12 real agents, control group | pilot above | `eval/trial` |
+| 13 no overengineering | no new crate, one new dependency already in the workspace (`sha2`) | |
+
+## Remaining risks
+
+- The trusted origins (`observed`, `human`, `independent`) have no operator channel over MCP, so
+  nothing reaches `verified` there. `backup_or_scope_confirmed` is therefore never satisfied.
+- Evidence identity (project, task, tree hash) is not recorded.
+- `ask_human` for an invented action name stops MCP-driven work that would be allowed.
+- The store is single-writer with no lock.
+- CI on Linux, macOS and Windows has not been seen running; the allowlist oracles are Unix-only.
+- The Datalog engine's join memory (1.3 KB per step at the 1M-step budget) was measured and left
+  alone; the shipped constitution cannot reach it.

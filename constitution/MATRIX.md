@@ -19,6 +19,13 @@ The constraints, each with what it catches:
   transitive, and every pair is ordered). Catches two maximal outcomes.
 - `refers(P, C, Q, D)`, `refers2(P, C1, C2, Q, D1, D2)`: the values in `P` also appear in `Q`.
   Catches a reference to something that does not exist.
+- `grid3(Pred, D1, D2, D3)`: `Pred` has four columns; every combination of the first three, drawn
+  from the domains, has exactly one row. Catches a missing or doubled cell of a table keyed by
+  three attributes (`EPISTEMIC.md`).
+- `acyclic(Pred, From, To)`: the graph from column `From` to column `To` has no cycle. Catches a
+  transition table that lets knowledge go back to a state it left.
+- `partition(P, Q, Domain)`: unary `P` and `Q` are disjoint and together cover `Domain`. Catches an
+  origin that is both trusted and untrusted, or neither.
 - `monotone(RiskOrder, Table, OutcomeOrder)`: if one risk outranks another, its outcome in `Table`
   is the same or stricter. Catches raising the risk and lowering what is required.
 

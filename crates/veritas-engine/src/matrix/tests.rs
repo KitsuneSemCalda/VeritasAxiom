@@ -188,6 +188,102 @@ fn a_declaration_about_nothing_is_an_error_not_a_panic() {
     }
 }
 
+// ---- grid, acyclic, partition --------------------------------------------------------------
+
+const TABLE: &str = "
+domain(a, a1). domain(a, a2). domain(b, b1). domain(b, b2). domain(c, c1).
+t(a1, b1, c1, x). t(a1, b2, c1, x). t(a2, b1, c1, y). t(a2, b2, c1, y).
+grid3(t, a, b, c).
+";
+
+#[test]
+fn a_grid_needs_exactly_one_row_per_combination() {
+    assert!(validate(&model(TABLE)).is_empty());
+    let missing = validate(&model(&TABLE.replace("t(a2, b2, c1, y).", "")));
+    assert!(
+        missing
+            .iter()
+            .any(|v| v.check == "grid" && v.detail.contains("a2, b2, c1) has 0")),
+        "{missing:?}"
+    );
+    let twice = validate(&model(&format!("{TABLE}\nt(a1, b1, c1, y).")));
+    assert!(
+        twice
+            .iter()
+            .any(|v| v.check == "grid" && v.detail.contains("has 2")),
+        "{twice:?}"
+    );
+    for bad in [
+        "grid3(t, a, b, nowhere).",
+        "grid3(nowhere, a, b, c).",
+        "grid3(domain, a, b, c).",
+    ] {
+        assert!(
+            !validate(&model(&format!("{TABLE}\n{bad}"))).is_empty(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_transition_cycle_is_refused() {
+    let ok = "s(a, b). s(b, c). s(a, c). acyclic(s, 1, 2).";
+    assert!(validate(&model(ok)).is_empty());
+    for cyc in [
+        "s(a, b). s(b, a). acyclic(s, 1, 2).",
+        "s(a, a). acyclic(s, 1, 2).",
+        "s(a, b). s(b, c). s(c, a). s(c, d). acyclic(s, 1, 2).",
+    ] {
+        assert_eq!(checks(cyc), ["acyclic"], "{cyc}");
+    }
+    assert!(!validate(&model("s(a, b). acyclic(s, 1, 9).")).is_empty());
+}
+
+#[test]
+fn a_partition_has_no_overlap_and_no_gap() {
+    let base = "domain(d, x). domain(d, y). domain(d, z). p(x). q(y). q(z). partition(p, q, d).";
+    assert!(validate(&model(base)).is_empty());
+    assert!(
+        validate(&model(&base.replace("q(z).", "")))
+            .iter()
+            .any(|v| v.detail.contains("neither"))
+    );
+    assert!(
+        validate(&model(&base.replace("q(z).", "q(z). q(x).")))
+            .iter()
+            .any(|v| v.detail.contains("both"))
+    );
+    assert!(
+        validate(&model(&base.replace("q(z).", "q(z). q(w).")))
+            .iter()
+            .any(|v| v.detail.contains("not in domain"))
+    );
+}
+
+proptest! {
+    /// `acyclic` agrees with a reference: an edge set is acyclic iff a topological numbering exists
+    /// (found by brute force over permutations).
+    #[test]
+    fn the_cycle_check_agrees_with_a_reference_implementation(
+        bits in prop::collection::vec(any::<bool>(), 16),
+    ) {
+        let edges: Vec<(usize, usize)> = (0..4).flat_map(|a| (0..4).map(move |b| (a, b)))
+            .enumerate().filter(|(i, _)| bits[*i]).map(|(_, e)| e).collect();
+        let mut source = String::from("s(zz, zz2) :- s(zz, zz2).\nacyclic(s, 1, 2).\n");
+        for (a, b) in &edges { source.push_str(&format!("s({}, {}).\n", NAMES[*a], NAMES[*b])); }
+        // Reference: a numbering where every edge goes strictly upward exists iff acyclic.
+        fn perms(items: &mut Vec<usize>, at: usize, out: &mut Vec<Vec<usize>>) {
+            if at == items.len() { out.push(items.clone()); return; }
+            for i in at..items.len() { items.swap(at, i); perms(items, at + 1, out); items.swap(at, i); }
+        }
+        let mut all = Vec::new();
+        perms(&mut (0..4).collect(), 0, &mut all);
+        let acyclic = all.iter().any(|rank| edges.iter().all(|(a, b)| rank[*a] < rank[*b]));
+        let mine = validate(&model(&source)).iter().all(|v| v.check != "acyclic");
+        prop_assert_eq!(mine, acyclic, "{:?}", edges);
+    }
+}
+
 // ---- the cells -----------------------------------------------------------------------------
 
 /// The decision machinery of the reference constitution, small: candidates, the strictest wins,

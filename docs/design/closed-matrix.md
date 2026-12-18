@@ -1,6 +1,6 @@
 # Closed matrices (design and status)
 
-Status: increments 1 and 2 are implemented on `feat/closed-matrix`; 3 to 7 are not started.
+Status: increments 1 to 3 are implemented on `feat/closed-matrix`; 4 to 7 are not started.
 Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
 constitution, never here.
 
@@ -134,5 +134,31 @@ validation; `veritas-engine --check` enumerates the 36 cells of the reference co
 1. Domains and invariants (this document, `constitution/MATRIX.md`, `matrix.rs`): done.
 2. Execution matrix and constitutional validation, `deny` and `blocked_pending`, check stages, the
    hook reading session evidence: done, within the limits above.
-3. Epistemic matrix. 4. Transitions and evidence integrity. 5. Dependencies and truth
+3. Epistemic matrix (`constitution/EPISTEMIC.md`): done, see below.
+4. Transitions and evidence integrity. 5. Dependencies and truth
    maintenance. 6. MCP and hooks. 7. Experimental validation: not started.
+
+## Increment 3: the epistemic matrix
+
+`constitution/EPISTEMIC.md`. Kind (hypothesis, claim, axiom, evidence, rule, conclusion, proof,
+contradiction) is fixed for an entity. State is four orthogonal attributes: `verification`
+(unknown, unverified, supported, verified), `standing` (open, contradicted, refuted), `freshness`
+(current, stale) and `basis` (asserted, derived), plus the `provenance` of the support. One label
+per combination, `epistemic_state/4`; refuted beats contradicted beats stale beats the verification
+value, so a problem is never hidden by an earlier verification. A derived conclusion keeps
+`verification` of its own premises: derivation is validity of form, not truth of the premises. A
+genuine piece of evidence does not verify a claim: it moves the claim to `supported` only.
+
+Provenance is partitioned into `trusted_origin` (observed, computed, independent, human) and
+`never_trusted` (agent_declared, unknown). The step to `verified` is the only one that asks for a
+trusted origin. Steps for verification and standing are acyclic; freshness may cycle, which is
+what revalidation is.
+
+The validator gained three generic constraints, `grid3`, `acyclic` and `partition`, with
+differential tests (cycle check against a brute-force numbering). No Rust knows what a label is.
+
+Limits: this increment declares and closes the vocabulary and the allowed steps. Nothing yet stores
+an entity's state, applies a step, records its history, or exposes it over MCP: those are
+increments 4 to 6. `basis` and `kind` are declared and typed but no rule restricts which steps a
+kind may take; that needs the transition record of increment 4, where there is something to check
+it against.

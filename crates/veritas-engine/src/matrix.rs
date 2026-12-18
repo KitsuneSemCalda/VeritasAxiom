@@ -1,7 +1,7 @@
 //! Checks of the closed matrices a constitution declares (`MATRIX.md`).
 //!
 //! The schema is data: `domain/2`, `typed/3`, `key1/2`, `key2/3`, `total/3`, `order/2`, `refers/4`,
-//! `refers2/6` and `monotone/3` facts. Nothing here knows what a risk or an outcome is; it reads
+//! `refers2/6`, `monotone/3`, `grid3/4`, `acyclic/3` and `partition/3` facts. Nothing here knows what a risk or an outcome is; it reads
 //! the declarations from the solved model and checks the tables against them.
 //!
 //! Two levels, because a hook starts a process per tool call and has to stay fast:
@@ -125,6 +125,9 @@ pub fn validate(model: &Model) -> Vec<Violation> {
     orders(model, &schema, &mut found);
     refers(model, &mut found);
     monotone(model, &mut found);
+    grids(model, &schema, &mut found);
+    acyclics(model, &mut found);
+    partitions(model, &schema, &mut found);
     found
 }
 
@@ -361,6 +364,147 @@ fn refers(model: &Model, found: &mut Vec<Violation>) {
                         tuple.join(", "),
                         value.join(", ")
                     ),
+                ));
+            }
+        }
+    }
+}
+
+/// Most combinations a `grid3` may enumerate.
+const MAX_GRID: usize = 10_000;
+
+/// `grid3(Pred, D1, D2, D3)`: `Pred` has four columns; columns 1 to 3 range over the domains,
+/// and every combination has exactly one row. Closes a decision table whose key has three parts.
+fn grids(model: &Model, schema: &Schema, found: &mut Vec<Violation>) {
+    for row in rows(model, "grid3", 4) {
+        let (pred, doms) = (&row[0], [&row[1], &row[2], &row[3]]);
+        let values: Option<Vec<&BTreeSet<String>>> =
+            doms.iter().map(|d| schema.domains.get(*d)).collect();
+        let (Some(values), Some(4)) = (values, arity_of(model, pred)) else {
+            found.push(violation(
+                "grid",
+                format!("{pred} is not a predicate of four columns over declared domains"),
+            ));
+            continue;
+        };
+        if values.iter().map(|v| v.len()).product::<usize>() > MAX_GRID {
+            found.push(violation(
+                "grid",
+                format!("{pred}: more than {MAX_GRID} cells"),
+            ));
+            continue;
+        }
+        let mut count: BTreeMap<Vec<String>, usize> = BTreeMap::new();
+        for r in rows(model, pred, 4) {
+            *count.entry(r[..3].to_vec()).or_default() += 1;
+        }
+        for a in values[0] {
+            for b in values[1] {
+                for c in values[2] {
+                    let n = count.get(&vec![a.clone(), b.clone(), c.clone()]).copied();
+                    if n != Some(1) {
+                        found.push(violation(
+                            "grid",
+                            format!("{pred}({a}, {b}, {c}) has {} rows, not 1", n.unwrap_or(0)),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `acyclic(Pred, From, To)`: the graph with an edge from column `From` to column `To` has no
+/// cycle. Catches a transition table that lets knowledge go round and round.
+fn acyclics(model: &Model, found: &mut Vec<Violation>) {
+    for row in rows(model, "acyclic", 3) {
+        let pred = &row[0];
+        let Some(arity) = arity_of(model, pred) else {
+            found.push(violation(
+                "acyclic",
+                format!("{pred} is not a predicate of this constitution"),
+            ));
+            continue;
+        };
+        let (Some(a), Some(b)) = (index(&row[1], arity), index(&row[2], arity)) else {
+            found.push(violation("acyclic", format!("{pred} has no such column")));
+            continue;
+        };
+        let mut edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for r in rows(model, pred, arity) {
+            edges.entry(r[a].clone()).or_default().insert(r[b].clone());
+        }
+        // Kahn: repeatedly remove nodes with no incoming edge; what is left lies on or after a cycle.
+        let mut nodes: BTreeSet<String> = edges.keys().cloned().collect();
+        nodes.extend(edges.values().flatten().cloned());
+        loop {
+            let targets: BTreeSet<&String> = edges
+                .iter()
+                .filter(|(from, _)| nodes.contains(*from))
+                .flat_map(|(_, to)| to.iter())
+                .collect();
+            let free: Vec<String> = nodes
+                .iter()
+                .filter(|n| !targets.contains(n))
+                .cloned()
+                .collect();
+            if free.is_empty() {
+                break;
+            }
+            for n in free {
+                nodes.remove(&n);
+            }
+        }
+        if !nodes.is_empty() {
+            found.push(violation(
+                "acyclic",
+                format!(
+                    "{pred} has a cycle among {}",
+                    nodes.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+    }
+}
+
+/// `partition(P, Q, Domain)`: unary `P` and `Q` are disjoint and together hold every value of the
+/// domain. Catches a value that is both trusted and untrusted, or neither.
+fn partitions(model: &Model, schema: &Schema, found: &mut Vec<Violation>) {
+    for row in rows(model, "partition", 3) {
+        let (p, q, domain) = (&row[0], &row[1], &row[2]);
+        let Some(values) = schema.domains.get(domain) else {
+            found.push(violation(
+                "partition",
+                format!("domain {domain} is not declared"),
+            ));
+            continue;
+        };
+        if arity_of(model, p) != Some(1) || arity_of(model, q) != Some(1) {
+            found.push(violation(
+                "partition",
+                format!("{p} and {q} must be unary predicates"),
+            ));
+            continue;
+        }
+        let (a, b) = (column(&rows(model, p, 1), 0), column(&rows(model, q, 1), 0));
+        for v in values {
+            match (a.contains(v), b.contains(v)) {
+                (true, true) => found.push(violation(
+                    "partition",
+                    format!("{v} is in both {p} and {q}"),
+                )),
+                (false, false) => found.push(violation(
+                    "partition",
+                    format!("{v} is in neither {p} nor {q}"),
+                )),
+                _ => {}
+            }
+        }
+        for v in a.union(&b) {
+            if !values.contains(v) {
+                found.push(violation(
+                    "partition",
+                    format!("{v} is not in domain {domain}"),
                 ));
             }
         }

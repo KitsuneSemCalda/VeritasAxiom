@@ -746,3 +746,133 @@ fn an_inconsistent_constitution_is_refused_at_load() {
         "typed",
     );
 }
+
+// ---- the epistemic matrix ---------------------------------------------------------------------
+
+fn label(base: &Model, v: &str, s: &str, f: &str) -> String {
+    column(base, &format!("epistemic_state({v}, {s}, {f}, L)"), "L").remove(0)
+}
+
+/// Written out, not derived from the table: what each combination of attributes must be called.
+#[test]
+fn every_epistemic_combination_has_the_label_the_prose_gives() {
+    let base = base();
+    let mut cells = 0;
+    for v in ["unknown", "unverified", "supported", "verified"] {
+        for s in ["open", "contradicted", "refuted"] {
+            for f in ["current", "stale"] {
+                let want = match (s, f) {
+                    ("refuted", _) => "refuted",
+                    ("contradicted", _) => "contradicted",
+                    ("open", "stale") => "stale",
+                    _ => v,
+                };
+                assert_eq!(
+                    column(&base, &format!("epistemic_state({v}, {s}, {f}, L)"), "L"),
+                    [want],
+                    "{v} {s} {f}"
+                );
+                cells += 1;
+            }
+        }
+    }
+    assert_eq!(cells, 24);
+}
+
+/// Nothing that is refuted, contradicted or stale reads as verified, however well it was verified.
+#[test]
+fn a_problem_is_never_hidden_by_verification() {
+    let base = base();
+    for (s, f) in [
+        ("refuted", "current"),
+        ("contradicted", "current"),
+        ("open", "stale"),
+        ("refuted", "stale"),
+    ] {
+        assert_ne!(label(&base, "verified", s, f), "verified", "{s} {f}");
+    }
+}
+
+/// The agent cannot be the source of `verified`, and the two lists leave no origin out.
+#[test]
+fn an_agents_own_word_never_confers_verified() {
+    let base = base();
+    assert_eq!(
+        column(&base, "trusted_origin(P)", "P"),
+        ["computed", "human", "independent", "observed"]
+    );
+    assert_eq!(
+        column(&base, "never_trusted(P)", "P"),
+        ["agent_declared", "unknown"]
+    );
+    // Only the last verification step needs a trusted origin, and no step skips a level.
+    assert_eq!(
+        column(&base, "step_needs_trusted_origin(verification, F, T)", "T"),
+        ["verified"]
+    );
+    let steps = column(&base, "verification_step(F, T)", "F");
+    assert_eq!(steps, ["supported", "unknown", "unverified"]);
+}
+
+#[test]
+fn the_epistemic_matrix_cannot_be_weakened_quietly() {
+    // A label missing for one combination.
+    refused(
+        mutated(
+            "EPISTEMIC.md",
+            "epistemic_state(V, open, current, V) :- domain(verification, V).",
+            "",
+        ),
+        "grid",
+    );
+    // Two labels for one combination.
+    refused(
+        mutated(
+            "EPISTEMIC.md",
+            "epistemic_state(V, open, stale, stale) :- domain(verification, V).",
+            "epistemic_state(V, open, stale, stale) :- domain(verification, V).\nepistemic_state(V, open, stale, V) :- domain(verification, V).",
+        ),
+        "grid",
+    );
+    // The agent's word becomes a trusted origin: it is in both lists.
+    refused(
+        mutated(
+            "EPISTEMIC.md",
+            "trusted_origin(human).",
+            "trusted_origin(human).\ntrusted_origin(agent_declared).",
+        ),
+        "partition",
+    );
+    // An origin in neither list.
+    refused(
+        mutated("EPISTEMIC.md", "never_trusted(unknown).", ""),
+        "partition",
+    );
+    // Knowledge allowed to fall back from verified to unverified: a cycle.
+    refused(
+        mutated(
+            "EPISTEMIC.md",
+            "verification_step(supported, verified).",
+            "verification_step(supported, verified).\nverification_step(verified, unverified).",
+        ),
+        "acyclic",
+    );
+    // A refuted entity allowed to reopen.
+    refused(
+        mutated(
+            "EPISTEMIC.md",
+            "standing_step(open, refuted).",
+            "standing_step(open, refuted).\nstanding_step(refuted, open).",
+        ),
+        "acyclic",
+    );
+    // A label that does not exist.
+    refused(
+        mutated(
+            "EPISTEMIC.md",
+            "epistemic_state(V, refuted, F, refuted)",
+            "epistemic_state(V, refuted, F, dead)",
+        ),
+        "typed",
+    );
+}

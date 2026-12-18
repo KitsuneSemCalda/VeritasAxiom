@@ -95,9 +95,11 @@ pub(crate) fn append(dir: &Path, session: &str, record: &Json) -> Result<(), App
     let io = |what: &str, e: std::io::Error| AppendError::Io(format!("{what}: {e}"));
     std::fs::create_dir_all(dir).map_err(|e| io("state directory", e))?;
     let is_new = !file.exists();
+    // Write access, not append-only: on Windows a lock needs a handle that can read or write.
     let lock = OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(false)
         .open(file.with_extension("lock"))
         .map_err(|e| io("lock file", e))?;
     lock.lock().map_err(|e| io("lock", e))?;

@@ -985,6 +985,35 @@ fn an_alias_cannot_hide_an_action_or_point_nowhere() {
     );
 }
 
+/// A hint is only a suggestion: it cannot be a real action or an alias, and must point at actions.
+#[test]
+fn a_hint_cannot_be_an_action_an_alias_or_point_nowhere() {
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_hint(publish, push).",
+            "action_hint(deploy, push).",
+        ),
+        "forbidden",
+    );
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_hint(publish, push).",
+            "action_hint(commit, push).",
+        ),
+        "forbidden",
+    );
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_hint(publish, push).",
+            "action_hint(publish, nothing_like_it).",
+        ),
+        "refers",
+    );
+}
+
 /// An alias never lowers what a name would have cost: its outcome equals the action it names.
 #[test]
 fn an_alias_gets_exactly_the_outcome_of_its_action() {

@@ -275,11 +275,20 @@ pub fn decide(
     } else {
         json!(column(&model, "action_risk(A, _)", "A"))
     };
+    // A name that could mean several actions asks a person, but says which it may have meant.
+    let did_you_mean: serde_json::Map<String, Json> = unknown
+        .iter()
+        .filter_map(|name| {
+            let options = column(&model, &format!("action_hint({name}, A)"), "A");
+            (!options.is_empty()).then(|| (name.clone(), json!(options)))
+        })
+        .collect();
     Ok(json!({
         "decision": decision,
         "aliased": aliased,
         "unknown_actions": unknown,
         "known_actions": known_actions,
+        "did_you_mean": did_you_mean,
         "per_action": per_action,
         "reasons": column(&model, "reason(R)", "R"),
         "required_checks": {

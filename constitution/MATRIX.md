@@ -95,6 +95,9 @@ typed(action_alias, 2, action).
 key1(action_alias, 1).
 refers(action_alias, 2, action_risk, 1).
 forbidden(shadowed_alias).
+typed(action_hint, 2, action).
+refers(action_hint, 2, action_risk, 1).
+forbidden(hinted_name_taken).
 
 typed(check_accepts, 1, check).
 typed(check_accepts, 2, provenance).

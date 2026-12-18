@@ -86,7 +86,8 @@ refuses, so with evidence present it silently returned nothing. It now passes th
 
 ## Not done here
 
-- No test with a real Claude Code session of the whole path (round five of the trial, below).
+- A real Claude Code session of the whole path ran in `eval/trial` round five: the sharing works
+  (one run end to end), but 4 of 5 `push_ok` runs stop at their own up-front `decide`, see there.
 - Nothing yet for Codex, `AI-Memory`, persistent inference, or the `veritas` commands: later
   increments of the mission.
 - The scope of a test run is "no narrowing words"; a project whose bare test command runs less

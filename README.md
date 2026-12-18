@@ -77,6 +77,10 @@ settings; this repository does not touch your `.claude/`:
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
 
+Evidence has an origin. `decide` takes the agent's `has_evidence` claims, but a check such as
+`tests_passed` is satisfied only by what the hook watched, and `business_day` only by the `calc`
+function bound to it; `constitution/VERIFICATION.md` lists which origin each check accepts.
+
 `veritas-engine --check` loads the constitution, validates the closed matrices it declares in
 `constitution/MATRIX.md` (finite domains, a total order of outcomes, no conflicting or missing
 rows) and enumerates every action with every subset of the evidence it owes. Run it before

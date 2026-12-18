@@ -673,9 +673,11 @@ async fn decide_runs_measurements_exactly_and_marks_them_computed() {
         body["measured"],
         json!([{"name": "business_day", "function": "date.is_business_day", "result": "true"}])
     );
+    // The measurement cleared the business day; the claim did not clear the tests, which only
+    // the hook's own observation can.
     assert_eq!(
         body["required_checks"]["missing"],
-        json!([]),
+        json!([{"action": "deploy", "check": "tests_passed"}]),
         "tests claimed, business day measured"
     );
     assert_eq!(
@@ -708,13 +710,13 @@ async fn decide_fails_closed_on_an_unknown_action() {
 #[tokio::test]
 async fn decide_keeps_nothing_between_calls() {
     let server = reference();
-    let mut args = decide_args(None, &["edit_source"]);
-    args.facts = facts(&[("has_evidence(tests_passed)", "ci")]);
+    let mut args = decide_args(None, &["modify_ci"]);
+    args.facts = facts(&[("has_evidence(workflow_reviewed)", "me")]);
     assert_eq!(
         decided(&server, args).await["required_checks"]["missing"],
         json!([])
     );
-    let again = decided(&server, decide_args(None, &["edit_source"])).await;
+    let again = decided(&server, decide_args(None, &["modify_ci"])).await;
     assert_eq!(
         again["required_checks"]["missing"]
             .as_array()
@@ -745,7 +747,30 @@ async fn decide_refuses_facts_that_would_forge_what_it_builds_itself() {
     let mut args = decide_args(None, &["edit_source"]);
     args.facts = facts(&[("has_evidence(tests_passed)", "calc:decimal.cmp")]);
     let body = decided(&server, args).await;
-    assert_eq!(body["required_checks"]["missing"], json!([]));
+    assert_eq!(
+        body["required_checks"]["missing"],
+        json!([{"action": "edit_source", "check": "tests_passed"}]),
+        "a claim does not satisfy a check that needs a witness, whatever its label"
+    );
+}
+
+/// Naming a result `business_day` is not enough: the name is bound to the function that may
+/// produce it, and a claim in the evidence list is not a measurement either.
+#[tokio::test]
+async fn a_measurement_is_bound_to_the_function_allowed_to_produce_it() {
+    let server = reference();
+    let mut args = decide_args(None, &["deploy"]);
+    args.measurements = vec![MeasureArg {
+        name: "business_day".into(),
+        function: "decimal.cmp".into(),
+        args: vec!["1".into(), "1".into()],
+    }];
+    assert!(server.decide(Parameters(args)).await.is_err());
+    let mut args = decide_args(None, &["deploy"]);
+    args.facts = facts(&[("has_evidence(business_day)", "agent")]);
+    let body = decided(&server, args).await;
+    let missing = body["required_checks"]["missing"].to_string();
+    assert!(missing.contains("business_day"), "{missing}");
 }
 
 #[tokio::test]

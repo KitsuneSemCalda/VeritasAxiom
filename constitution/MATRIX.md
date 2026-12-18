@@ -26,6 +26,8 @@ The constraints, each with what it catches:
   transition table that lets knowledge go back to a state it left.
 - `partition(P, Q, Domain)`: unary `P` and `Q` are disjoint and together cover `Domain`. Catches an
   origin that is both trusted and untrusted, or neither.
+- `forbidden(Pred)`: `Pred` has no rows. A rule derives the bad case, and this says it must not
+  happen: the check owed before an action accepting the agent's own word is the case in use.
 - `monotone(RiskOrder, Table, OutcomeOrder)`: if one risk outranks another, its outcome in `Table`
   is the same or stricter. Catches raising the risk and lowering what is required.
 
@@ -88,4 +90,9 @@ refers(owner_approval_required, 1, action_risk, 1).
 refers(absolute_block, 1, action_risk, 1).
 refers(required_check, 1, action_risk, 1).
 refers2(check_stage, 1, 2, required_check, 1, 2).
+
+typed(check_accepts, 1, check).
+typed(check_accepts, 2, provenance).
+total(check_accepts, 1, check).
+forbidden(word_before_the_fact).
 ```

@@ -606,7 +606,7 @@ impl Hook<'_> {
         classified.unlisted.dedup();
         let input = DecideInput {
             actions,
-            evidence: self.observed_evidence_of(payload),
+            observed: self.observed_evidence_of(payload),
             ..DecideInput::default()
         };
         let body = match decide(self.model, self.classifier, input) {
@@ -690,7 +690,7 @@ impl Hook<'_> {
         evidence
             .keys()
             .filter_map(|kind| {
-                TaskFact::computed(&format!("has_evidence({kind})"), "hook:observed").ok()
+                TaskFact::computed(&format!("observed_evidence({kind})"), "hook:observed").ok()
             })
             .collect()
     }

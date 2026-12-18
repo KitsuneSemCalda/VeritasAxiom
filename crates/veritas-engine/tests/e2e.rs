@@ -653,7 +653,11 @@ fn decide_over_the_protocol_uses_the_reference_constitution() {
         .json();
     assert_eq!(body["decision"], "ask_owner");
     assert_eq!(body["routing"]["risk"], "high");
-    assert_eq!(body["required_checks"]["missing"], json!([]));
+    // The business day was measured; the claim of tests is only a claim.
+    assert_eq!(
+        body["required_checks"]["missing"],
+        json!([{"action": "deploy", "check": "tests_passed"}])
+    );
     assert_eq!(
         body["required_checks"]["awaiting_person"],
         json!(["deploy"])

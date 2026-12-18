@@ -1,7 +1,7 @@
 //! Checks of the closed matrices a constitution declares (`MATRIX.md`).
 //!
 //! The schema is data: `domain/2`, `typed/3`, `key1/2`, `key2/3`, `total/3`, `order/2`, `refers/4`,
-//! `refers2/6`, `monotone/3`, `grid3/4`, `acyclic/3` and `partition/3` facts. Nothing here knows what a risk or an outcome is; it reads
+//! `refers2/6`, `monotone/3`, `grid3/4`, `acyclic/3` and `partition/3` and `forbidden/1` facts. Nothing here knows what a risk or an outcome is; it reads
 //! the declarations from the solved model and checks the tables against them.
 //!
 //! Two levels, because a hook starts a process per tool call and has to stay fast:
@@ -128,6 +128,7 @@ pub fn validate(model: &Model) -> Vec<Violation> {
     grids(model, &schema, &mut found);
     acyclics(model, &mut found);
     partitions(model, &schema, &mut found);
+    forbidden(model, &mut found);
     found
 }
 
@@ -511,6 +512,26 @@ fn partitions(model: &Model, schema: &Schema, found: &mut Vec<Violation>) {
     }
 }
 
+/// `forbidden(Pred)`: `Pred` has no row. A rule derives the bad case; this says it must not occur.
+fn forbidden(model: &Model, found: &mut Vec<Violation>) {
+    for row in rows(model, "forbidden", 1) {
+        let pred = &row[0];
+        let Some(arity) = arity_of(model, pred) else {
+            found.push(violation(
+                "forbidden",
+                format!("{pred} is not a predicate of this constitution"),
+            ));
+            continue;
+        };
+        for r in rows(model, pred, arity) {
+            found.push(violation(
+                "forbidden",
+                format!("{pred}({}) must not hold", r.join(", ")),
+            ));
+        }
+    }
+}
+
 /// How strict each value of an order is: the number of values it outranks.
 fn strictness(model: &Model, pred: &str) -> BTreeMap<String, usize> {
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
@@ -625,6 +646,7 @@ pub fn check_cells(model: &Model) -> Result<CellReport, Vec<Violation>> {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone()))
         .collect();
+    let inputs = column(&rows(model, "input", 2), 0);
     let owed = rows(model, "required_check", 2);
     let mut found = Vec::new();
     let mut cells = 0;
@@ -633,11 +655,18 @@ pub fn check_cells(model: &Model) -> Result<CellReport, Vec<Violation>> {
             &format!("planned_action({action})"),
             "matrix-check",
         )];
-        facts.extend(
-            evidence
-                .iter()
-                .map(|check| TaskFact::parse(&format!("has_evidence({check})"), "matrix-check")),
-        );
+        // Every origin at once: the strongest evidence there can be, and the claim a stranger makes.
+        for check in evidence {
+            for (pred, atom) in [
+                ("has_evidence", format!("has_evidence({check})")),
+                ("observed_evidence", format!("observed_evidence({check})")),
+                ("measured", format!("measured({check}, true)")),
+            ] {
+                if inputs.contains(pred) {
+                    facts.push(TaskFact::parse(&atom, "matrix-check"));
+                }
+            }
+        }
         let facts: Result<Vec<TaskFact>, _> = facts.into_iter().collect();
         facts
             .and_then(|facts| model.with_task_facts(&facts))

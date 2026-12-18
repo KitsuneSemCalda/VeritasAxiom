@@ -9,6 +9,7 @@
 //! `veritas-knowledge`, rather than asking that server over MCP.
 
 mod decide;
+mod epistemic;
 mod hook;
 mod matrix;
 mod options;
@@ -18,6 +19,7 @@ use std::sync::Arc;
 
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
+pub use epistemic::{Ledger, Record, Refusal, Request, constitution_version};
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
 pub use matrix::{CellReport, Violation, check_cells, validate};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -540,6 +542,7 @@ impl EngineServer {
             text: args.text.as_deref(),
             actions: args.actions,
             evidence,
+            observed: Vec::new(),
             measurements: &args.measurements,
         };
         match decide(&self.model, &self.classifier, input) {

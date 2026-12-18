@@ -28,8 +28,11 @@ pub struct DecideInput<'a> {
     pub text: Option<&'a str>,
     /// Action classes the agent plans.
     pub actions: Vec<String>,
-    /// `has_evidence(...)` facts: claimed by an agent, or computed by a hook that observed them.
+    /// `has_evidence(...)` facts: what an agent claims. Not proof for a check that needs a witness.
     pub evidence: Vec<TaskFact>,
+    /// `observed_evidence(...)` facts, built by the hook from what it watched. The MCP tool has no
+    /// way to fill this: it is not a field of its arguments.
+    pub observed: Vec<TaskFact>,
     /// `calc` calls whose single result becomes `measured(name, result)`.
     pub measurements: &'a [MeasureArg],
 }
@@ -142,9 +145,31 @@ pub fn decide(
         task.push(fact);
     }
 
+    for fact in input.observed {
+        if fact.pred() != "observed_evidence" {
+            return Err(invalid(format!("{} is not observed evidence", fact.pred())));
+        }
+        task.push(fact);
+    }
+
     let mut measured = Vec::new();
     for measurement in input.measurements {
         symbol(&measurement.name, "a measurement name").map_err(invalid)?;
+        // A name the constitution binds to a function may only hold that function's result.
+        let bound = column(
+            model,
+            &format!("measurement_function({}, F)", measurement.name),
+            "F",
+        );
+        if let Some(allowed) = bound
+            .iter()
+            .find(|f| f.trim_matches('"') != measurement.function)
+        {
+            return Err(invalid(format!(
+                "{} is bound to {allowed}; {} cannot produce it",
+                measurement.name, measurement.function
+            )));
+        }
         let result = veritas_calc::call(&measurement.function, &measurement.args)
             .map_err(|e| invalid(e.to_string()))?;
         let [value] = result.as_slice() else {

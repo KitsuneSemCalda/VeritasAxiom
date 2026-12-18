@@ -1,6 +1,6 @@
 # Closed matrices (design and status)
 
-Status: increments 1 to 3 are implemented on `feat/closed-matrix`; 4 to 7 are not started.
+Status: increments 1 to 4 are implemented on `feat/closed-matrix`; 5 to 7 are not started.
 Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
 constitution, never here.
 
@@ -162,3 +162,41 @@ an entity's state, applies a step, records its history, or exposes it over MCP: 
 increments 4 to 6. `basis` and `kind` are declared and typed but no rule restricts which steps a
 kind may take; that needs the transition record of increment 4, where there is something to check
 it against.
+
+## Increment 4: transitions and evidence integrity
+
+**Evidence by origin.** Three predicates now say where support came from: `has_evidence` (the
+agent's claim), `observed_evidence` (the hook watched it; `decide` refuses it from an agent, and it
+is not a field of the MCP arguments) and `measured` (a `calc` result). `VERIFICATION.md` declares
+`check_accepts(Check, Origin)`: `tests_passed` accepts `observed`, `business_day` accepts `computed`,
+`backup_or_scope_confirmed` accepts `human` (no channel for it yet, so it stays owed and the action
+stays with a person), the rest accept `agent_declared` for lack of any witness. A measurement name can
+be bound to a function (`measurement_function`); `decide` refuses `business_day` computed by
+anything else. Two constraints close the hole they came from: `forbidden(word_before_the_fact)`
+(a check owed *before* an action may not accept the agent's word, which the validator caught on
+`backup_or_scope_confirmed` the first time it ran) and `total(check_accepts, 1, check)`.
+
+Before: over MCP, `has_evidence(tests_passed)` cleared the check. After: it does not.
+
+**Ledger.** `veritas-engine::Ledger` (`epistemic.rs`, no IO) applies a step only if
+`EPISTEMIC.md` has it, and appends a record with entity, kind, axis, from, to, rule, evidence ids,
+origin, authority, constitution fingerprint, justification, and a hash chained to the previous
+record. `from_jsonl` replays a stored history against the *current* rules: a record that was
+edited, dropped, reordered or cut fails the chain; a well-chained record the rules would not allow
+today is refused too. The chain proves the history was not changed after the fact, not that a
+record is true: that rests on the origin the caller gives, which an agent-facing caller must set
+to `agent_declared` itself.
+
+Where an entity starts and which steps need evidence or a trusted origin are constitution facts
+(`initial_state`, `step_needs_evidence`, `step_needs_trusted_origin`).
+
+Limits:
+- Nothing stores the ledger or serves it yet; that is increment 6 (the tool, and where the file
+  lives). Nothing yet derives a step from another (a contradiction opening an investigation, a
+  stale premise staling its conclusions): increment 5.
+- Evidence is invalidated only the way it was: any edit the hook sees clears the observed
+  evidence of that session. Project identity, task identity and the tree hash are not recorded
+  yet, so evidence from another worktree or another session is not compared.
+- `authority` is carried and stored but no step requires one yet.
+- `kind` restrictions (only a conclusion or proof can be derived; `basis` is not on the ledger)
+  are declared, not enforced.

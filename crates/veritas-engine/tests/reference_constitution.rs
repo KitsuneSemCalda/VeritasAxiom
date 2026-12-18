@@ -26,11 +26,16 @@ fn solve(model: &Model, planned: &[&str], evidence: &[&str]) -> Model {
         .iter()
         .map(|a| TaskFact::parse(&format!("planned_action({a})"), "test").unwrap())
         .collect();
-    facts.extend(
-        evidence
-            .iter()
-            .map(|e| TaskFact::parse(&format!("has_evidence({e})"), "test").unwrap()),
-    );
+    facts.extend(evidence.iter().flat_map(|e| {
+        // The best evidence there can be, from every origin. A test that wants to show
+        // that a claim alone is not enough builds its facts itself.
+        [
+            "has_evidence({})",
+            "observed_evidence({})",
+            "measured({}, true)",
+        ]
+        .map(|f| TaskFact::parse(&f.replace("{}", e), "test").unwrap())
+    }));
     model.with_task_facts(&facts).unwrap()
 }
 
@@ -874,5 +879,77 @@ fn the_epistemic_matrix_cannot_be_weakened_quietly() {
             "epistemic_state(V, refuted, F, dead)",
         ),
         "typed",
+    );
+}
+
+/// What each origin can satisfy, written out. A claim by the agent clears nothing that needs a
+/// witness; the hook's observation clears the tests and not the business day; and so on.
+#[test]
+fn each_origin_satisfies_only_the_checks_that_accept_it() {
+    let base = base();
+    let missing = |atoms: &[&str]| {
+        let mut all = vec!["planned_action(release)"];
+        all.extend_from_slice(atoms);
+        column(&facts(&base, &all), "missing_check(release, C)", "C")
+    };
+    assert_eq!(missing(&[]), ["business_day", "tests_passed"]);
+    // The agent says so: nothing changes.
+    assert_eq!(
+        missing(&["has_evidence(tests_passed)", "has_evidence(business_day)"]),
+        ["business_day", "tests_passed"]
+    );
+    // The hook watched the tests; that does not make it a business day.
+    assert_eq!(
+        missing(&[
+            "observed_evidence(tests_passed)",
+            "observed_evidence(business_day)"
+        ]),
+        ["business_day"]
+    );
+    // A calculation says it is a business day; that does not run the tests.
+    assert_eq!(
+        missing(&[
+            "measured(business_day, true)",
+            "measured(tests_passed, true)"
+        ]),
+        ["tests_passed"]
+    );
+    assert!(
+        missing(&[
+            "observed_evidence(tests_passed)",
+            "measured(business_day, true)"
+        ])
+        .is_empty()
+    );
+    // A claim of any check the constitution gives to a human or a witness stays a claim.
+    let delete = |atoms: &[&str]| {
+        let mut all = vec!["planned_action(delete_data)"];
+        all.extend_from_slice(atoms);
+        column(&facts(&base, &all), "missing_check(delete_data, C)", "C")
+    };
+    assert_eq!(
+        delete(&["has_evidence(backup_or_scope_confirmed)"]),
+        ["backup_or_scope_confirmed"]
+    );
+}
+
+#[test]
+fn a_check_owed_before_an_action_cannot_rest_on_the_agents_word() {
+    refused(
+        mutated(
+            "VERIFICATION.md",
+            "check_accepts(tests_passed, observed).",
+            "check_accepts(tests_passed, observed).\ncheck_accepts(tests_passed, agent_declared).",
+        ),
+        "forbidden",
+    );
+    // A check nobody accepts evidence for could never be satisfied.
+    refused(
+        mutated(
+            "VERIFICATION.md",
+            "check_accepts(business_day, computed).",
+            "",
+        ),
+        "total",
     );
 }

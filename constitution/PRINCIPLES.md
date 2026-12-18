@@ -27,6 +27,8 @@ are the only door through which task facts enter the rules.
   `PARANOID_ROUTING`).
 - `has_evidence(Kind)`: a verification the agent says it has done (see `VERIFICATION`). The `source`
   label of the fact says where the claim comes from.
+- `observed_evidence(Kind)`: a verification the *harness* watched happen. Only the hook builds it;
+  `decide` refuses it from an agent, so an agent cannot produce it by naming it.
 - `text_risk(Level)`: the level the keyword classifier found in the request text. The server
   computes it in `decide`; routing is a hint and only ever raises the care taken.
 - `measured(Name, Value)`: the single result of a `calc` function the agent asked `decide` to run.
@@ -35,6 +37,7 @@ are the only door through which task facts enter the rules.
 ```veritas
 input(planned_action, 1).
 input(has_evidence, 1).
+input(observed_evidence, 1).
 input(text_risk, 1).
 input(measured, 2).
 ```

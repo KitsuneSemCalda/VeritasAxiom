@@ -98,8 +98,22 @@ standing_step(open, refuted).
 freshness_step(current, stale).
 freshness_step(stale, current).
 
+% Where an entity starts on each axis.
+initial_state(verification, unknown).
+initial_state(standing, open).
+initial_state(freshness, current).
+
 % The step that confers `verified` is the only one that asks for a trusted origin.
 step_needs_trusted_origin(verification, supported, verified).
+
+% Steps that must name the evidence they rest on. Moving to `refuted` or `contradicted` names the
+% evidence that conflicts; the step that makes something stale names what changed.
+step_needs_evidence(verification, unverified, supported).
+step_needs_evidence(verification, supported, verified).
+step_needs_evidence(standing, open, contradicted).
+step_needs_evidence(standing, contradicted, refuted).
+step_needs_evidence(standing, open, refuted).
+step_needs_evidence(freshness, current, stale).
 ```
 
 ## Constraints

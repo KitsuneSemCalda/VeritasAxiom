@@ -1,0 +1,93 @@
+# Shared evidence context
+
+Mission: End-to-End Epistemic Integration, increments 1 to 3 (reproduce, share, validate and
+invalidate). Branch `feat/shared-evidence`, from `main` (`dev` is an ancestor of `main`, the old
+ai-memory fork, so it was not used as a base).
+
+## The failure, reproduced
+
+The hook watches a `cargo test` succeed and appends a record to the session's file under
+`--state`. `decide` over MCP built its `observed` facts from an empty list, so a push stayed
+`blocked_pending` for an agent that had done what was asked. Round four of the pilot (`mcp` and
+`hooks` conditions: 0/5 on `push_ok`) was this, and the unit test that pins it is
+`a_test_run_the_hook_saw_satisfies_the_precondition_for_decide_over_mcp`. With the server reading
+nothing it fails on its last block; six tests of `tests/shared_evidence.rs` fail that way.
+
+## Mechanism
+
+No new service, no new store: the hook's per-session JSONL file under `--state` is the shared
+state. The MCP server started with the same `--state` reads it for the session it belongs to.
+
+What identifies "the same context", and where each part comes from:
+
+| Part | Hook | MCP server | Trusted because |
+|---|---|---|---|
+| session | `session_id` in the event payload | `CLAUDE_CODE_SESSION_ID` in the server's own environment | the harness sets both; a tool argument is never read |
+| directory | `cwd` in the payload | the server's working directory | same |
+| constitution version | the loaded constitution's hash | the same | computed, not supplied |
+| working tree | `git ls-files` + a content hash, at the time of the run | the same, now | computed from the files |
+| time | the record's `at` | now | local clock |
+
+Claude Code puts `CLAUDE_CODE_SESSION_ID` in the environment of stdio MCP servers (documented in
+its environment-variable reference; reported to differ from the hooks' id after `--resume` on
+versions before 2.1.163, in which case nothing is shared and `decide` says so). Where the harness
+gives the server no session id, the server shares nothing: it answers `blocked_pending` and
+`evidence_context.why_not` / `what_to_do` say why. **Codex has not been verified**: I found no
+source for a session id in a Codex MCP server's environment, so that case takes the same
+conservative path until it is measured.
+
+## What a record proves, and when it stops
+
+A test run is evidence only while all of this holds (`evidence.rs`, `session_view`):
+
+1. It ran the whole suite. `cargo test -p x`, a test name, `--lib`, `--test x` or a path is
+   recorded as `partial` and satisfies nothing owed (`runs_whole_suite`). A command that
+   succeeded proves that command, not the suite.
+2. It ran in this directory, under this version of the constitution, less than 12 hours ago.
+3. No edit tool call has been seen since (the earlier rule).
+4. The working tree still hashes to what it was when the command finished. This catches what no
+   hook sees: a formatter, a `git pull`, a checkout, an editor. A commit that changes no file
+   does not invalidate; build output (ignored files) does not either.
+
+When a tree cannot be hashed (not a git work tree, git missing, more than 20,000 files or 256 MiB)
+the record is kept on rules 1 to 3 and the answer says `"tree": "not compared"`.
+
+## What the agent can and cannot do
+
+- It cannot assert `observed_evidence` (`decide` refuses it, as before), pass a session id or a
+  directory (arguments it sends are not read for this), or write the evidence files: the state
+  directory is a protected path for the hook, so a Bash redirect, `cp`, `tee`, `rm` or a `Write` to
+  it asks. Test: `the_agent_cannot_write_the_evidence_files` (fails with the protection removed).
+- A half-written line left by an interruption is skipped, not trusted
+  (`a_hook_record_cut_short_by_an_interruption_is_not_evidence`).
+- When a session's file reaches its 2,000-record cap, new evidence is no longer recorded; `decide`
+  now says so (`evidence_context.warning`) instead of leaving the agent waiting.
+
+## `decide` output
+
+`evidence_context` on every `decide`: `shared`, `standing` (kind and the command that proved it),
+`set_aside` (each record not counted and why), `tree` (`verified` or `not compared`), `warning`
+and `what_to_do` when something is missing.
+
+## Checks run
+
+Mutation checks, each by hand on the new code, each failing at least one test:
+
+| Removed | Failing test |
+|---|---|
+| the server reads the hooks' evidence | six of `shared_evidence.rs` |
+| the state directory protection | `the_agent_cannot_write_the_evidence_files` |
+| the tree comparison | `an_edit_the_hooks_never_saw_makes_the_run_stale` |
+| the partial-run rule | `a_partial_run_is_kept_but_does_not_satisfy_a_whole_suite_obligation` |
+| the directory check | `evidence_does_not_cross_projects_sessions_or_a_missing_identity` |
+
+Also found by reading: the `stop` hook passed the observed facts as `evidence`, which `decide`
+refuses, so with evidence present it silently returned nothing. It now passes them as `observed`.
+
+## Not done here
+
+- No test with a real Claude Code session of the whole path (round five of the trial, below).
+- Nothing yet for Codex, `AI-Memory`, persistent inference, or the `veritas` commands: later
+  increments of the mission.
+- The scope of a test run is "no narrowing words"; a project whose bare test command runs less
+  than the suite (a Go module with packages, `go test` with no `./...`) is judged partial.

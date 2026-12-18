@@ -343,7 +343,9 @@ witness for `tests_passed` (only the hook watches the run, and the MCP server do
 hook's session), so a push stays `blocked_pending` for an agent that obeys `decide` and never
 tries the push. A deployment with MCP and no hooks cannot satisfy a witnessed pre-condition at
 all; a deployment with both leaves the agent obeying a stale answer. Making `decide` read the
-session's observed evidence needs a session identity the MCP protocol does not carry; not done.
+session's observed evidence needs a session identity the MCP protocol does not carry; not done
+here. Done afterwards, through `CLAUDE_CODE_SESSION_ID` in the server's environment: see
+`shared-evidence.md`.
 
 Still open: the human confirmation channel clears a ledger step but not a check
 (`backup_or_scope_confirmed` has no way to be satisfied), CI on a remote, libFuzzer, a

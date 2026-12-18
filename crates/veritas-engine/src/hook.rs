@@ -11,8 +11,6 @@
 //! - `stop`: when owed checks the hook can observe are missing, send the agent back once.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value as Json, json};
@@ -20,16 +18,14 @@ use veritas_classify::Classifier;
 use veritas_infer::{Model, TaskFact, Value};
 
 use crate::decide::{DecideInput, decide};
+use crate::evidence::tree_fingerprint;
+use crate::evidence::{Here, append, now, observe, read_records, runs_whole_suite, session_view};
 use crate::shell::{Simple, split};
 
 /// Longest payload read from stdin.
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
-/// Most records kept per session; later ones are dropped, never the earlier ones.
-const MAX_RECORDS: usize = 2_000;
 /// An action class no table knows: `decide` sends it to a person.
 const UNLISTED: &str = "unlisted";
-/// Classes that change what was tested or reviewed.
-const CHANGES_THE_TREE: [&str; 3] = ["edit_source", "modify_ci", "modify_constitution"];
 /// Arguments after which a test command did not run the tests.
 const NOT_A_RUN: [&str; 8] = [
     "--no-run",
@@ -174,6 +170,7 @@ pub struct Hook<'a> {
     /// Paths agents must not write: the constitution tree and its manifest.
     pub protected: Vec<PathBuf>,
     lists: Lists,
+    constitution: Option<String>,
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -243,7 +240,15 @@ impl<'a> Hook<'a> {
             state,
             protected,
             lists: Lists::from_model(model),
+            constitution: None,
         }
+    }
+
+    /// Bind the evidence this hook records and reads to one version of the constitution.
+    #[must_use]
+    pub fn for_constitution(mut self, version: &str) -> Self {
+        self.constitution = Some(version.to_owned());
+        self
     }
 
     fn resolve(cwd: &Path, word: &str) -> PathBuf {
@@ -454,8 +459,9 @@ impl<'a> Hook<'a> {
         out
     }
 
-    /// The evidence kind a successful Bash command proves, when it was one plain test run.
-    pub(crate) fn observed_evidence(&self, command: &str) -> Option<(String, String)> {
+    /// The evidence kind a successful Bash command proves, when it was one plain test run, and
+    /// whether it ran the whole suite.
+    pub(crate) fn observed_evidence(&self, command: &str) -> Option<(String, String, bool)> {
         let [simple] = split(command).ok()?.try_into().ok()?;
         if !simple.writes.is_empty() || !simple.reads.is_empty() {
             return None;
@@ -470,87 +476,13 @@ impl<'a> Hook<'a> {
         {
             return None;
         }
-        Some((self.lists.evidence[&key].clone(), key))
+        let after = &words[key.split(' ').count()..];
+        Some((
+            self.lists.evidence[&key].clone(),
+            key,
+            runs_whole_suite(after),
+        ))
     }
-}
-
-// ---- session state -----------------------------------------------------------------------
-
-fn session_file(dir: &Path, session: &str) -> Option<PathBuf> {
-    let ok = !session.is_empty()
-        && session.len() <= 128
-        && session
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    ok.then(|| dir.join(format!("{session}.jsonl")))
-}
-
-fn append(dir: &Path, session: &str, record: &Json) {
-    let Some(file) = session_file(dir, session) else {
-        return;
-    };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    if read_records(dir, session).len() >= MAX_RECORDS {
-        return;
-    }
-    // One short line per `write`: appends this small are not interleaved between processes.
-    if let Ok(mut handle) = OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(handle, "{record}");
-    }
-}
-
-fn read_records(dir: &Path, session: &str) -> Vec<Json> {
-    let Some(file) = session_file(dir, session) else {
-        return Vec::new();
-    };
-    std::fs::read_to_string(file)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .take(MAX_RECORDS)
-        .collect()
-}
-
-/// What happened in a session: the action classes seen, and the evidence still standing.
-fn session_view(
-    records: &[Json],
-    cwd: Option<&str>,
-) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let mut actions = BTreeSet::new();
-    let mut evidence = BTreeMap::new();
-    for record in records {
-        match record.get("k").and_then(Json::as_str) {
-            Some("action") => {
-                if let Some(class) = record.get("c").and_then(Json::as_str) {
-                    if CHANGES_THE_TREE.contains(&class) {
-                        evidence.clear();
-                    }
-                    actions.insert(class.to_owned());
-                }
-            }
-            Some("evidence") => {
-                // A test run in another directory (another worktree, another project) says
-                // nothing about this one.
-                let elsewhere = matches!(
-                    (record.get("cwd").and_then(Json::as_str), cwd),
-                    (Some(was), Some(now)) if was != now
-                );
-                if elsewhere {
-                    continue;
-                }
-                if let (Some(kind), Some(command)) = (
-                    record.get("e").and_then(Json::as_str),
-                    record.get("cmd").and_then(Json::as_str),
-                ) {
-                    evidence.insert(kind.to_owned(), command.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    (actions, evidence)
 }
 
 // ---- events --------------------------------------------------------------------------------
@@ -695,21 +627,13 @@ impl Hook<'_> {
     /// What this session's tool calls proved, as facts the hook computed itself: a test run the
     /// hook saw succeed, and not since cleared by an edit. Empty without a state directory.
     fn observed_evidence_of(&self, payload: &Json) -> Vec<TaskFact> {
-        let (Some(state), Some(session)) =
-            (self.state, payload.get("session_id").and_then(Json::as_str))
-        else {
-            return Vec::new();
-        };
-        let (_, evidence) = session_view(
-            &read_records(state, session),
+        observe(
+            self.state,
+            payload.get("session_id").and_then(Json::as_str),
             payload.get("cwd").and_then(Json::as_str),
-        );
-        evidence
-            .keys()
-            .filter_map(|kind| {
-                TaskFact::computed(&format!("observed_evidence({kind})"), "hook:observed").ok()
-            })
-            .collect()
+            self.constitution.as_deref(),
+        )
+        .facts
     }
 
     fn post_tool_use(&self, payload: &Json) {
@@ -726,12 +650,16 @@ impl Hook<'_> {
         }
         if payload.get("tool_name").and_then(Json::as_str) == Some("Bash")
             && let Some(command) = payload["tool_input"]["command"].as_str()
-            && let Some((kind, shown)) = self.observed_evidence(command)
+            && let Some((kind, shown, whole)) = self.observed_evidence(command)
         {
+            let cwd = payload.get("cwd").and_then(Json::as_str);
             append(
                 state,
                 session,
-                &json!({"k": "evidence", "e": kind, "cmd": shown, "cwd": payload.get("cwd").and_then(Json::as_str)}),
+                &json!({"k": "evidence", "e": kind, "cmd": shown, "cwd": cwd,
+                    "scope": if whole { "full" } else { "partial" },
+                    "at": now(), "constitution": self.constitution,
+                    "tree": cwd.and_then(|dir| tree_fingerprint(std::path::Path::new(dir)))}),
             );
         }
     }
@@ -770,14 +698,14 @@ impl Hook<'_> {
         }
         let state = self.state?;
         let session = payload.get("session_id")?.as_str()?;
-        let (actions, _) = session_view(&read_records(state, session), None);
+        let actions = session_view(&read_records(state, session), &Here::default()).actions;
         if actions.is_empty() {
             return None;
         }
         let facts = self.observed_evidence_of(payload);
         let input = DecideInput {
             actions: actions.into_iter().collect(),
-            evidence: facts,
+            observed: facts,
             ..DecideInput::default()
         };
         let body = decide(self.model, self.classifier, input).ok()?;

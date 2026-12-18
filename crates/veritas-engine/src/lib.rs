@@ -10,6 +10,7 @@
 
 mod decide;
 mod epistemic;
+mod evidence;
 mod hook;
 mod knowledge;
 mod matrix;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
 pub use epistemic::{Ledger, Record, Refusal, Request, constitution_version};
+pub use evidence::EvidenceContext;
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
 pub use knowledge::KnowledgeArgs;
 pub use matrix::{CellReport, Violation, check_cells, validate};
@@ -237,6 +239,7 @@ pub struct EngineServer {
     model: Arc<Model>,
     classifier: Arc<Classifier>,
     pub(crate) store: Arc<std::sync::Mutex<store::Store>>,
+    evidence: Option<Arc<EvidenceContext>>,
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -392,6 +395,7 @@ impl EngineServer {
             store: Arc::new(std::sync::Mutex::new(store::Store::ephemeral(
                 "none".into(),
             ))),
+            evidence: None,
             tool_router: Self::tool_router(),
         })
     }
@@ -431,6 +435,15 @@ impl EngineServer {
         };
         self.store = Arc::new(std::sync::Mutex::new(store));
         Ok(self)
+    }
+
+    /// Let `decide` see what the hooks observed in this session and directory. The context comes
+    /// from the process (state directory, harness session id, working directory), never from a
+    /// tool argument.
+    #[must_use]
+    pub fn with_evidence(mut self, context: EvidenceContext) -> Self {
+        self.evidence = Some(Arc::new(context));
+        self
     }
 
     /// The classifier, for the evaluation command.
@@ -584,15 +597,33 @@ impl EngineServer {
         Parameters(args): Parameters<DecideArgs>,
     ) -> Result<CallToolResult, McpError> {
         let evidence = parse_facts(&args.facts)?;
+        let (observed, report) = match &self.evidence {
+            Some(context) => {
+                let seen = evidence::observe(
+                    context.state.as_deref(),
+                    context.session.as_deref(),
+                    context.cwd.to_str(),
+                    Some(&context.constitution),
+                );
+                (seen.facts, seen.report)
+            }
+            None => {
+                let seen = evidence::observe(None, None, None, None);
+                (seen.facts, seen.report)
+            }
+        };
         let input = DecideInput {
             text: args.text.as_deref(),
             actions: args.actions,
             evidence,
-            observed: Vec::new(),
+            observed,
             measurements: &args.measurements,
         };
         match decide(&self.model, &self.classifier, input) {
-            Ok(body) => json_result(&body),
+            Ok(mut body) => {
+                body["evidence_context"] = report;
+                json_result(&body)
+            }
             Err(DecideError::Invalid(message)) => Err(McpError::invalid_params(message, None)),
             Err(DecideError::Internal(message)) => Err(McpError::internal_error(message, None)),
         }

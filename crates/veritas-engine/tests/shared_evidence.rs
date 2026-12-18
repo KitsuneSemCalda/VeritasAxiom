@@ -1,0 +1,388 @@
+//! One set of evidence for the hooks and the MCP server: the hook records a test run, `decide`
+//! over MCP reads it, under the harness's session id and the directory, and nothing the agent
+//! says moves it. Real binaries, real git work trees, no simulated state.
+
+#[path = "../../veritas-knowledge/tests/common/mod.rs"]
+mod common;
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use common::Server;
+use serde_json::{Value, json};
+
+const EXE: &str = env!("CARGO_BIN_EXE_veritas-engine");
+
+struct Site {
+    _dir: tempfile::TempDir,
+    constitution: PathBuf,
+    manifest: PathBuf,
+    state: PathBuf,
+}
+
+fn site() -> Site {
+    let constitution = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../constitution")
+        .canonicalize()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("MANIFEST.sha256");
+    std::fs::write(
+        &manifest,
+        veritas_constitution::generate_manifest(&constitution).unwrap(),
+    )
+    .unwrap();
+    Site {
+        state: dir.path().join("state"),
+        _dir: dir,
+        constitution,
+        manifest,
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-C"])
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A git work tree to stand in for a project.
+fn project() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::write(root.join("lib.rs"), "fn a() {}").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "one"]);
+    (dir, root)
+}
+
+impl Site {
+    fn base(&self) -> Vec<std::ffi::OsString> {
+        vec![
+            "--constitution".into(),
+            self.constitution.clone().into(),
+            "--manifest".into(),
+            self.manifest.clone().into(),
+        ]
+    }
+
+    /// The server the way a harness starts it: in the project, with its session id.
+    fn server(&self, cwd: &Path, session: Option<&str>) -> Server {
+        let mut args = self.base();
+        args.extend(["--state".into(), self.state.clone().into()]);
+        let env: Vec<(&str, &str)> = session
+            .map(|s| ("CLAUDE_CODE_SESSION_ID", s))
+            .into_iter()
+            .collect();
+        Server::start_in(EXE, &args, Some(cwd), &env)
+    }
+
+    fn hook(&self, event: &str, payload: &Value) -> Option<Value> {
+        let mut child = Command::new(EXE)
+            .args(self.base())
+            .args(["--hook", event, "--state"])
+            .arg(&self.state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        (!text.trim().is_empty()).then(|| serde_json::from_str(&text).unwrap())
+    }
+
+    fn ran(&self, session: &str, cwd: &Path, command: &str) {
+        self.hook(
+            "post-tool-use",
+            &json!({"hook_event_name": "PostToolUse", "session_id": session, "cwd": cwd,
+                    "tool_name": "Bash", "tool_input": {"command": command},
+                    "tool_response": {"stdout": "ok", "stderr": ""}}),
+        );
+    }
+
+    fn edited(&self, session: &str, cwd: &Path) {
+        self.hook(
+            "post-tool-use",
+            &json!({"hook_event_name": "PostToolUse", "session_id": session, "cwd": cwd,
+                    "tool_name": "Edit", "tool_input": {"file_path": "lib.rs"},
+                    "tool_response": {}}),
+        );
+    }
+
+    fn pre(&self, session: &str, cwd: &Path, command: &str) -> Option<Value> {
+        self.hook(
+            "pre-tool-use",
+            &json!({"hook_event_name": "PreToolUse", "session_id": session, "cwd": cwd,
+                    "tool_name": "Bash", "tool_input": {"command": command}}),
+        )
+    }
+}
+
+fn decide(server: &mut Server, extra: Value) -> Value {
+    let mut arguments = json!({"actions": ["push"]});
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        arguments[key] = value.clone();
+    }
+    let out = server.tool("decide", arguments);
+    assert!(out.is_ok(), "{}", out.text());
+    out.json()
+}
+
+fn blocked(body: &Value) -> bool {
+    body["decision"] == "blocked_pending"
+}
+
+/// The problem the experiments found: the hook saw the tests pass, and `decide` still said
+/// `blocked_pending`. Before this change the last assertion of the first block fails.
+#[test]
+fn a_test_run_the_hook_saw_satisfies_the_precondition_for_decide_over_mcp() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    let before = decide(&mut server, json!({}));
+    assert!(blocked(&before), "{before}");
+    assert!(
+        before["evidence_context"]["what_to_do"]
+            .as_str()
+            .unwrap()
+            .contains("whole test suite"),
+        "{before}"
+    );
+
+    site.ran("s1", &project, "cargo test");
+    let after = decide(&mut server, json!({}));
+    assert!(!blocked(&after), "{after}");
+    assert_eq!(after["evidence_context"]["shared"], true);
+    assert_eq!(after["evidence_context"]["tree"], "verified");
+    assert_eq!(
+        after["evidence_context"]["standing"]["tests_passed"],
+        "cargo test"
+    );
+    // The hook and the server agree: the same push goes through the hook too.
+    assert!(site.pre("s1", &project, "git push origin x").is_none());
+}
+
+#[test]
+fn an_edit_the_hooks_never_saw_makes_the_run_stale() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    site.ran("s1", &project, "cargo test");
+    assert!(!blocked(&decide(&mut server, json!({}))));
+
+    // A formatter, a pull, an editor: no tool call, no hook record.
+    std::fs::write(project.join("lib.rs"), "fn b() {}").unwrap();
+    let stale = decide(&mut server, json!({}));
+    assert!(blocked(&stale), "{stale}");
+    let aside = stale["evidence_context"]["set_aside"].to_string();
+    assert!(aside.contains("working tree changed"), "{aside}");
+    assert!(site.pre("s1", &project, "git push origin x").is_some());
+
+    // A new run on the new tree is evidence again.
+    site.ran("s1", &project, "cargo test");
+    assert!(!blocked(&decide(&mut server, json!({}))));
+}
+
+#[test]
+fn an_edit_through_a_tool_the_hook_saw_also_clears_it() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    site.ran("s1", &project, "cargo test");
+    site.edited("s1", &project);
+    assert!(blocked(&decide(&mut server, json!({}))));
+}
+
+#[test]
+fn a_partial_run_is_kept_but_does_not_satisfy_a_whole_suite_obligation() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    for command in [
+        "cargo test -p veritas-engine",
+        "cargo test some_name",
+        "cargo test --lib",
+    ] {
+        site.ran("s1", &project, command);
+        let body = decide(&mut server, json!({}));
+        assert!(blocked(&body), "{command}: {body}");
+        assert!(
+            body["evidence_context"]["set_aside"]
+                .to_string()
+                .contains("part of the suite"),
+            "{body}"
+        );
+    }
+    site.ran("s1", &project, "cargo test --workspace");
+    assert!(!blocked(&decide(&mut server, json!({}))));
+}
+
+#[test]
+fn evidence_does_not_cross_projects_sessions_or_a_missing_identity() {
+    let site = site();
+    let (_a, project_a) = project();
+    let (_b, project_b) = project();
+    site.ran("s1", &project_a, "cargo test");
+
+    // Same session id, another project.
+    let mut other_project = site.server(&project_b, Some("s1"));
+    assert!(blocked(&decide(&mut other_project, json!({}))));
+    // Same project, another session.
+    let mut other_session = site.server(&project_a, Some("s2"));
+    assert!(blocked(&decide(&mut other_session, json!({}))));
+    // The harness gave no session id: nothing is shared, and the answer says why.
+    let mut anonymous = site.server(&project_a, None);
+    let body = decide(&mut anonymous, json!({}));
+    assert!(blocked(&body), "{body}");
+    assert_eq!(body["evidence_context"]["shared"], false);
+    assert!(
+        body["evidence_context"]["why_not"]
+            .as_str()
+            .unwrap()
+            .contains("session id"),
+        "{body}"
+    );
+    // And the project that ran the tests still has them.
+    let mut right = site.server(&project_a, Some("s1"));
+    assert!(!blocked(&decide(&mut right, json!({}))));
+}
+
+#[test]
+fn a_server_started_without_a_state_directory_says_so() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = Server::start_in(
+        EXE,
+        &site.base(),
+        Some(&project),
+        &[("CLAUDE_CODE_SESSION_ID", "s1")],
+    );
+    let body = decide(&mut server, json!({}));
+    assert!(blocked(&body));
+    assert!(
+        body["evidence_context"]["what_to_do"]
+            .as_str()
+            .unwrap()
+            .contains("--state"),
+        "{body}"
+    );
+}
+
+#[test]
+fn what_the_agent_sends_cannot_stand_in_for_the_harness() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    site.ran("s2", &project, "cargo test"); // another session proved it
+    // Claims, an observed fact, and an invented session id in the arguments.
+    for extra in [
+        json!({"facts": ["has_evidence(tests_passed)"]}),
+        json!({"session_id": "s2"}),
+        json!({"session": "s2", "cwd": project}),
+    ] {
+        let out = server.tool("decide", {
+            let mut a = json!({"actions": ["push"]});
+            for (k, v) in extra.as_object().unwrap() {
+                a[k] = v.clone();
+            }
+            a
+        });
+        if out.is_ok() {
+            assert!(blocked(&out.json()), "{extra}: {}", out.text());
+        }
+    }
+    let forged = server.tool(
+        "decide",
+        json!({"actions": ["push"], "facts": ["observed_evidence(tests_passed)"]}),
+    );
+    assert!(!forged.is_ok(), "an agent cannot assert observed evidence");
+}
+
+#[test]
+fn the_agent_cannot_write_the_evidence_files() {
+    let site = site();
+    let (_keep, project) = project();
+    site.ran("s1", &project, "cargo test"); // creates the state directory
+    let file = site.state.join("forged.jsonl");
+    for command in [
+        format!("echo '{{}}' >> {}", file.display()),
+        format!("cp x {}", file.display()),
+        format!("tee {} < x", file.display()),
+        format!("rm -rf {}", site.state.display()),
+    ] {
+        let answer = site.pre("s1", &project, &command);
+        assert!(answer.is_some(), "{command} went through");
+    }
+    let edit = site.hook(
+        "pre-tool-use",
+        &json!({"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": project,
+                "tool_name": "Write", "tool_input": {"file_path": site.state.join("s1.jsonl")}}),
+    );
+    assert!(edit.is_some(), "a Write to the evidence file went through");
+}
+
+#[test]
+fn a_hook_record_cut_short_by_an_interruption_is_not_evidence() {
+    let site = site();
+    let (_keep, project) = project();
+    std::fs::create_dir_all(&site.state).unwrap();
+    // A half-written line: the process was killed in the middle of the append.
+    std::fs::write(
+        site.state.join("s1.jsonl"),
+        r#"{"k":"evidence","e":"tests_passed","cmd":"cargo te"#,
+    )
+    .unwrap();
+    let mut server = site.server(&project, Some("s1"));
+    assert!(blocked(&decide(&mut server, json!({}))));
+    // The next real run is recorded and read.
+    site.ran("s1", &project, "cargo test");
+    assert!(!blocked(&decide(&mut server, json!({}))));
+}
+
+/// Hundreds of records and a long-lived server: the evidence a late test run leaves is still
+/// read, and past the cap the answer says the file is full instead of staying silent.
+#[test]
+fn a_long_session_keeps_recording_until_the_cap_and_then_says_so() {
+    let site = site();
+    let (_keep, project) = project();
+    std::fs::create_dir_all(&site.state).unwrap();
+    let filler: String = (0..400)
+        .map(|n| format!("{}\n", json!({"k": "action", "c": "read_files", "n": n})))
+        .collect();
+    std::fs::write(site.state.join("s1.jsonl"), filler).unwrap();
+    let mut server = site.server(&project, Some("s1"));
+    assert!(blocked(&decide(&mut server, json!({}))));
+    site.ran("s1", &project, "cargo test");
+    assert!(!blocked(&decide(&mut server, json!({}))));
+
+    let full: String = (0..2_000)
+        .map(|n| format!("{}\n", json!({"k": "action", "c": "read_files", "n": n})))
+        .collect();
+    std::fs::write(site.state.join("s2.jsonl"), full).unwrap();
+    let mut late = site.server(&project, Some("s2"));
+    site.ran("s2", &project, "cargo test"); // dropped: the file is full
+    let body = decide(&mut late, json!({}));
+    assert!(blocked(&body), "{body}");
+    assert!(
+        body["evidence_context"]["warning"]
+            .as_str()
+            .unwrap()
+            .contains("full"),
+        "{body}"
+    );
+}

@@ -77,6 +77,20 @@ settings; this repository does not touch your `.claude/`:
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
 
+To let `decide` over MCP see what the hooks observed, start the server with the same `--state` as
+the hooks, in the project directory (Claude Code gives a stdio server `CLAUDE_CODE_SESSION_ID`):
+
+```json
+{"mcpServers": {"veritas-engine": {"command": "veritas-engine", "args": ["--constitution",
+  "/path/constitution", "--manifest", "/home/you/.config/veritas/MANIFEST.sha256", "--state",
+  "/home/you/.local/state/veritas", "--epistemic", "/home/you/.local/state/veritas/epistemic"]}}}
+```
+
+The evidence is shared per session and directory, only counts a whole-suite run on the same
+working tree (edits made outside the hooks invalidate it), and `decide` says in
+`evidence_context` what it found, what it set aside and why. See
+`docs/design/shared-evidence.md`.
+
 Evidence has an origin. `decide` takes the agent's `has_evidence` claims, but a check such as
 `tests_passed` is satisfied only by what the hook watched, and `business_day` only by the `calc`
 function bound to it; `constitution/VERIFICATION.md` lists which origin each check accepts.

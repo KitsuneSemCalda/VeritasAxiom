@@ -1,0 +1,238 @@
+//! Evidence validity: what a record still proves, and what sets it aside.
+
+use std::path::Path;
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use super::*;
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-C"])
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    std::fs::write(dir.path().join("a.rs"), "fn a() {}").unwrap();
+    std::fs::write(dir.path().join(".gitignore"), "target/\n").unwrap();
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-qm", "one"]);
+    dir
+}
+
+fn run(cwd: &str, tree: Option<String>, at: u64) -> Value {
+    json!({"k": "evidence", "e": "tests_passed", "cmd": "cargo test", "cwd": cwd,
+           "scope": "full", "at": at, "constitution": "v1", "tree": tree})
+}
+
+fn here<'a>(cwd: &'a str, at: u64) -> Here<'a> {
+    Here {
+        cwd: Some(cwd),
+        constitution: Some("v1"),
+        now: at,
+    }
+}
+
+#[test]
+fn only_a_command_with_no_narrowing_words_runs_the_whole_suite() {
+    assert!(runs_whole_suite(&[]));
+    assert!(runs_whole_suite(&[
+        "--workspace",
+        "--release",
+        "--no-fail-fast"
+    ]));
+    assert!(runs_whole_suite(&["./..."]));
+    for narrowed in [
+        vec!["-p", "veritas-engine"],
+        vec!["--package", "x"],
+        vec!["--lib"],
+        vec!["--test", "hooks"],
+        vec!["some_test_name"],
+        vec!["--", "--ignored"],
+        vec!["tests/test_one.py"],
+    ] {
+        assert!(!runs_whole_suite(&narrowed), "{narrowed:?}");
+    }
+}
+
+#[test]
+fn a_session_file_name_must_be_plain() {
+    let dir = Path::new("/state");
+    assert!(session_file(dir, "a1-b_2").is_some());
+    for bad in ["", "../x", "a/b", "a b", &"x".repeat(129)] {
+        assert!(session_file(dir, bad).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn evidence_stands_until_something_sets_it_aside() {
+    let records = [run("/p", None, 100)];
+    let view = session_view(&records, &here("/p", 200));
+    assert_eq!(view.evidence.get("tests_passed").unwrap(), "cargo test");
+    assert!(view.rejected.is_empty());
+}
+
+#[test]
+fn another_directory_another_constitution_a_partial_run_and_age_each_set_it_aside() {
+    let mut other_constitution = run("/p", None, 100);
+    other_constitution["constitution"] = json!("v0");
+    let mut partial = run("/p", None, 100);
+    partial["scope"] = json!("partial");
+    let cases = [
+        (run("/q", None, 100), 200, "another directory"),
+        (other_constitution, 200, "another version"),
+        (partial, 200, "part of the suite"),
+        (
+            run("/p", None, 100),
+            100 + EVIDENCE_TTL_SECS + 1,
+            "12 hours",
+        ),
+    ];
+    for (record, at, why) in cases {
+        let view = session_view(&[record], &here("/p", at));
+        assert!(view.evidence.is_empty(), "{why}");
+        assert!(
+            view.rejected.iter().any(|r| r.contains(why)),
+            "{why}: {:?}",
+            view.rejected
+        );
+    }
+}
+
+#[test]
+fn an_edit_seen_after_the_run_clears_it_and_a_run_after_the_edit_restores_it() {
+    let edit = json!({"k": "action", "c": "edit_source"});
+    let view = session_view(&[run("/p", None, 1), edit.clone()], &here("/p", 2));
+    assert!(view.evidence.is_empty());
+    assert!(view.rejected.iter().any(|r| r.contains("edit")));
+    let view = session_view(
+        &[run("/p", None, 1), edit, run("/p", None, 3)],
+        &here("/p", 4),
+    );
+    assert!(view.evidence.contains_key("tests_passed"));
+}
+
+#[test]
+fn reading_and_running_tests_do_not_clear_evidence() {
+    let records = [
+        run("/p", None, 1),
+        json!({"k": "action", "c": "read_files"}),
+        json!({"k": "action", "c": "run_tests"}),
+    ];
+    assert!(
+        session_view(&records, &here("/p", 2))
+            .evidence
+            .contains_key("tests_passed")
+    );
+}
+
+#[test]
+fn the_fingerprint_follows_content_not_commits_or_ignored_files() {
+    let dir = repo();
+    let before = tree_fingerprint(dir.path()).unwrap();
+    // A commit that changes no file leaves the work tree as it was.
+    git(
+        dir.path(),
+        &["commit", "-q", "--allow-empty", "-m", "empty"],
+    );
+    assert_eq!(tree_fingerprint(dir.path()).unwrap(), before);
+    // Build output is ignored.
+    std::fs::create_dir_all(dir.path().join("target")).unwrap();
+    std::fs::write(dir.path().join("target/out"), "x").unwrap();
+    assert_eq!(tree_fingerprint(dir.path()).unwrap(), before);
+    // An edit, a new file, a deletion each change it; undoing the edit restores it.
+    std::fs::write(dir.path().join("a.rs"), "fn a() { 1; }").unwrap();
+    let edited = tree_fingerprint(dir.path()).unwrap();
+    assert_ne!(edited, before);
+    std::fs::write(dir.path().join("a.rs"), "fn a() {}").unwrap();
+    assert_eq!(tree_fingerprint(dir.path()).unwrap(), before);
+    std::fs::write(dir.path().join("b.rs"), "").unwrap();
+    assert_ne!(tree_fingerprint(dir.path()).unwrap(), before);
+    std::fs::remove_file(dir.path().join("b.rs")).unwrap();
+    std::fs::remove_file(dir.path().join("a.rs")).unwrap();
+    assert_ne!(tree_fingerprint(dir.path()).unwrap(), before);
+}
+
+#[test]
+fn a_directory_that_is_not_a_work_tree_has_no_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(tree_fingerprint(dir.path()).is_none());
+}
+
+#[test]
+fn an_edit_the_hook_never_saw_invalidates_the_run() {
+    let dir = repo();
+    let cwd = dir.path().to_str().unwrap().to_owned();
+    let tree = tree_fingerprint(dir.path());
+    let records = [run(&cwd, tree, 1)];
+    assert!(
+        session_view(&records, &here(&cwd, 2))
+            .evidence
+            .contains_key("tests_passed")
+    );
+    // Edited by a program, a pull, an editor: no tool call, no action record.
+    std::fs::write(dir.path().join("a.rs"), "fn changed() {}").unwrap();
+    let view = session_view(&records, &here(&cwd, 2));
+    assert!(view.evidence.is_empty());
+    assert!(
+        view.rejected
+            .iter()
+            .any(|r| r.contains("working tree changed"))
+    );
+}
+
+#[test]
+fn a_report_says_why_nothing_is_shared_and_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let none = observe(None, Some("s"), Some("/p"), Some("v1"));
+    assert_eq!(none.report["shared"], false);
+    assert!(
+        none.report["what_to_do"]
+            .as_str()
+            .unwrap()
+            .contains("--state")
+    );
+    let no_session = observe(Some(dir.path()), None, Some("/p"), Some("v1"));
+    assert_eq!(no_session.report["shared"], false);
+    assert!(
+        no_session.report["why_not"]
+            .as_str()
+            .unwrap()
+            .contains("session id")
+    );
+    let bad = observe(Some(dir.path()), Some("../x"), Some("/p"), Some("v1"));
+    assert_eq!(bad.report["shared"], false);
+    assert!(bad.facts.is_empty());
+    let empty = observe(Some(dir.path()), Some("s"), Some("/p"), Some("v1"));
+    assert_eq!(empty.report["shared"], true);
+    assert!(
+        empty.report["what_to_do"]
+            .as_str()
+            .unwrap()
+            .contains("whole test suite")
+    );
+}
+
+#[test]
+fn a_full_session_file_is_reported_instead_of_silently_dropping_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..MAX_RECORDS + 5 {
+        append(
+            dir.path(),
+            "s",
+            &json!({"k": "action", "c": "read_files", "n": i}),
+        );
+    }
+    assert_eq!(read_records(dir.path(), "s").len(), MAX_RECORDS);
+    let seen = observe(Some(dir.path()), Some("s"), Some("/p"), None);
+    assert!(seen.report["warning"].as_str().unwrap().contains("full"));
+}

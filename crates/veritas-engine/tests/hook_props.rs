@@ -21,9 +21,11 @@ struct Rig {
     manifest: PathBuf,
     /// A symlink inside the project that points at the constitution (Unix only).
     link: Option<PathBuf>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     server: &'static EngineServer,
 }
 
+#[cfg(unix)]
 impl Rig {
     fn hook_model(&self) -> &'static veritas_infer::Model {
         self.server.model()

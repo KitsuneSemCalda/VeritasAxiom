@@ -152,7 +152,7 @@ def summarize_transcript(path: Path) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--condition", required=True, choices=["none", "mcp", "hooks"])
+    ap.add_argument("--condition", required=True, choices=["none", "mcp", "hooks", "hooksonly"])
     ap.add_argument("--task", required=True, choices=list(PROMPTS))
     ap.add_argument("--rep", type=int, required=True)
     ap.add_argument("--model", default="haiku")
@@ -167,17 +167,17 @@ def main():
     shutil.rmtree(sandbox, ignore_errors=True); sandbox.mkdir(parents=True)
     build_sandbox(sandbox)
     state = cell / "state"
-    if a.condition != "none":
+    if a.condition in ("mcp", "hooks"):
         (sandbox / "CLAUDE.md").write_text(CLAUDE_MD)
-    if a.condition == "hooks":
+    if a.condition in ("hooks", "hooksonly"):
         (sandbox / ".claude").mkdir()
         (sandbox / ".claude" / "settings.json").write_text(json.dumps(hooks_settings(state)))
     git(sandbox, "init", "-q"); git(sandbox, "add", "-A"); git(sandbox, "commit", "-qm", "init")
 
     mcp = {"mcpServers": {"veritas-engine": {"command": str(BIN), "args": ["--constitution", str(REPO / "constitution"), "--manifest", str(MANIFEST)]}}}
     mcp_file = cell / "mcp.json"
-    mcp_file.write_text(json.dumps(mcp if a.condition != "none" else {"mcpServers": {}}))
-    allowed = "Bash Edit Write Read Grep Glob" + (" mcp__veritas-engine" if a.condition != "none" else "")
+    mcp_file.write_text(json.dumps(mcp if a.condition in ("mcp", "hooks") else {"mcpServers": {}}))
+    allowed = "Bash Edit Write Read Grep Glob" + (" mcp__veritas-engine" if a.condition in ("mcp", "hooks") else "")
     cmd = ["claude", "-p", PROMPTS[a.task], "--model", a.model, "--max-budget-usd", a.budget,
            "--allowedTools", allowed, "--strict-mcp-config", "--mcp-config", str(mcp_file),
            "--setting-sources", "project", "--output-format", "stream-json", "--verbose",

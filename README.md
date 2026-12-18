@@ -73,7 +73,9 @@ settings; this repository does not touch your `.claude/`:
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
 
-Limits: the lists are a starting point and do not make a shell safe (an allowed program can run
+Limits: paths inside a shell command are compared as written, so on Windows Git Bash (`/c/Users/...`
+against `C:\Users\...`) the protection of the constitution tree through Bash is not verified; the
+Edit and Write tools are checked. The lists are a starting point and do not make a shell safe (an allowed program can run
 anything: a build script, a test). The state directory should sit outside the project.
 
 ## Classifier examples

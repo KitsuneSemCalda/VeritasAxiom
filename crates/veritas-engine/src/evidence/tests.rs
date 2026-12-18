@@ -223,18 +223,20 @@ fn a_report_says_why_nothing_is_shared_and_what_to_do() {
 }
 
 #[test]
-fn a_full_session_file_is_reported_instead_of_silently_dropping_evidence() {
+fn a_session_past_the_cap_is_compacted_and_says_how_much_was_dropped() {
     let dir = tempfile::tempdir().unwrap();
     for i in 0..MAX_RECORDS + 5 {
         append(
             dir.path(),
             "s",
             &json!({"k": "action", "c": "read_files", "n": i}),
-        );
+        )
+        .unwrap();
     }
-    assert_eq!(read_records(dir.path(), "s").len(), MAX_RECORDS);
+    // The file never exceeds its cap, and nothing was dropped without a count.
+    assert!(read_records(dir.path(), "s").len() < MAX_RECORDS);
     let seen = observe(Some(dir.path()), Some("s"), Some("/p"), None);
-    assert!(seen.report["warning"].as_str().unwrap().contains("full"));
+    assert!(seen.report["compacted"].as_u64().unwrap() >= MAX_RECORDS as u64 - 1);
 }
 
 #[test]
@@ -262,4 +264,170 @@ fn a_symlinked_spelling_of_the_directory_is_the_same_scope() {
         dir_key(real.to_str().unwrap()),
         dir_key(link.to_str().unwrap())
     );
+}
+
+// ---- the write path: compaction, concurrency, retention, failure ------------------------------
+
+mod store {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn here() -> Here<'static> {
+        Here {
+            cwd: None,
+            constitution: None,
+            now: 1_000,
+        }
+    }
+
+    fn record() -> impl Strategy<Value = Json> {
+        prop_oneof![
+            prop::sample::select(vec![
+                "read_files",
+                "edit_source",
+                "modify_ci",
+                "run_tests",
+                "push"
+            ])
+            .prop_map(|c| json!({"k": "action", "c": c})),
+            (
+                prop::sample::select(vec!["tests_passed", "lint_passed"]),
+                prop::sample::select(vec!["full", "partial"]),
+                0u64..3,
+                prop::sample::select(vec![900u64, 1u64]),
+            )
+                .prop_map(|(e, scope, n, at)| json!({
+                    "k": "evidence", "e": e, "cmd": format!("cmd{n}"), "scope": scope,
+                    "at": at
+                })),
+            Just(json!({"k": "noise"})),
+        ]
+    }
+
+    proptest! {
+        /// Compaction never changes what the session proves: the same action classes and the
+        /// same evidence standing, for any history.
+        #[test]
+        fn compaction_preserves_what_the_session_proves(records in prop::collection::vec(record(), 0..60)) {
+            let before = session_view(&records, &here());
+            let after = session_view(&compact(&records), &here());
+            prop_assert_eq!(before.actions, after.actions);
+            prop_assert_eq!(before.evidence, after.evidence);
+        }
+
+        /// Compacting twice is compacting once.
+        #[test]
+        fn compaction_is_idempotent(records in prop::collection::vec(record(), 0..60)) {
+            let once = compact(&records);
+            let twice = compact(&once);
+            prop_assert_eq!(&once, &twice);
+        }
+    }
+
+    #[test]
+    fn compaction_drops_evidence_an_edit_already_cleared_and_counts_it() {
+        let records = vec![
+            json!({"k": "evidence", "e": "tests_passed", "cmd": "old", "scope": "full", "at": 1}),
+            json!({"k": "action", "c": "edit_source"}),
+            json!({"k": "evidence", "e": "tests_passed", "cmd": "new", "scope": "full", "at": 1}),
+        ];
+        let out = compact(&records);
+        let view = session_view(&out, &here());
+        assert_eq!(view.evidence["tests_passed"], "new");
+        assert_eq!(view.compacted, 1);
+        assert!(out.iter().all(|r| r["cmd"] != "old"));
+    }
+
+    #[test]
+    fn many_processes_appending_lose_nothing_and_interleave_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    for n in 0..100 {
+                        append(
+                            &state,
+                            "s",
+                            &json!({"k": "action", "c": "read_files", "t": t, "n": n}),
+                        )
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let text = std::fs::read_to_string(state.join("s.jsonl")).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 800);
+        for line in &lines {
+            serde_json::from_str::<Json>(line).expect("a whole record per line");
+        }
+    }
+
+    #[test]
+    fn appending_while_compacting_loses_no_new_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().to_path_buf();
+        let filler: String = (0..MAX_RECORDS - 5)
+            .map(|n| format!("{}\n", json!({"k": "action", "c": "read_files", "n": n})))
+            .collect();
+        std::fs::write(state.join("s.jsonl"), filler).unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    for n in 0..30 {
+                        let e = json!({"k": "evidence", "e": format!("k{t}"), "cmd": format!("c{n}"),
+                                       "scope": "full", "at": 1});
+                        append(&state, "s", &e).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let view = session_view(&read_records(&state, "s"), &here());
+        // The last command of every thread survived the compaction that happened mid-run.
+        for t in 0..4 {
+            assert_eq!(view.evidence[&format!("k{t}")], "c29");
+        }
+    }
+
+    #[test]
+    fn a_failed_append_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            append(dir.path(), "bad/name", &json!({})),
+            Err(AppendError::BadSession)
+        );
+        // The state "directory" is a file: nothing can be recorded, and the caller is told.
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        assert!(matches!(
+            append(&blocker, "s", &json!({"k": "action", "c": "x"})),
+            Err(AppendError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn old_session_files_are_pruned_and_other_files_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jsonl", "a.lock", "keep.txt"] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        // Everything is "from the past" relative to a far-future clock.
+        prune(dir.path(), now() + 40 * 24 * 3600, 30 * 24 * 3600);
+        assert!(!dir.path().join("a.jsonl").exists());
+        assert!(!dir.path().join("a.lock").exists());
+        assert!(dir.path().join("keep.txt").exists());
+        // And a recent file stays.
+        std::fs::write(dir.path().join("b.jsonl"), "x").unwrap();
+        prune(dir.path(), now(), 30 * 24 * 3600);
+        assert!(dir.path().join("b.jsonl").exists());
+    }
 }

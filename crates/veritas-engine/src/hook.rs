@@ -669,6 +669,14 @@ impl Hook<'_> {
         .facts
     }
 
+    /// Store a record, and say on stderr when it could not be stored: a hook that loses
+    /// evidence must not look like one that kept it (the exit code stays 0, a hook never fails open).
+    fn record(state: &Path, session: &str, record: &Json) {
+        if let Err(error) = append(state, session, record) {
+            eprintln!("veritas: evidence not recorded: {error:?}");
+        }
+    }
+
     fn post_tool_use(&self, payload: &Json) {
         let (Some(state), Some(session)) =
             (self.state, payload.get("session_id").and_then(Json::as_str))
@@ -679,14 +687,14 @@ impl Hook<'_> {
             return;
         };
         for class in &classified.actions {
-            append(state, session, &json!({"k": "action", "c": class}));
+            Self::record(state, session, &json!({"k": "action", "c": class}));
         }
         if payload.get("tool_name").and_then(Json::as_str) == Some("Bash")
             && let Some(command) = payload["tool_input"]["command"].as_str()
             && let Some((kind, shown, whole)) = self.observed_evidence(command)
         {
             let cwd = payload.get("cwd").and_then(Json::as_str);
-            append(
+            Self::record(
                 state,
                 session,
                 &json!({"k": "evidence", "e": kind, "cmd": shown, "cwd": cwd,

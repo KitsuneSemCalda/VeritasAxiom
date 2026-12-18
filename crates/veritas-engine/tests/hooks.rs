@@ -468,7 +468,10 @@ fn sessions_do_not_share_evidence_and_bad_ids_leave_no_files() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     assert!(
-        names.iter().all(|n| n == "a.jsonl" || n == "b.jsonl"),
+        // Only the two valid sessions leave anything (their record file and its lock file).
+        names
+            .iter()
+            .all(|n| ["a.jsonl", "a.lock", "b.jsonl", "b.lock"].contains(&n.as_str())),
         "{names:?}"
     );
     assert!(!rig.state.parent().unwrap().join("escape.jsonl").exists());

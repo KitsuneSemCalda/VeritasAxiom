@@ -354,10 +354,11 @@ fn a_hook_record_cut_short_by_an_interruption_is_not_evidence() {
     assert!(!blocked(&decide(&mut server, json!({}))));
 }
 
-/// Hundreds of records and a long-lived server: the evidence a late test run leaves is still
-/// read, and past the cap the answer says the file is full instead of staying silent.
+/// A long session: the file reaches its cap, and the next test run is still recorded and
+/// accepted. The old behavior (stop recording, say "full") left an agent unable to ever satisfy a
+/// precondition again; compaction keeps the record and says how much it dropped.
 #[test]
-fn a_long_session_keeps_recording_until_the_cap_and_then_says_so() {
+fn a_long_session_keeps_recording_past_the_cap_and_says_what_was_compacted() {
     let site = site();
     let (_keep, project) = project();
     std::fs::create_dir_all(&site.state).unwrap();
@@ -375,14 +376,15 @@ fn a_long_session_keeps_recording_until_the_cap_and_then_says_so() {
         .collect();
     std::fs::write(site.state.join("s2.jsonl"), full).unwrap();
     let mut late = site.server(&project, Some("s2"));
-    site.ran("s2", &project, "cargo test"); // dropped: the file is full
+    assert!(blocked(&decide(&mut late, json!({}))));
+    site.ran("s2", &project, "cargo test"); // compacts first, then records
     let body = decide(&mut late, json!({}));
-    assert!(blocked(&body), "{body}");
-    assert!(
-        body["evidence_context"]["warning"]
-            .as_str()
-            .unwrap()
-            .contains("full"),
-        "{body}"
+    assert!(!blocked(&body), "{body}");
+    assert_eq!(
+        body["evidence_context"]["standing"]["tests_passed"],
+        "cargo test"
     );
+    assert!(body["evidence_context"]["compacted"].as_u64().unwrap() >= 1_999);
+    let kept = std::fs::read_to_string(site.state.join("s2.jsonl")).unwrap();
+    assert!(kept.lines().count() < 10, "{kept}");
 }

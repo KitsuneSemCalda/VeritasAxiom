@@ -71,21 +71,144 @@ pub(crate) fn session_file(dir: &Path, session: &str) -> Option<PathBuf> {
     ok.then(|| dir.join(format!("{session}.jsonl")))
 }
 
-pub(crate) fn append(dir: &Path, session: &str, record: &Json) {
-    let Some(file) = session_file(dir, session) else {
+/// Session files older than this are removed when a new session starts recording.
+const SESSION_RETENTION_SECS: u64 = 30 * 24 * 3600;
+/// Most directory entries looked at when pruning, so a hook never walks an unbounded directory.
+const PRUNE_SCAN_LIMIT: usize = 4_096;
+
+/// Why a record was not stored. A hook that cannot record says so instead of looking successful.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AppendError {
+    /// The session id is not a usable file name.
+    BadSession,
+    /// The state directory or one of its files could not be used.
+    Io(String),
+}
+
+/// Append one record to a session's file.
+///
+/// Exclusive per session (an OS lock that dies with the process), one `write` per record, and when
+/// the file is at its cap it is first compacted without changing what `session_view` concludes, so
+/// a long session keeps recording instead of silently stopping.
+pub(crate) fn append(dir: &Path, session: &str, record: &Json) -> Result<(), AppendError> {
+    let file = session_file(dir, session).ok_or(AppendError::BadSession)?;
+    let io = |what: &str, e: std::io::Error| AppendError::Io(format!("{what}: {e}"));
+    std::fs::create_dir_all(dir).map_err(|e| io("state directory", e))?;
+    let is_new = !file.exists();
+    let lock = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file.with_extension("lock"))
+        .map_err(|e| io("lock file", e))?;
+    lock.lock().map_err(|e| io("lock", e))?;
+    if is_new {
+        prune(dir, now(), SESSION_RETENTION_SECS);
+    }
+    if count_lines(&file) >= MAX_RECORDS {
+        let compacted = compact(&read_records(dir, session));
+        let text: String = compacted.iter().map(|r| format!("{r}\n")).collect();
+        let temp = file.with_extension("tmp");
+        std::fs::write(&temp, text).map_err(|e| io("compaction", e))?;
+        std::fs::rename(&temp, &file).map_err(|e| io("compaction", e))?;
+    }
+    let mut handle = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .map_err(|e| io("session file", e))?;
+    // The whole line in one write: nothing else can land inside it.
+    handle
+        .write_all(format!("{record}\n").as_bytes())
+        .map_err(|e| io("write", e))
+}
+
+fn count_lines(file: &Path) -> usize {
+    std::fs::read(file).map_or(0, |bytes| bytes.iter().filter(|b| **b == b'\n').count())
+}
+
+/// Remove session files not touched for `max_age` seconds. Only `*.jsonl` and their `*.lock`
+/// files are considered, at most [`PRUNE_SCAN_LIMIT`] entries per call.
+pub(crate) fn prune(dir: &Path, now: u64, max_age: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
+    for entry in entries.flatten().take(PRUNE_SCAN_LIMIT) {
+        let path = entry.path();
+        if !matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("jsonl" | "lock")
+        ) {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| now.saturating_sub(d.as_secs()));
+        if age > max_age {
+            let _ = std::fs::remove_file(&path);
+        }
     }
-    // Only a full file refuses new records: the cap guards the disk, not the logic.
-    if read_records(dir, session).len() >= MAX_RECORDS {
-        return;
+}
+
+/// A smaller list of records that `session_view` reads exactly as it reads `records`: the same
+/// action classes and the same evidence standing. What goes: evidence before the last edit (an
+/// edit clears it), repeated action classes, and, when there are more than half the cap, the
+/// oldest evidence after the last edit. A `compacted` record counts what was dropped, so the loss
+/// is reported and never silent.
+pub(crate) fn compact(records: &[Json]) -> Vec<Json> {
+    let kind = |r: &Json| r.get("k").and_then(Json::as_str).map(str::to_owned);
+    let class = |r: &Json| r.get("c").and_then(Json::as_str).map(str::to_owned);
+    let is_edit = |r: &Json| {
+        kind(r).as_deref() == Some("action")
+            && class(r).is_some_and(|c| CHANGES_THE_TREE.contains(&c.as_str()))
+    };
+    let last_edit = records.iter().rposition(is_edit);
+    let mut elided: u64 = records
+        .iter()
+        .filter(|r| kind(r).as_deref() == Some("compacted"))
+        .filter_map(|r| r.get("n").and_then(Json::as_u64))
+        .sum();
+    let mut classes = BTreeSet::new();
+    let mut tail: Vec<Json> = Vec::new();
+    let mut kept_edit = None;
+    for (i, record) in records.iter().enumerate() {
+        match kind(record).as_deref() {
+            Some("action") => {
+                let Some(c) = class(record) else {
+                    elided += 1;
+                    continue;
+                };
+                // The first record of a class keeps the class in the set; the last edit also
+                // keeps its place, because it is what clears the evidence before it.
+                let first = classes.insert(c);
+                if Some(i) == last_edit {
+                    kept_edit = Some(record.clone());
+                } else if !first {
+                    elided += 1;
+                }
+            }
+            Some("evidence") if last_edit.is_none_or(|edit| i > edit) => tail.push(record.clone()),
+            Some("compacted") => {}
+            _ => elided += 1,
+        }
     }
-    // One short line per `write`: appends this small are not interleaved between processes.
-    if let Ok(mut handle) = OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(handle, "{record}");
+    let room = MAX_RECORDS / 2;
+    if tail.len() > room {
+        elided += (tail.len() - room) as u64;
+        tail.drain(..tail.len() - room);
     }
+    let mut out = vec![json!({"k": "compacted", "n": elided})];
+    out.extend(
+        classes
+            .into_iter()
+            .map(|c| json!({"k": "action", "c": c}))
+            .filter(|r| kept_edit.as_ref() != Some(r)),
+    );
+    out.extend(kept_edit);
+    out.extend(tail);
+    out
 }
 
 pub(crate) fn read_records(dir: &Path, session: &str) -> Vec<Json> {
@@ -98,12 +221,6 @@ pub(crate) fn read_records(dir: &Path, session: &str) -> Vec<Json> {
         .filter_map(|line| serde_json::from_str(line).ok())
         .take(MAX_RECORDS)
         .collect()
-}
-
-/// Whether the session's file is full: records after this point are dropped, so evidence cannot
-/// be added and the agent must be told rather than left waiting.
-pub(crate) fn is_full(dir: &Path, session: &str) -> bool {
-    read_records(dir, session).len() >= MAX_RECORDS
 }
 
 pub(crate) fn now() -> u64 {
@@ -236,6 +353,8 @@ pub(crate) struct View {
     pub evidence: BTreeMap<String, String>,
     /// Why each piece of evidence that is not standing was set aside.
     pub rejected: Vec<String>,
+    /// Records dropped by compaction over the session's life (never silent).
+    pub compacted: u64,
     /// Whether the working tree could be compared with the tree the evidence was recorded on.
     pub tree_checked: bool,
 }
@@ -306,6 +425,9 @@ pub(crate) fn session_view(records: &[Json], here: &Here<'_>) -> View {
                         record.get("tree").and_then(Json::as_str).map(str::to_owned),
                     ),
                 );
+            }
+            Some("compacted") => {
+                view.compacted += record.get("n").and_then(Json::as_u64).unwrap_or(0);
             }
             _ => {}
         }
@@ -407,11 +529,8 @@ pub(crate) fn observe(
         "set_aside": view.rejected,
         "tree": if view.tree_checked { "verified" } else { "not compared" },
     });
-    if is_full(state, session) {
-        report["warning"] = json!(
-            "this session's evidence file is full: new test runs are no longer recorded, so \
-             nothing more can be proved here; start a new session or ask the operator"
-        );
+    if view.compacted > 0 {
+        report["compacted"] = json!(view.compacted);
     }
     if view.evidence.is_empty() {
         report["what_to_do"] = json!(

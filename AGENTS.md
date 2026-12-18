@@ -183,7 +183,7 @@ optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constit
 tool `constitution_get`, and with `--library <dir>` the tools `library_query`, `skill_get` and `library_write`; refuses to start on a manifest mismatch or a link in the library tree) and `veritas-library` (markdown entries, agent proposals quarantined in `pending/` until the operator approves them, rebuildable SQLite FTS5 index) `veritas-infer` (Datalog engine: stratified negation, step budget, per-task `input` facts with evidence, proof graphs, no IO) and `veritas-proof` (independent checker for those proofs: shares no code with the engine). `constitution/` is the reference constitution (its manifest is the operator's and is never committed; tests generate one in a temp directory) and
 `veritas-calc` (pure exact decimals, money, dates, aggregates; no IO, no clock, no floats) and
 `veritas-classify` (lexical skill and risk classifier fed by `keyword/3` facts, plus an evaluation
-harness) and `veritas-engine` (stdio MCP server: tools `decide`, `infer`, `infer_explain`, `route` and
+harness) and `veritas-engine` (stdio MCP server: tools `decide`, `infer`, `infer_explain`, `route`, `knowledge` and
 `calc`, over the rules in the constitution's `veritas` blocks, `--eval <jsonl>`, and `--hook <event>`
 for Claude Code hooks (lists in `constitution/COMMANDS.md`; a hook never exits 1, which would fail open); refuses to start on a bad manifest, an invalid block or an
 exhausted budget) exist: every

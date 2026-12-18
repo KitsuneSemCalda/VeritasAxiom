@@ -11,9 +11,11 @@
 mod decide;
 mod epistemic;
 mod hook;
+mod knowledge;
 mod matrix;
 mod options;
 mod shell;
+mod store;
 mod truth;
 
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
 pub use epistemic::{Ledger, Record, Refusal, Request, constitution_version};
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
+pub use knowledge::KnowledgeArgs;
 pub use matrix::{CellReport, Violation, check_cells, validate};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -233,6 +236,7 @@ pub struct RouteArgs {
 pub struct EngineServer {
     model: Arc<Model>,
     classifier: Arc<Classifier>,
+    pub(crate) store: Arc<std::sync::Mutex<store::Store>>,
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -385,8 +389,29 @@ impl EngineServer {
         Ok(Self {
             classifier: Arc::new(Classifier::from_model(&model)?),
             model: Arc::new(model),
+            store: Arc::new(std::sync::Mutex::new(store::Store::ephemeral(
+                "none".into(),
+            ))),
             tool_router: Self::tool_router(),
         })
+    }
+
+    /// Keep the epistemic state under the constitution `version`, in `dir` when given (replayed
+    /// against the current rules; a file that does not replay is an error).
+    ///
+    /// # Errors
+    /// A message when the stored state cannot be read or does not replay.
+    pub fn with_store(
+        mut self,
+        version: String,
+        dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let store = match dir {
+            Some(dir) => store::Store::open(&self.model, version, dir)?,
+            None => store::Store::ephemeral(version),
+        };
+        self.store = Arc::new(std::sync::Mutex::new(store));
+        Ok(self)
     }
 
     /// The classifier, for the evaluation command.
@@ -552,6 +577,31 @@ impl EngineServer {
             Err(DecideError::Invalid(message)) => Err(McpError::invalid_params(message, None)),
             Err(DecideError::Internal(message)) => Err(McpError::internal_error(message, None)),
         }
+    }
+
+    #[tool(
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        ),
+        description = "The epistemic state of what you know and claim, kept by the server. `op`: \
+        `state` (one `entity`: label, verification/standing/freshness, whether anything \
+        supports it, what it rests on, what rests on it, conflicts, history), `owed` (what needs \
+        investigating, revalidating, or has lost its support), `what_if` (what a step would \
+        invalidate and what would survive on another justification; changes nothing), `step` \
+        (move an entity along an axis the constitution allows, naming rule, evidence and why), \
+        `declare`, `justify` (conclusion, premises, rule), `conflict` (two entities that cannot \
+        both stand), `maintain` (record the consequences of lost support or conflicts). What you \
+        say is recorded as agent_declared: it can reach supported, never verified, and a step \
+        the rules do not allow is refused. Absence from the graph means unknown, not false."
+    )]
+    async fn knowledge(
+        &self,
+        Parameters(args): Parameters<KnowledgeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        json_result(&self.run_knowledge(&args)?)
     }
 
     #[tool(

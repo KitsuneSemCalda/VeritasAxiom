@@ -1,6 +1,6 @@
 # Closed matrices (design and status)
 
-Status: increments 1 to 5 are implemented on `feat/closed-matrix`; 6 and 7 are not started.
+Status: increments 1 to 6 are implemented on `feat/closed-matrix`; 7 (experiments) is not started.
 Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
 constitution, never here.
 
@@ -229,3 +229,41 @@ Limits: the cost of an assessment is O(entities x justifications) per fixpoint r
 every call; that is fine for the sizes the 10,000-edge cap allows and is not measured beyond that.
 Nothing stores a graph or exposes it yet (increment 6). Reevaluation of a stale conclusion when its
 premises become valid again is not automatic.
+
+## Increment 6: MCP and hooks
+
+**One tool, `knowledge`**, with an `op`, instead of one tool per question: `state` (label, the three
+axes, support, what an entity rests on and what rests on it, conflicts, history), `owed` (what to
+investigate, revalidate, what lost support), `what_if`, `step`, `declare`, `justify`, `conflict`,
+`maintain`. The decision, its justification and the pending preconditions stay in `decide`
+(`required_checks.before_execution`, `per_action`, the checked proof); no new tool for them.
+
+- The origin of anything an agent submits is `agent_declared`, set by the server; an `origin` or
+  `authority` in the payload is ignored (tested). So over MCP an agent reaches `supported` and never
+  `verified`. There is no operator channel yet for the trusted origins; today they exist only for
+  Rust callers (the ledger API, the hook). That is a real gap, not a feature.
+- `--epistemic <dir>` keeps `epistemic.jsonl` (graph events and ledger records, one per line). On
+  start the file is replayed through the same checks as a live call: an edited, reordered, forged
+  or unparseable line stops the server with exit 1. A change is applied to a copy, written and
+  synced, and only then kept. Without the flag the state lives for the session and answers say
+  `persisted: false`.
+- Responses are bounded: history shows the last 20 records and says how many were omitted; lists
+  stop at 100.
+
+**Hooks.** The pre-tool-use hook answers `ask` or `deny` for every outcome but `allow` and
+`allow_with_checks` and reads the evidence it watched (increment 2 and 4). It does not write to the
+ledger: tying observed test runs to a tree hash, project and task is the evidence-scope work listed
+under increment 4 and was not done. The hook is not a sandbox; the README says so already.
+
+**Codex.** Not tested locally. Per OpenAI's hooks documentation and NVIDIA's integration notes, Codex
+loads `PreToolUse` hooks from `hooks.json` or `config.toml`, runs a command, and reads a
+`hookSpecificOutput` with `permissionDecision` and `permissionDecisionReason` from its output, exits
+0; new or changed hooks need the user's trust (`/hooks`). That is the shape this hook already
+prints, so it may work unchanged, but two third-party sources disagree on the field names and
+the official input schema was not read in full: treat Codex as unverified until a run on a real
+Codex shows it. [OpenAI hooks](https://developers.openai.com/codex/hooks),
+[NVIDIA notes](https://docs.nvidia.com/nemo/guardrails/run-guardrailed-inference/using-hooks-server/codex),
+read 2026-12-17 through a search summary, not the full pages.
+
+Limits: one process holds the store; two servers on one directory would interleave appends and the
+second would refuse to start on the next replay (the chain breaks). There is no lock file.

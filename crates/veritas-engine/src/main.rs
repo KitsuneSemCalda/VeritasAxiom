@@ -24,11 +24,12 @@ struct Args {
     eval: Option<PathBuf>,
     hook: Option<Event>,
     state: Option<PathBuf>,
+    epistemic: Option<PathBuf>,
     check: bool,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
+[--epistemic <dir>] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -36,6 +37,7 @@ fn parse_args() -> Result<Args, String> {
     let mut eval = None;
     let mut hook = None;
     let mut state = None;
+    let mut epistemic = None;
     let mut check = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -51,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
             "--state" => state = Some(PathBuf::from(value)),
+            "--epistemic" => epistemic = Some(PathBuf::from(value)),
             "--hook" => {
                 hook = Some(Event::parse(&value).ok_or_else(|| format!("unknown hook `{value}`"))?);
             }
@@ -72,6 +75,7 @@ fn parse_args() -> Result<Args, String> {
             eval,
             hook,
             state,
+            epistemic,
             check,
         }),
         _ => Err(USAGE.to_owned()),
@@ -154,6 +158,13 @@ async fn main() -> ExitCode {
         Err(error) => {
             return refuse(&args, &error.to_string());
         }
+    };
+    let server = match server.with_store(
+        veritas_engine::constitution_version(&constitution),
+        args.epistemic.as_deref(),
+    ) {
+        Ok(server) => server,
+        Err(error) => return refuse(&args, &format!("epistemic state: {error}")),
     };
     if let Some(event) = args.hook {
         return run_hook(event, &server, &args);

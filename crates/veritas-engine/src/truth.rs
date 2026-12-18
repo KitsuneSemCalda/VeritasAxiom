@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
 use veritas_infer::Model;
 
 use crate::decide::column;
@@ -25,7 +26,7 @@ use crate::epistemic::{Ledger, Record, Refusal, Request};
 pub const MAX_EDGES: usize = 10_000;
 
 /// One way a conclusion can be justified.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Justification {
     /// Its name, unique in the graph.
     pub id: String,
@@ -38,7 +39,7 @@ pub struct Justification {
 }
 
 /// Two entities that cannot both stand.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     /// Its name, unique in the graph.
     pub id: String,
@@ -183,6 +184,29 @@ impl Graph {
         }
         self.conflicts.push(c);
         Ok(())
+    }
+
+    /// The kind an entity was declared with.
+    #[must_use]
+    pub fn kind_of(&self, entity: &str) -> Option<&str> {
+        self.kinds.get(entity).map(String::as_str)
+    }
+
+    /// Every declared entity with its kind, by name.
+    pub fn entities(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.kinds.iter().map(|(e, k)| (e.as_str(), k.as_str()))
+    }
+
+    /// Every justification, in the order added.
+    #[must_use]
+    pub fn justifications(&self) -> &[Justification] {
+        &self.justifications
+    }
+
+    /// Every conflict, in the order added.
+    #[must_use]
+    pub fn conflicts(&self) -> &[Conflict] {
+        &self.conflicts
     }
 
     /// What the graph says about one entity under a ledger.

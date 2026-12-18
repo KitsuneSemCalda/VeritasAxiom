@@ -56,7 +56,14 @@ fn handshake_and_tool_list() {
     let mut server = Server::start(EXE, &fx.args());
     assert_eq!(
         server.tool_names(),
-        ["calc", "decide", "infer", "infer_explain", "route"]
+        [
+            "calc",
+            "decide",
+            "infer",
+            "infer_explain",
+            "knowledge",
+            "route"
+        ]
     );
 }
 

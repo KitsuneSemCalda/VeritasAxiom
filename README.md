@@ -81,6 +81,11 @@ Evidence has an origin. `decide` takes the agent's `has_evidence` claims, but a 
 `tests_passed` is satisfied only by what the hook watched, and `business_day` only by the `calc`
 function bound to it; `constitution/VERIFICATION.md` lists which origin each check accepts.
 
+`knowledge` (with `--epistemic <dir>` to keep it between runs) holds the epistemic state of claims,
+evidence and conclusions: what each is, what it rests on, what a change would invalidate, what is
+owed. What an agent says there is recorded as its own word and can never make something
+`verified`.
+
 `veritas-engine --check` loads the constitution, validates the closed matrices it declares in
 `constitution/MATRIX.md` (finite domains, a total order of outcomes, no conflicting or missing
 rows) and enumerates every action with every subset of the evidence it owes. Run it before

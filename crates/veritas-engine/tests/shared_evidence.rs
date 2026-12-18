@@ -388,3 +388,69 @@ fn a_long_session_keeps_recording_past_the_cap_and_says_what_was_compacted() {
     let kept = std::fs::read_to_string(site.state.join("s2.jsonl")).unwrap();
     assert!(kept.lines().count() < 10, "{kept}");
 }
+
+/// The standard integration names no `--state` anywhere: hook and server both fall back to the
+/// platform's per-user state directory and so still share what was observed. `--no-state` turns
+/// that off for one of them, and then nothing is shared.
+#[test]
+fn without_a_state_flag_hook_and_server_share_through_the_default_directory() {
+    let site = site();
+    let (_keep, project) = project();
+    let home = tempfile::tempdir().unwrap();
+    let home_path = home.path().to_str().unwrap().to_owned();
+    // Both names, so the test means the same on every platform.
+    let env_pairs = [
+        ("XDG_STATE_HOME", home_path.as_str()),
+        ("LOCALAPPDATA", home_path.as_str()),
+    ];
+    let hook = |extra: &[&str]| {
+        let mut command = Command::new(EXE);
+        command
+            .args(site.base())
+            .args(["--hook", "post-tool-use"])
+            .args(extra)
+            .env_remove("HOME")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (name, value) in env_pairs {
+            command.env(name, value);
+        }
+        let mut child = command.spawn().unwrap();
+        let payload = json!({"hook_event_name": "PostToolUse", "session_id": "d1", "cwd": project,
+            "tool_name": "Bash", "tool_input": {"command": "cargo test"},
+            "tool_response": {"stdout": "ok", "stderr": ""}});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap();
+    };
+    hook(&[]);
+    assert!(home.path().join("veritas").join("d1.jsonl").exists());
+
+    let start = |extra: &[&str]| {
+        let mut args = site.base();
+        args.extend(extra.iter().map(Into::into));
+        let mut env = vec![("CLAUDE_CODE_SESSION_ID", "d1")];
+        env.extend(env_pairs);
+        Server::start_in(EXE, &args, Some(&project), &env)
+    };
+    let mut shared = start(&[]);
+    let body = decide(&mut shared, json!({}));
+    assert!(!blocked(&body), "{body}");
+    assert_eq!(body["evidence_context"]["shared"], true);
+
+    let mut isolated = start(&["--no-state"]);
+    let body = decide(&mut isolated, json!({}));
+    assert!(blocked(&body), "{body}");
+    assert_eq!(body["evidence_context"]["shared"], false);
+
+    // A hook told `--no-state` records nothing: the session file does not grow.
+    let file = home.path().join("veritas").join("d1.jsonl");
+    let before = std::fs::read_to_string(&file).unwrap();
+    hook(&["--no-state"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}

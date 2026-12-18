@@ -122,7 +122,8 @@ validation; `veritas-engine --check` enumerates the 36 cells of the reference co
   check, although the constitution intends it to come from the `measured` result.
 - The pre-tool-use hook sees evidence from earlier tool calls only: `cargo test && git push` in one
   command asks, because the tests have not run yet. That is conservative on purpose.
-- Without `--state` the hook has no session evidence, so a push always asks.
+- With `--no-state`, or when no per-user state directory can be found (no `HOME`), the hook has no
+  session evidence, so a push always asks. Otherwise `--state` defaults to the per-user directory.
 - `deny` makes an agent session that is also the operator's unable to edit the constitution through
   the agent. The operator removes `absolute_block(modify_constitution)` (and regenerates the
   manifest) if that is not wanted.

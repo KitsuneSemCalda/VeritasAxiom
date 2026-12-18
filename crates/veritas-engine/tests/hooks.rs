@@ -39,6 +39,9 @@ impl Rig {
 
     fn run_with(&self, manifest: &Path, event: &str, stdin: &[u8]) -> (i32, String) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_veritas-engine"))
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("HOME")
+            .env_remove("LOCALAPPDATA")
             .args(["--constitution"])
             .arg(constitution())
             .arg("--manifest")

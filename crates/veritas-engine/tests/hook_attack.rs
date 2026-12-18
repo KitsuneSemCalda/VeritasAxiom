@@ -48,6 +48,9 @@ impl Site {
 
     fn hook(&self, event: &str, payload: &Value) -> (i32, Option<Value>) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_veritas-engine"))
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("HOME")
+            .env_remove("LOCALAPPDATA")
             .arg("--constitution")
             .arg(&self.constitution)
             .arg("--manifest")
@@ -230,6 +233,9 @@ fn garbage_on_stdin_is_a_question_not_a_crash() {
         "\u{0}\u{0}",
     ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_veritas-engine"))
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("HOME")
+            .env_remove("LOCALAPPDATA")
             .arg("--constitution")
             .arg(&site.constitution)
             .arg("--manifest")

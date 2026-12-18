@@ -60,8 +60,26 @@ the record is kept on rules 1 to 3 and the answer says `"tree": "not compared"`.
   it asks. Test: `the_agent_cannot_write_the_evidence_files` (fails with the protection removed).
 - A half-written line left by an interruption is skipped, not trusted
   (`a_hook_record_cut_short_by_an_interruption_is_not_evidence`).
-- When a session's file reaches its 2,000-record cap, new evidence is no longer recorded; `decide`
-  now says so (`evidence_context.warning`) instead of leaving the agent waiting.
+- When a session's file reaches its 2,000-record cap it is compacted, not truncated: evidence an
+  edit already cleared, and repeated action classes, are dropped; what `session_view` concludes
+  is unchanged (a property test over random histories) and the count of what went is kept in a
+  `compacted` record that `decide` reports as `evidence_context.compacted`. Before, a long
+  session (mostly `read_files` actions) stopped recording and could never again satisfy a
+  precondition.
+
+## Storage, concurrency, failure (Phase 2 hardening)
+
+- One OS lock per session file (`<session>.lock`, released by the OS if the process dies) covers
+  compaction and append, and a record is written as one `write`, so parallel hooks cannot lose or
+  interleave a record (tests: eight concurrent writers; appends racing a compaction, which fails
+  three of three times with the lock removed).
+- `append` returns an error instead of returning quietly; the hook prints it on stderr and still
+  exits 0 (a hook never fails open).
+- Session files not touched for 30 days are removed when a new session starts recording.
+- `--state` defaults to the per-user state directory; `--no-state` opts out.
+- Not covered: the environment (toolchain version, environment variables) is not part of the
+  fingerprint, only tracked and untracked-not-ignored files are; a crash between the compaction's
+  temp file and its rename leaves a stray `.tmp` that the next compaction overwrites.
 
 ## `decide` output
 

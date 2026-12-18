@@ -71,7 +71,12 @@ impl Server {
         env: &[(&str, &str)],
     ) -> Self {
         let mut command = Command::new(exe);
-        command.args(args).env_remove("CLAUDE_CODE_SESSION_ID");
+        command
+            .args(args)
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("HOME")
+            .env_remove("LOCALAPPDATA");
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }

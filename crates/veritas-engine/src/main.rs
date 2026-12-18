@@ -31,7 +31,8 @@ struct Args {
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
+[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--state <dir> | --no-state]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -42,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
     let mut epistemic = None;
     let mut check = false;
     let mut attest = false;
+    let mut no_state = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--check" {
@@ -50,6 +52,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--attest" {
             attest = true;
+            continue;
+        }
+        if flag == "--no-state" {
+            no_state = true;
             continue;
         }
         let value = args
@@ -75,6 +81,12 @@ fn parse_args() -> Result<Args, String> {
     {
         return Err("`--check`, `--eval`, `--hook` and `--attest` cannot be combined".to_owned());
     }
+    if no_state && state.is_some() {
+        return Err("`--state` and `--no-state` contradict each other".to_owned());
+    }
+    if !no_state && state.is_none() {
+        state = default_state_dir(|name| std::env::var(name).ok());
+    }
     if attest && epistemic.is_none() {
         return Err("`--attest` needs `--epistemic <dir>`".to_owned());
     }
@@ -91,6 +103,22 @@ fn parse_args() -> Result<Args, String> {
         }),
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Where evidence lives when the operator did not say: the platform's per-user state directory.
+/// `None` when it cannot be told (no `HOME`), in which case nothing is shared, as without `--state`.
+fn default_state_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        env(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        absolute("LOCALAPPDATA")?
+    } else {
+        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/state")))?
+    };
+    Some(base.join("veritas"))
 }
 
 /// Startup failed. A server refuses with exit 1; a hook must not: Claude Code treats exit 1 as a
@@ -285,5 +313,41 @@ async fn main() -> ExitCode {
             eprintln!("veritas-engine: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_state_dir;
+    use std::path::PathBuf;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_default_state_directory_follows_xdg_then_home_and_never_a_relative_path() {
+        let got = |pairs: &[(&str, &str)]| default_state_dir(env(pairs));
+        assert_eq!(
+            got(&[("XDG_STATE_HOME", "/x"), ("HOME", "/h")]),
+            Some(PathBuf::from("/x/veritas"))
+        );
+        assert_eq!(
+            got(&[("HOME", "/h")]),
+            Some(PathBuf::from("/h/.local/state/veritas"))
+        );
+        // A relative XDG value is ignored (the spec says so), and with no HOME there is no default.
+        assert_eq!(
+            got(&[("XDG_STATE_HOME", "rel"), ("HOME", "/h")]),
+            Some(PathBuf::from("/h/.local/state/veritas"))
+        );
+        assert_eq!(got(&[("HOME", "rel")]), None);
+        assert_eq!(got(&[]), None);
     }
 }

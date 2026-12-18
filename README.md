@@ -77,8 +77,11 @@ settings; this repository does not touch your `.claude/`:
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
 
-To let `decide` over MCP see what the hooks observed, start the server with the same `--state` as
-the hooks, in the project directory (Claude Code gives a stdio server `CLAUDE_CODE_SESSION_ID`):
+Hooks and server share what the hooks observed through one state directory. Without `--state` both
+use the per-user default (`$XDG_STATE_HOME/veritas`, else `~/.local/state/veritas`; on Windows
+`%LOCALAPPDATA%\veritas`), so the standard setup needs no flag; `--no-state` turns sharing off. Pass
+the same `--state` to both to put it elsewhere. Start the server in the project directory (Claude
+Code gives a stdio server `CLAUDE_CODE_SESSION_ID`):
 
 ```json
 {"mcpServers": {"veritas-engine": {"command": "veritas-engine", "args": ["--constitution",

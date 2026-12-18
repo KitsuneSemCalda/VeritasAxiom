@@ -235,6 +235,9 @@ fn attest(site: &Site, request: Value) -> (Option<i32>, String, String) {
     let mut args = site.args.clone();
     args.push("--attest".into());
     let mut child = std::process::Command::new(EXE)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("HOME")
+        .env_remove("LOCALAPPDATA")
         .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

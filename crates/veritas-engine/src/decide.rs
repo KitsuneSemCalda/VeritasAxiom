@@ -279,15 +279,6 @@ pub fn decide(
     let did_you_mean: serde_json::Map<String, Json> = unknown
         .iter()
         .filter_map(|name| {
-            // Only a plain lowercase symbol is a name: `Publish` would parse as a variable and
-            // match every hint, and punctuation would make the query malformed.
-            let plain = name.starts_with(|c: char| c.is_ascii_lowercase())
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-            if !plain {
-                return None;
-            }
             let options = column(&model, &format!("action_hint({name}, A)"), "A");
             (!options.is_empty()).then(|| (name.clone(), json!(options)))
         })

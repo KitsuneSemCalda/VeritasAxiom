@@ -149,6 +149,15 @@ pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
                         Some('$') if chars.peek() == Some(&'(') => {
                             return Err("command substitution");
                         }
+                        Some('\\')
+                            if chars.peek() != Some(&'\n')
+                                && (b.windows_path
+                                    || (b.word.is_empty() && chars.peek() == Some(&'\\'))
+                                    || is_drive(&b.word)) =>
+                        {
+                            b.windows_path = true;
+                            b.word.push('\\');
+                        }
                         Some('\\') => match chars.next() {
                             Some(escaped @ ('"' | '\\' | '$' | '`')) => b.word.push(escaped),
                             Some('\n') => {}
@@ -259,7 +268,13 @@ mod tests {
         );
         assert_words(r"rm D:\a\b.md", &[&["rm", r"D:\a\b.md"]]);
         assert_words(r"rm \\host\share\x", &[&["rm", r"\\host\share\x"]]);
+        assert_words(
+            r#"sed -i x "\\?\D:\a\C.md""#,
+            &[&["sed", "-i", "x", r"\\?\D:\a\C.md"]],
+        );
+        assert_words(r#"rm "D:\a\b.md""#, &[&["rm", r"D:\a\b.md"]]);
         // Anywhere else a backslash still escapes.
+        assert_words(r#"echo "a\"b""#, &[&["echo", "a\"b"]]);
         assert_words(r"echo a\ b", &[&["echo", "a b"]]);
         assert_words(r"echo \$x", &[&["echo", "$x"]]);
     }

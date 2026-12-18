@@ -31,9 +31,12 @@ fn rig() -> &'static Rig {
             .canonicalize()
             .unwrap();
         let dir: &'static tempfile::TempDir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
-        let manifest = dir.path().join("MANIFEST.sha256");
+        // Canonical, like the paths `main.rs` hands the hook: on Windows the temp directory
+        // comes with an 8.3 short name (`RUNNER~1`) that no canonical spelling contains.
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = root.join("MANIFEST.sha256");
         std::fs::write(&manifest, generate_manifest(&constitution).unwrap()).unwrap();
-        let cwd = dir.path().join("project");
+        let cwd = root.join("project");
         std::fs::create_dir_all(&cwd).unwrap();
         let cwd = cwd.canonicalize().unwrap();
         #[cfg(unix)]

@@ -321,19 +321,18 @@ mod tests {
     use super::default_state_dir;
     use std::path::PathBuf;
 
-    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |name| {
+    fn got(pairs: &[(&str, &str)]) -> Option<PathBuf> {
+        default_state_dir(|name| {
             pairs
                 .iter()
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).to_owned())
-        }
+        })
     }
 
     #[cfg(not(windows))]
     #[test]
     fn the_default_state_directory_follows_xdg_then_home_and_never_a_relative_path() {
-        let got = |pairs: &[(&str, &str)]| default_state_dir(env(pairs));
         assert_eq!(
             got(&[("XDG_STATE_HOME", "/x"), ("HOME", "/h")]),
             Some(PathBuf::from("/x/veritas"))
@@ -349,5 +348,16 @@ mod tests {
         );
         assert_eq!(got(&[("HOME", "rel")]), None);
         assert_eq!(got(&[]), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_state_directory_is_under_local_app_data_and_never_relative() {
+        assert_eq!(
+            got(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]),
+            Some(PathBuf::from(r"C:\Users\u\AppData\Local").join("veritas"))
+        );
+        assert_eq!(got(&[("LOCALAPPDATA", "rel")]), None);
+        assert_eq!(got(&[("HOME", r"C:\h")]), None);
     }
 }

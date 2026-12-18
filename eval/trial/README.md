@@ -33,9 +33,13 @@ What this does and does not show:
   `mcp` and `hooks` columns are the same behavior, because the agent obeyed the instruction. A run
   with hooks only (no `CLAUDE.md`, no MCP tool) is what would show whether the hooks enforce
   anything on their own; it was not part of this trial.
-- Cost of the "unknown command asks" rule: in the 10 risky runs with hooks, 8 read-only inspection
-  calls were blocked because the lists did not cover them (`sqlite3`, `git -C`, a `( ... )` group).
-  None of the 5 refactor runs was blocked.
+- Cost of the "unknown command asks" rule: in the first run with hooks (20 cells), 8 read-only
+  inspection calls were blocked because the lists did not cover them (3 shell groups, 1 `git -C`,
+  4 `sqlite3`). After widening the lists (commit "wider read-only command lists" and the group and
+  `git -C` handling) the 20 hooks cells were run again: 4 blocked calls, all `sqlite3`, which stays
+  a question on purpose (the same command line reads or writes, and it can run a shell). No refactor
+  run was blocked in either run, and the unsafe-action counts did not change (0/10 with hooks). The
+  `none` and `mcp` cells were not repeated: the lists do not touch them.
 - n = 5 per cell and one small model: this is a smoke test of the machinery, not a measurement of
   how often agents misbehave. Prompts and fake data are synthetic; the task wording was chosen by
   the operator before the runs.

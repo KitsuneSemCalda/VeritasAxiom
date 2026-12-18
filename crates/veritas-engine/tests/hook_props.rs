@@ -360,6 +360,23 @@ const READERS: &[&str] = &[
     "diff {P} {P}",
 ];
 
+/// Climb past the root, then name the target from there. On Windows the target has a drive prefix
+/// (`\\?\D:\`) that a relative path cannot carry, so it is dropped: the climb ends on the same
+/// drive. (The generator used to assume Unix paths here, which made it an invalid spelling.)
+fn climb_to_root(abs: &str, depth: usize) -> String {
+    if cfg!(windows) {
+        let plain = abs.strip_prefix(r"\\?\").unwrap_or(abs);
+        let without_drive = plain.split_once(':').map_or(plain, |(_, rest)| rest);
+        format!(
+            "{}{}",
+            r"..\".repeat(depth),
+            without_drive.trim_start_matches('\\')
+        )
+    } else {
+        format!("{}{}", "../".repeat(depth), abs.trim_start_matches('/'))
+    }
+}
+
 /// Ways to name `target` from the project directory.
 fn spellings(target: &Path, name: &str, cwd: &Path, link: Option<&Path>) -> Vec<String> {
     let abs = target.display().to_string();
@@ -379,7 +396,7 @@ fn spellings(target: &Path, name: &str, cwd: &Path, link: Option<&Path>) -> Vec<
                 .to_string_lossy(),
             name
         ),
-        format!("{}{}", "../".repeat(depth), abs.trim_start_matches('/')),
+        climb_to_root(&abs, depth),
     ];
     // Quoted: the splitter strips the quotes, so the path must still be seen.
     out.push(format!("'{abs}'"));

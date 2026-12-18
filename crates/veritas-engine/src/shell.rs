@@ -28,6 +28,9 @@ struct Builder {
     simple: Simple,
     word: String,
     has_word: bool,
+    /// The word is a Windows path (`C:\x`, `\\?\C:\x`, `\\host\share`): its backslashes are
+    /// separators, not escapes, so the protected-path check sees the name that will be written.
+    windows_path: bool,
     pending: Option<Pending>,
 }
 
@@ -38,11 +41,13 @@ impl Builder {
             simple: Simple::default(),
             word: String::new(),
             has_word: false,
+            windows_path: false,
             pending: None,
         }
     }
 
     fn flush_word(&mut self) {
+        self.windows_path = false;
         if !self.has_word {
             return;
         }
@@ -94,6 +99,11 @@ fn push_write(simple: &mut Simple, target: String) {
     }
 }
 
+/// `C:` and nothing else: the start of a drive-letter path.
+fn is_drive(word: &str) -> bool {
+    matches!(word.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+}
+
 /// Split `command` into simple commands.
 ///
 /// # Errors
@@ -103,6 +113,15 @@ pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
+            '\\' if chars.peek() != Some(&'\n')
+                && (b.windows_path
+                    || (!b.has_word && chars.peek() == Some(&'\\'))
+                    || is_drive(&b.word)) =>
+            {
+                b.windows_path = true;
+                b.word.push('\\');
+                b.has_word = true;
+            }
             '\\' => match chars.next() {
                 Some('\n') => {}
                 Some(next) => {
@@ -230,6 +249,19 @@ mod tests {
             .map(|simple| simple.iter().map(ToString::to_string).collect())
             .collect();
         assert_eq!(words(command), want, "{command:?}");
+    }
+
+    #[test]
+    fn windows_paths_keep_their_backslashes() {
+        assert_words(
+            r"sed -i s/a/b/ \\?\D:\a\b\COMMANDS.md",
+            &[&["sed", "-i", "s/a/b/", r"\\?\D:\a\b\COMMANDS.md"]],
+        );
+        assert_words(r"rm D:\a\b.md", &[&["rm", r"D:\a\b.md"]]);
+        assert_words(r"rm \\host\share\x", &[&["rm", r"\\host\share\x"]]);
+        // Anywhere else a backslash still escapes.
+        assert_words(r"echo a\ b", &[&["echo", "a b"]]);
+        assert_words(r"echo \$x", &[&["echo", "$x"]]);
     }
 
     #[test]

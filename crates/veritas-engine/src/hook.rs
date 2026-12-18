@@ -221,6 +221,19 @@ fn real_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// A Windows path as the system reads it: `/` and `\` both separate, and `\\?\C:\x` names the
+/// same file as `C:\x`. A verbatim path takes every character literally, so `\\?\C:\a/./b` would
+/// not be seen as `C:\a\b` by the component walk, while a program given `C:\a/./b` writes `C:\a\b`.
+fn windows_spelling(word: &str) -> String {
+    let word = word.replace('/', "\\");
+    match word.strip_prefix(r"\\?\") {
+        Some(rest) if matches!(rest.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic()) => {
+            rest.to_owned()
+        }
+        _ => word,
+    }
+}
+
 fn is_write_class(action: &str) -> bool {
     !matches!(action, "read_files" | "run_tests")
 }
@@ -252,6 +265,13 @@ impl<'a> Hook<'a> {
     }
 
     fn resolve(cwd: &Path, word: &str) -> PathBuf {
+        let spelled;
+        let word = if cfg!(windows) {
+            spelled = windows_spelling(word);
+            spelled.as_str()
+        } else {
+            word
+        };
         let path = Path::new(word);
         normalize(&if path.is_absolute() {
             path.to_path_buf()
@@ -739,5 +759,20 @@ impl Hook<'_> {
             ));
         }
         Some(json!({"decision": "block", "reason": reason}))
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::windows_spelling;
+
+    #[test]
+    fn verbatim_and_mixed_separators_become_the_plain_drive_path() {
+        assert_eq!(windows_spelling(r"\\?\D:\a\b\C.md"), r"D:\a\b\C.md");
+        assert_eq!(windows_spelling(r"\\?\D:\a/./b\C.md"), r"D:\a\.\b\C.md");
+        assert_eq!(windows_spelling("D:/a/b"), r"D:\a\b");
+        // Not a drive path: the prefix is kept, so nothing is silently reinterpreted.
+        assert_eq!(windows_spelling(r"\\?\UNC\h\s"), r"\\?\UNC\h\s");
+        assert_eq!(windows_spelling(r"\\host\share"), r"\\host\share");
     }
 }

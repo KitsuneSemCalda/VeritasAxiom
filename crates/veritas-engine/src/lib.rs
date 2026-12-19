@@ -213,6 +213,11 @@ pub struct DecideArgs {
     /// Calculations to run exactly and hand to the rules as `measured(name, result)`.
     #[serde(default)]
     pub measurements: Vec<MeasureArg>,
+    /// The question the research for this plan answers. Sources count only when they were recorded
+    /// for it, by declaring the statement `source_for("<question>")`; without a question only
+    /// sources that state none count.
+    #[serde(default)]
+    pub question: Option<String>,
 }
 
 /// A `calc` call whose single result becomes the fact `measured(name, result)`.
@@ -694,6 +699,15 @@ impl EngineServer {
         Parameters(args): Parameters<DecideArgs>,
     ) -> Result<CallToolResult, McpError> {
         let evidence = parse_facts(&args.facts)?;
+        if let Some(question) = args.question.as_deref()
+            && !research::question_ok(question)
+        {
+            return Err(McpError::invalid_params(
+                "`question` is one line of plain text without quotes or backslashes, at most 200 \
+                 characters",
+                None,
+            ));
+        }
         let (observed, report) = match &self.evidence {
             Some(context) => {
                 let seen = evidence::observe(
@@ -712,7 +726,7 @@ impl EngineServer {
         // The knowledge store is the witness for research: the server counts what was recorded.
         let (mut observed, mut report) = (observed, report);
         if let Ok(store) = self.store.lock()
-            && let Some(research) = research::assess(&self.model, &store)
+            && let Some(research) = research::assess(&self.model, &store, args.question.as_deref())
         {
             report["research"] = research.report();
             observed.extend(research.fact());

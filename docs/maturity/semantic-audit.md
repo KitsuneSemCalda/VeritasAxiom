@@ -12,6 +12,7 @@ checked in both directions: red without the guard, green with it.
 | H2 | A justification can pass as the engine's by naming its rule `datalog@<version>:...` | Confirmed (the claim became retained knowledge) | `Justification.engine` is set only by `derive`; `justify` always writes `false`. Provenance is a server-controlled field, not a text prefix. |
 | H3 | A step can reach `supported` citing evidence nobody recorded | Confirmed | `supported` or `verified` on the verification axis needs every cited name declared as `evidence`. |
 | H5 | A passing test run supports a claim about a broader property | Confirmed | `observe` supports only the claim stating `observed("check")`, bound to that check, that directory and that working tree; any other claim is refused. |
+| H7 | Research recorded for one question satisfies the research obligation of another | Confirmed | `decide` takes an optional `question`; a source counts only if its statement is `source_for("<question>")`. Without a question only sources that state none count; a scoped source never counts for a request that names none. |
 | H4 | An axiom an agent declared becomes a premise of derivations | Confirmed | An axiom is a premise only when `verified`, which requires a trusted origin the agent cannot claim. |
 
 The negation defect (a conclusion resting on `not p(X)` survived `p(a)`) was confirmed and fixed
@@ -34,10 +35,18 @@ remains until the operator decides whether agent-linked support may feed derivat
 - Free-text evidence on other axes (freshness, and so on) is unchanged.
 - Claims that `calculate` supports now carry a statement. Existing callers must declare it.
 
+## Context, what is covered
+
+Research is scoped to the question it answers (H7). Calculations and observations are already scoped
+by what they state (H1, H5) and an observation by its working tree and directory. Not covered:
+version and time range of a source, and assumptions or operational constraints as conditions of a
+claim; sources recorded without any statement still satisfy a request that names no question, which
+is the earlier behavior. Making the question mandatory is a constitution decision.
+
 ## Not examined yet
 
 Relations between evidence and proposition beyond calculations (`supports`,
-`refutes`, `depends_on`), context and scope of knowledge, contradiction resolution, domain
+`refutes`, `depends_on`), contradiction resolution, domain
 vocabularies and an intent-level interface. These are the later phases of the mission and are open.
 
 The guards that were added are code, not constitution rules: the constitution is read-only for the

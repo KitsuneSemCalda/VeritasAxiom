@@ -62,8 +62,27 @@ impl Research {
     }
 }
 
+/// The statement a source makes to say which question it answers.
+pub(crate) fn source_statement(question: &str) -> String {
+    format!("source_for(\"{question}\")")
+}
+
+/// A question is one line of plain text, so that it has a single spelling inside a statement.
+pub(crate) fn question_ok(question: &str) -> bool {
+    !question.trim().is_empty()
+        && question.len() <= 200
+        && !question
+            .chars()
+            .any(|c| c == '"' || c == '\\' || c.is_control())
+}
+
 /// `None` when the constitution asks for no research (no `research_min_sources` fact).
-pub(crate) fn assess(model: &Model, store: &Store) -> Option<Research> {
+///
+/// Research answers a question. With a `question`, only the sources whose statement is
+/// `source_for("<question>")` count: what was found out for another question does not satisfy this
+/// one. Without a question only unscoped sources (no statement) count, so a source recorded for a
+/// question is never reused for a request that names none.
+pub(crate) fn assess(model: &Model, store: &Store, question: Option<&str>) -> Option<Research> {
     let needed: usize = column(model, "research_min_sources(N)", "N")
         .first()?
         .parse()
@@ -78,7 +97,25 @@ pub(crate) fn assess(model: &Model, store: &Store) -> Option<Research> {
         let at = |axis| store.ledger.state(model, entity, axis).unwrap_or_default();
         let (verification, standing, freshness) =
             (at("verification"), at("standing"), at("freshness"));
-        let why = if standing != "open" {
+        let stated = store.graph.statement_of(entity);
+        let out_of_scope = match (question, stated) {
+            (Some(q), Some(text)) if text == source_statement(q) => None,
+            (Some(q), Some(text)) if text.starts_with("source_for(") => Some(format!(
+                "it was recorded for another question ({text}), not {q:?}"
+            )),
+            (Some(q), _) => Some(format!(
+                "it does not state that it answers {q:?}: declare it with the statement `{}`",
+                source_statement(q)
+            )),
+            (None, None) => None,
+            (None, Some(text)) => Some(format!(
+                "it was recorded for a question ({text}) and this request names none: pass \
+                 `question`"
+            )),
+        };
+        let why = if let Some(reason) = out_of_scope {
+            Some(reason)
+        } else if standing != "open" {
             Some(format!("it is {standing}"))
         } else if freshness != "current" {
             Some("it is stale: revalidate it".to_owned())

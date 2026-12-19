@@ -774,6 +774,90 @@ fn record_source(server: &mut Server, name: &str, where_from: &str) {
     }
 }
 
+/// A source that says which question it answers: its statement is `source_for("<question>")`.
+fn record_scoped_source(server: &mut Server, name: &str, question: &str) {
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": name, "kind": "evidence",
+               "statement": format!("source_for(\"{question}\")")}),
+    );
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": format!("doc-{name}"), "kind": "evidence"}),
+    );
+    for (to, evidence) in [
+        ("unverified", vec![]),
+        ("supported", vec![format!("doc-{name}")]),
+    ] {
+        knowledge(
+            server,
+            json!({"op": "step", "entity": name, "kind": "evidence", "axis": "verification",
+                   "to": to, "rule": "research", "evidence": evidence,
+                   "justification": "the document, its version, the passage"}),
+        );
+    }
+}
+
+fn research_for(server: &mut Server, question: Option<&str>) -> Value {
+    let mut args = json!({"actions": ["implement_feature"]});
+    if let Some(q) = question {
+        args["question"] = json!(q);
+    }
+    let out = server.tool("decide", args);
+    assert!(out.is_ok(), "{}", out.text());
+    out.json()["evidence_context"]["research"].clone()
+}
+
+/// A question that could not have one spelling inside a statement is refused, not normalised.
+#[test]
+fn a_question_with_quotes_or_control_characters_is_refused() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "r8", store.path());
+    for question in ["a\"b", "a\\b", "a\nb", "", "  ", &"x".repeat(201)] {
+        let out = server.tool(
+            "decide",
+            json!({"actions": ["implement_feature"], "question": question}),
+        );
+        assert!(!out.is_ok(), "{question:?} was accepted: {}", out.text());
+    }
+}
+
+/// Research answers a question. Sources recorded for one question do not satisfy the obligation of
+/// another, and a source scoped to a question never counts for a request that names none.
+#[test]
+fn research_recorded_for_one_question_does_not_satisfy_another() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "r7", store.path());
+    record_scoped_source(&mut server, "src:a1", "feature-a");
+    record_scoped_source(&mut server, "src:a2", "feature-a");
+
+    let own = research_for(&mut server, Some("feature-a"));
+    assert_eq!(own["satisfied"], true, "{own}");
+    let other = research_for(&mut server, Some("feature-b"));
+    assert_eq!(other["satisfied"], false, "{other}");
+    assert!(
+        other["not_counted"].to_string().contains("feature-a"),
+        "{other}"
+    );
+    let none = research_for(&mut server, None);
+    assert_eq!(none["satisfied"], false, "{none}");
+
+    // Sources for the new question are what satisfy it, and the old ones stay on record.
+    record_scoped_source(&mut server, "src:b1", "feature-b");
+    record_scoped_source(&mut server, "src:b2", "feature-b");
+    let later = research_for(&mut server, Some("feature-b"));
+    assert_eq!(later["satisfied"], true, "{later}");
+    assert_eq!(
+        later["recorded_sources"].as_array().unwrap().len(),
+        2,
+        "{later}"
+    );
+}
+
 #[test]
 fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spec_reopens_it() {
     let site = site();

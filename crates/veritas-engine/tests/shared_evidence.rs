@@ -535,6 +535,12 @@ fn a_test_run_the_hooks_saw_becomes_observed_evidence_that_goes_stale_with_the_t
         json!({"op": "observe", "entity": "works-b", "check": "tests_passed"}),
     );
     assert_eq!(b["recorded"], obs_a, "same tree, same observation");
+    // Observing the same claim again on the same tree is a no-op, not an error.
+    let repeat = knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "works-a", "check": "tests_passed"}),
+    );
+    assert_eq!(repeat["recorded"], obs_a);
 
     // The tree changes and the suite is run again on the new tree: a new observation, the old
     // one is stale, and works-a (which also rests on the new one) stays current.
@@ -615,4 +621,83 @@ fn a_server_without_shared_evidence_cannot_observe_anything() {
         json!({"op": "observe", "entity": "c", "check": "tests_passed"}),
     );
     assert!(refusal.contains("shares no hook evidence"), "{refusal}");
+}
+
+// ---- calculations become computed evidence --------------------------------------------------
+
+#[test]
+fn a_calculation_the_server_reproduced_supports_a_claim_and_a_wrong_one_records_nothing() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "c1", store.path());
+    declare_claim(&mut server, "total-is-3.30");
+    declare_claim(&mut server, "total-is-9.99");
+
+    // Wrong expectation: refused with the true result, nothing recorded, the claim untouched.
+    let wrong = knowledge_refused(
+        &mut server,
+        json!({"op": "calculate", "entity": "total-is-9.99", "function": "decimal.add",
+               "calc_args": ["1.10", "2.20"], "expect": ["9.99"]}),
+    );
+    assert!(
+        wrong.contains("3.30") && wrong.contains("nothing was recorded"),
+        "{wrong}"
+    );
+    let untouched = knowledge(
+        &mut server,
+        json!({"op": "state", "entity": "total-is-9.99"}),
+    );
+    assert_eq!(untouched["verification"], "unknown", "{untouched}");
+
+    // A correct one: recorded as computed evidence, verified, and the claim is supported by it.
+    let ok = knowledge(
+        &mut server,
+        json!({"op": "calculate", "entity": "total-is-3.30", "function": "decimal.add",
+               "calc_args": ["1.10", "2.20"], "expect": ["3.30"]}),
+    );
+    let calc = ok["recorded"].as_str().unwrap().to_owned();
+    assert!(calc.starts_with("calc:"), "{ok}");
+    let evidence = knowledge(&mut server, json!({"op": "state", "entity": &calc}));
+    assert_eq!(evidence["verification"], "verified", "{evidence}");
+    assert!(
+        evidence["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["origin"] == "computed"),
+        "{evidence}"
+    );
+    let claim = knowledge(
+        &mut server,
+        json!({"op": "state", "entity": "total-is-3.30"}),
+    );
+    assert_eq!(claim["verification"], "supported", "{claim}");
+    assert_eq!(claim["support"], "valid", "{claim}");
+
+    // The same calculation is the same evidence; the agent cannot write the namespace itself;
+    // and none of it depends on shared hook evidence, so it works without a state directory too.
+    let again = knowledge(
+        &mut server,
+        json!({"op": "calculate", "entity": "total-is-3.30", "function": "decimal.add",
+               "calc_args": ["1.10", "2.20"], "expect": ["3.30"]}),
+    );
+    assert_eq!(again["recorded"], calc);
+    let forged = knowledge_refused(
+        &mut server,
+        json!({"op": "declare", "entity": "calc:forged", "kind": "evidence"}),
+    );
+    assert!(forged.contains("calc:"), "{forged}");
+    let missing = knowledge_refused(
+        &mut server,
+        json!({"op": "calculate", "entity": "total-is-3.30", "function": "decimal.add",
+               "calc_args": ["1.10", "2.20"]}),
+    );
+    assert!(missing.contains("expect"), "{missing}");
+
+    // It survives a restart.
+    drop(server);
+    let mut again = site.server_with_store(&project, "c1", store.path());
+    let kept = knowledge(&mut again, json!({"op": "state", "entity": calc}));
+    assert_eq!(kept["verification"], "verified", "{kept}");
 }

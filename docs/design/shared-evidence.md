@@ -81,6 +81,29 @@ the record is kept on rules 1 to 3 and the answer says `"tree": "not compared"`.
   fingerprint, only tracked and untracked-not-ignored files are; a crash between the compaction's
   temp file and its rename leaves a stray `.tmp` that the next compaction overwrites.
 
+## Observations and calculations as evidence (`knowledge observe` / `calculate`)
+
+The matrix always had `observed` and `computed` provenance, but nothing could produce them: an
+agent's origin is forced to `agent_declared`, only `derive` wrote `computed`, only `--attest`
+wrote `human`. Two server-side operations close that without letting the agent name an origin:
+
+| Op | The agent says | The server does |
+|---|---|---|
+| `observe` | a declared claim and a check (`tests_passed`) | reads the hooks' accepted evidence (session, directory, constitution, unchanged tree), records `obs:<check>:<tree>` as `verified` with origin `observed`, justifies the claim by it, lifts the claim to `supported` |
+| `calculate` | a claim, a `veritas-calc` function, arguments, the expected result | runs the function; only if the result equals the expectation records `calc:<hash>` as `verified` with origin `computed` and supports the claim; a different result records nothing and returns the true one |
+
+- Neither verifies the claim itself: tests passing or a sum being right support a claim, they do not
+  settle the question the claim asks. The claim stays `supported`.
+- A change of working tree makes the next `observe` a different entity; older observations of the
+  same check go stale, and through truth maintenance so does a claim that rested only on them.
+  A claim with another justification survives. Observing again revalidates a stale claim.
+- `obs:` and `calc:` names cannot be declared by an agent.
+- Repeating either operation on the same evidence is a no-op.
+- Limits: staleness is applied when `observe` runs again (not by a background watcher), so a tree
+  that changes and is never observed again leaves the old observation `current` until something
+  asks; `decide` and `owed` do not yet compare it with the tree. A calculation's id includes the
+  engine's crate version, not a hash of the calc code.
+
 ## `decide` output
 
 `evidence_context` on every `decide`: `shared`, `standing` (kind and the command that proved it),

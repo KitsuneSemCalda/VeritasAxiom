@@ -21,7 +21,7 @@ const LIST_SHOWN: usize = 100;
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct KnowledgeArgs {
     /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict`, `maintain`,
-    /// `premises`, `derive` or `observe`.
+    /// `premises`, `derive`, `observe` or `calculate`.
     pub op: String,
     /// The entity, for `state`, `what_if`, `step` and `declare`.
     #[serde(default)]
@@ -63,6 +63,15 @@ pub struct KnowledgeArgs {
     /// predicate must be declared as an input there). Set once.
     #[serde(default)]
     pub statement: Option<String>,
+    /// For `calculate`: a `veritas-calc` function such as `decimal.add`.
+    #[serde(default)]
+    pub function: Option<String>,
+    /// For `calculate`: its arguments as text.
+    #[serde(default)]
+    pub calc_args: Vec<String>,
+    /// For `calculate`: the result the claim asserts. Recorded only if the server computes the same.
+    #[serde(default)]
+    pub expect: Vec<String>,
     /// For `observe`: what the hooks must have seen pass, such as `tests_passed`.
     #[serde(default)]
     pub check: Option<String>,
@@ -165,10 +174,11 @@ impl EngineServer {
                 if !known {
                     return Err(refuse(format!("{kind} is not a kind")));
                 }
-                // `obs:` names are the server's own: an observation is only what it recorded.
-                if entity.starts_with("obs:") {
+                // `obs:` and `calc:` names are the server's own: such evidence is only what it recorded.
+                if entity.starts_with("obs:") || entity.starts_with("calc:") {
                     return Err(refuse(
-                        "names starting with `obs:` are recorded by `observe`, not declared",
+                        "names starting with `obs:` or `calc:` are recorded by `observe` and \
+                         `calculate`, not declared",
                     ));
                 }
                 let statement = args.statement.as_deref();
@@ -227,28 +237,85 @@ impl EngineServer {
                 crate::derive::derive(model, &mut store, query, crate::check_proof).map_err(refuse)
             }
             "observe" => self.observe_check(args, &mut store),
+            "calculate" => self.calculate_claim(args, &mut store),
             other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive or observe"
+                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe or calculate"
             ))),
         }
     }
 }
 
-/// The step the server itself takes on an entity: the origin is `observed` and never from a payload.
-fn observed_step(entity: &str, kind: &str, axis: &str, to: &str, evidence: &str) -> Request {
+/// How the server itself vouches for a step: the origin and rule are its own, never a payload's.
+struct Voucher<'a> {
+    origin: &'a str,
+    rule: &'a str,
+    why: String,
+}
+
+fn server_step(
+    entity: &str,
+    kind: &str,
+    axis: &str,
+    to: &str,
+    evidence: &str,
+    v: &Voucher<'_>,
+) -> Request {
     Request {
         entity: entity.to_owned(),
         kind: kind.to_owned(),
         axis: axis.to_owned(),
         to: to.to_owned(),
-        rule: "hook_observation".to_owned(),
+        rule: v.rule.to_owned(),
         evidence: vec![evidence.to_owned()],
-        origin: "observed".to_owned(),
+        origin: v.origin.to_owned(),
         authority: None,
-        justification: format!(
-            "the hooks saw this run and the working tree still matches ({evidence}); the \
-             server read it, the agent only named the claim"
-        ),
+        justification: v.why.clone(),
+    }
+}
+
+/// Add the justification unless this very one is already there: recording the same thing twice is
+/// not an error and not a second justification.
+fn justify_once(s: &mut Store, j: Justification) -> Result<(), crate::epistemic::Refusal> {
+    if s.graph.justifications().iter().any(|old| old.id == j.id) {
+        return Ok(());
+    }
+    s.graph.justify(j)
+}
+
+const ORDER: [&str; 4] = ["unknown", "unverified", "supported", "verified"];
+
+/// Take `entity` up the verification axis, one allowed step at a time, to `to` (and not past it).
+fn climb(
+    s: &mut Store,
+    model: &veritas_infer::Model,
+    version: &str,
+    entity: (&str, &str),
+    to: &str,
+    evidence: &str,
+    voucher: &Voucher<'_>,
+) -> Result<(), crate::epistemic::Refusal> {
+    let target = ORDER.iter().position(|o| *o == to).unwrap_or(0);
+    loop {
+        let have = s
+            .ledger
+            .state(model, entity.0, "verification")
+            .unwrap_or_default();
+        let at = ORDER.iter().position(|o| *o == have).unwrap_or(0);
+        if at >= target {
+            return Ok(());
+        }
+        s.ledger.apply(
+            model,
+            version,
+            server_step(
+                entity.0,
+                entity.1,
+                "verification",
+                ORDER[at + 1],
+                evidence,
+                voucher,
+            ),
+        )?;
     }
 }
 
@@ -302,23 +369,24 @@ impl EngineServer {
                 let at = |s: &Store, entity: &str, axis: &str| {
                     s.ledger.state(model, entity, axis).unwrap_or_default()
                 };
-                // The observation itself: seen by the hooks, so `observed`, which may verify.
-                for to in ["unverified", "supported", "verified"] {
-                    let order = ["unknown", "unverified", "supported", "verified"];
-                    let have = at(s, &observation, "verification");
-                    let (here, next) = (
-                        order.iter().position(|o| *o == have),
-                        order.iter().position(|o| *o == to),
-                    );
-                    if here.zip(next).is_some_and(|(h, n)| n == h + 1) {
-                        let id = format!("hook:{check}:{tree}");
-                        s.ledger.apply(
-                            model,
-                            &version,
-                            observed_step(&observation, "evidence", "verification", to, &id),
-                        )?;
-                    }
-                }
+                let voucher = Voucher {
+                    origin: "observed",
+                    rule: "hook_observation",
+                    why: format!(
+                        "the hooks saw this run and the working tree still matches \
+                         ({observation}); the server read it, the agent only named the claim"
+                    ),
+                };
+                let id = format!("hook:{check}:{tree}");
+                climb(
+                    s,
+                    model,
+                    &version,
+                    (&observation, "evidence"),
+                    "verified",
+                    &id,
+                    &voucher,
+                )?;
                 // Older observations of this check, on another tree, no longer describe it.
                 let older: Vec<String> = s
                     .graph
@@ -333,37 +401,51 @@ impl EngineServer {
                         s.ledger.apply(
                             model,
                             &version,
-                            observed_step(&old, "evidence", "freshness", "stale", &observation),
+                            server_step(
+                                &old,
+                                "evidence",
+                                "freshness",
+                                "stale",
+                                &observation,
+                                &voucher,
+                            ),
                         )?;
                         stale.push(old);
                     }
                 }
                 // The claim rests on it: supported, with a justification that can fail later.
-                for to in ["unverified", "supported"] {
-                    let have = at(s, claim, "verification");
-                    let wanted = (to == "unverified" && have == "unknown")
-                        || (to == "supported" && have == "unverified");
-                    if wanted {
-                        s.ledger.apply(
-                            model,
-                            &version,
-                            observed_step(claim, "claim", "verification", to, &observation),
-                        )?;
-                    }
-                }
-                s.graph.justify(Justification {
-                    id: format!("j:{claim}:{observation}"),
-                    conclusion: claim.to_owned(),
-                    premises: vec![observation.clone()],
-                    rule: "hook_observation".to_owned(),
-                })?;
+                climb(
+                    s,
+                    model,
+                    &version,
+                    (claim, "claim"),
+                    "supported",
+                    &observation,
+                    &voucher,
+                )?;
+                justify_once(
+                    s,
+                    Justification {
+                        id: format!("j:{claim}:{observation}"),
+                        conclusion: claim.to_owned(),
+                        premises: vec![observation.clone()],
+                        rule: "hook_observation".to_owned(),
+                    },
+                )?;
                 let graph = s.graph.clone();
                 graph.maintain(model, &version, &mut s.ledger)?;
                 if at(s, claim, "freshness") == "stale" {
                     s.ledger.apply(
                         model,
                         &version,
-                        observed_step(claim, "claim", "freshness", "current", &observation),
+                        server_step(
+                            claim,
+                            "claim",
+                            "freshness",
+                            "current",
+                            &observation,
+                            &voucher,
+                        ),
                     )?;
                 }
                 Ok(())
@@ -374,6 +456,102 @@ impl EngineServer {
             "claim": claim,
             "command": command,
             "older_observations_now_stale": stale,
+            "persisted": store.is_persisted(),
+        }))
+    }
+}
+
+impl EngineServer {
+    /// `calculate`: a claim that a calculation has a given result. The server runs the (pure,
+    /// deterministic) `veritas-calc` function itself; if it gets what the claim says, the
+    /// computation is recorded as `calc:<hash>` evidence with origin `computed` and the claim is
+    /// supported by it. A different result records nothing and says what the result is, so a
+    /// wrong expectation is corrected rather than stored.
+    fn calculate_claim(&self, args: &KnowledgeArgs, store: &mut Store) -> Result<Json, McpError> {
+        let op = "calculate";
+        let claim = need(&args.entity, "entity", op)?;
+        let function = need(&args.function, "function", op)?;
+        if args.expect.is_empty() {
+            return Err(refuse(
+                "`calculate` needs `expect`: the result the claim asserts",
+            ));
+        }
+        if store.graph.kind_of(claim) != Some("claim") {
+            return Err(refuse(format!("{claim} is not a declared claim")));
+        }
+        let got =
+            veritas_calc::call(function, &args.calc_args).map_err(|e| refuse(e.to_string()))?;
+        if got != args.expect {
+            return Err(refuse(format!(
+                "the calculation gives {got:?}, not {:?}: nothing was recorded",
+                args.expect
+            )));
+        }
+        let model = self.model();
+        let digest = {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            for part in std::iter::once(env!("CARGO_PKG_VERSION").to_owned())
+                .chain(std::iter::once(function.to_owned()))
+                .chain(args.calc_args.iter().cloned())
+                .chain(std::iter::once("=>".to_owned()))
+                .chain(got.iter().cloned())
+            {
+                hasher.update(part.len().to_le_bytes());
+                hasher.update(part.as_bytes());
+            }
+            format!("{:x}", hasher.finalize())
+        };
+        let calculation = format!("calc:{}", &digest[..16]);
+        let version = store.version.clone();
+        let voucher = Voucher {
+            origin: "computed",
+            rule: "veritas_calc",
+            why: format!(
+                "the server computed {function}({}) = {got:?} with veritas-calc; the agent only \
+                 stated the expected result",
+                args.calc_args.join(", ")
+            ),
+        };
+        store
+            .change(|s| {
+                s.graph.declare(&calculation, "evidence")?;
+                let evidence = format!("veritas-calc:{function}");
+                climb(
+                    s,
+                    model,
+                    &version,
+                    (&calculation, "evidence"),
+                    "verified",
+                    &evidence,
+                    &voucher,
+                )?;
+                climb(
+                    s,
+                    model,
+                    &version,
+                    (claim, "claim"),
+                    "supported",
+                    &calculation,
+                    &voucher,
+                )?;
+                justify_once(
+                    s,
+                    Justification {
+                        id: format!("j:{claim}:{calculation}"),
+                        conclusion: claim.to_owned(),
+                        premises: vec![calculation.clone()],
+                        rule: "veritas_calc".to_owned(),
+                    },
+                )?;
+                Ok(())
+            })
+            .map_err(refuse)?;
+        Ok(json!({
+            "recorded": calculation,
+            "claim": claim,
+            "function": function,
+            "result": got,
             "persisted": store.is_persisted(),
         }))
     }

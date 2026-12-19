@@ -625,7 +625,7 @@ impl Hook<'_> {
     #[must_use]
     pub fn handle(&self, event: Event, payload: &Json) -> Option<Json> {
         match event {
-            Event::PreToolUse => Some(self.pre_tool_use(payload)).flatten(),
+            Event::PreToolUse => self.pre_tool_use(payload, true),
             Event::PostToolUse => {
                 self.post_tool_use(payload);
                 None
@@ -671,6 +671,60 @@ impl Hook<'_> {
         }
     }
 
+    /// Why a shell command would be passed, asked about or denied, without doing any of it: the
+    /// same classification and the same decision the hook makes, with what it found along the way.
+    /// It runs nothing, records nothing and counts nothing. `answer` is what the hook itself says
+    /// to the same command (taken from the real path, so this cannot drift from it), and `nothing`
+    /// means it would pass in silence. Evidence of a session is not read: a command that needs a
+    /// test run says what it owes.
+    #[must_use]
+    pub fn explain(&self, command: &str, cwd: &Path) -> Json {
+        let payload = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": cwd.to_string_lossy(),
+        });
+        let answer = self.pre_tool_use(&payload, false);
+        let Some(mut classified) = self.classify_payload(&payload) else {
+            return serde_json::json!({"command": command, "error": "not a shell command"});
+        };
+        let mut actions: Vec<String> = classified.actions.iter().cloned().collect();
+        if !classified.unlisted.is_empty() {
+            actions.push(UNLISTED.to_owned());
+        }
+        classified.unlisted.dedup();
+        let body = decide(
+            self.model,
+            self.classifier,
+            DecideInput {
+                actions: actions.clone(),
+                ..DecideInput::default()
+            },
+        )
+        .unwrap_or(Json::Null);
+        let hook_says = answer
+            .as_ref()
+            .map_or("nothing (it passes in silence)", |a| {
+                a["hookSpecificOutput"]["permissionDecision"]
+                    .as_str()
+                    .unwrap_or("ask")
+            });
+        serde_json::json!({
+            "command": command,
+            "the_hook_says": hook_says,
+            "reason": answer.as_ref().and_then(|a| a["hookSpecificOutput"]["permissionDecisionReason"].as_str()),
+            "decision": body["decision"],
+            "action_classes": actions,
+            "not_in_the_lists": classified.unlisted,
+            "per_action": body["per_action"],
+            "owed_before_running": body["required_checks"]["before_execution"],
+            "what_is_known_about_the_programs": self.profile_notes(&classified.programs),
+            "ran_nothing": true,
+            "changed_nothing": true,
+            "session_evidence_read": false,
+        })
+    }
+
     /// Profiles of up to three unlisted programs, read from the registry in the state directory.
     /// Anything wrong with the registry means no note: this only ever adds words to a question.
     fn profile_notes(&self, programs: &[String]) -> Option<String> {
@@ -684,7 +738,7 @@ impl Hook<'_> {
         (!notes.is_empty()).then(|| notes.join("; "))
     }
 
-    fn pre_tool_use(&self, payload: &Json) -> Option<Json> {
+    fn pre_tool_use(&self, payload: &Json, count: bool) -> Option<Json> {
         let Some(mut classified) = self.classify_payload(payload) else {
             return Some(Self::fail_closed("the event has no tool name"));
         };
@@ -729,7 +783,9 @@ impl Hook<'_> {
                 classified.unlisted.join(", ")
             ));
         }
-        self.count_questions(&classified.invocations);
+        if count {
+            self.count_questions(&classified.invocations);
+        }
         // What is known about a program the lists do not cover. It informs the person who answers;
         // the decision above was made before and does not read it.
         if let Some(notes) = self.profile_notes(&classified.programs) {

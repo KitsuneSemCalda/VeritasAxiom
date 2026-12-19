@@ -14,6 +14,9 @@
 - `--promotions`: the command shapes the hook was asked about at least three times, as candidates for
   the operator to add to `COMMANDS.md`. Only the shape is counted (program, a profiled subcommand,
   flag names): arguments and values are never stored. Nothing is added to the constitution.
+- `--explain <command line>`: why a command would be passed, asked about or denied (classes, the
+  rule's outcome for each, checks owed, what is known about its programs). Runs nothing, records
+  nothing, and gives the hook's own answer from the same code path.
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

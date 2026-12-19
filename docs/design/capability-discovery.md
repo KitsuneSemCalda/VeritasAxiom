@@ -83,6 +83,19 @@ nothing becomes a rule on its own. Nothing that decides reads it.
 - **Not suggested.** The report does not propose a class for a command. Choosing `read_files` or
   anything else is the judgment the operator keeps.
 
+## `--explain <command line>`
+
+Says why a shell command would be passed, asked about or denied, and does none of it: it runs
+nothing, writes nothing to the state directory and counts nothing towards the promotion report. The
+answer has the classes found, the rule's outcome for each, the checks owed, what is not in the
+constitution's lists, what the registry knows about those programs and `the_hook_says`, which is
+what the real hook says to the same command (it comes from the same code path, and a test compares
+the two over twenty-one kinds of command, including the protected constitution paths).
+
+It does not read a session's evidence, so a command that needs a test run reports what it owes,
+not whether this session already did it. The command is judged from the directory `--explain` is
+run in.
+
 ## Limits
 
 - Linux only, and only where `bwrap` works without privilege. Elsewhere `--inspect` refuses.
@@ -93,6 +106,5 @@ nothing becomes a rule on its own. Nothing that decides reads it.
 
 ## Not done yet
 
-A per-invocation explanation (`--explain`),
-profiles as epistemic entities, `--refresh`, per-subcommand profiling, and the comparison against the
+Profiles as epistemic entities, `--refresh`, per-subcommand profiling, and the comparison against the
 current behavior that the mission asks for.

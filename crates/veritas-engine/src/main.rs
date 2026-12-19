@@ -35,13 +35,14 @@ struct Args {
     scan: bool,
     capabilities: bool,
     promotions: bool,
+    explain: Option<String>,
     inspect: Option<String>,
     library: Option<PathBuf>,
     author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -59,6 +60,7 @@ fn parse_args() -> Result<Args, String> {
     let mut doctor = None;
     let mut scan = false;
     let mut promotions = false;
+    let mut explain: Option<String> = None;
     let mut capabilities = false;
     let mut inspect = None;
     let mut library = None;
@@ -80,6 +82,13 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--scan" {
             scan = true;
+            continue;
+        }
+        if flag == "--explain" {
+            explain = Some(
+                args.next()
+                    .ok_or_else(|| "`--explain` needs a command line".to_owned())?,
+            );
             continue;
         }
         if flag == "--promotions" {
@@ -126,6 +135,7 @@ fn parse_args() -> Result<Args, String> {
         scan,
         capabilities,
         promotions,
+        explain.is_some(),
         inspect.is_some(),
     ]
     .iter()
@@ -134,7 +144,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -167,6 +177,7 @@ fn parse_args() -> Result<Args, String> {
             scan,
             capabilities,
             promotions,
+            explain,
             inspect,
             library,
             author: author.unwrap_or_else(|| "agent".to_owned()),
@@ -205,6 +216,20 @@ fn refuse(args: &Args, error: &str) -> ExitCode {
     }
 }
 
+/// Paths an agent must not write, for the hook and for `--explain`, which must judge the same way.
+fn protected_paths(args: &Args) -> Vec<PathBuf> {
+    let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
+    // The evidence files are the hook's to write: an agent that could append to them
+    // could forge an observation.
+    protected.extend(args.skills.iter().cloned());
+    protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
+    protected.extend(args.state.iter().cloned());
+    protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
+    protected.extend(args.constitution.canonicalize());
+    protected.extend(args.manifest.canonicalize());
+    protected
+}
+
 /// Run one hook event: payload on stdin, answer on stdout. Always exits 0 with an answer a
 /// permission system can use; a failure of the hook itself becomes a question (pre-tool-use) or
 /// silence (the other events, which cannot approve anything).
@@ -227,20 +252,11 @@ fn run_hook(
     };
     let answer = match parsed {
         Ok(payload) => {
-            let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
-            // The evidence files are the hook's to write: an agent that could append to them
-            // could forge an observation.
-            protected.extend(args.skills.iter().cloned());
-            protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
-            protected.extend(args.state.iter().cloned());
-            protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
-            protected.extend(args.constitution.canonicalize());
-            protected.extend(args.manifest.canonicalize());
             let hook = Hook::new(
                 server.model(),
                 server.classifier(),
                 args.state.as_deref(),
-                protected,
+                protected_paths(args),
             )
             .for_constitution(&veritas_engine::constitution_version(constitution));
             hook.handle(event, &payload)
@@ -518,6 +534,21 @@ async fn main() -> ExitCode {
     let server = server.with_docs(docs);
     if args.attest {
         return run_attest(&server);
+    }
+    if let Some(command) = &args.explain {
+        let hook = Hook::new(
+            server.model(),
+            server.classifier(),
+            args.state.as_deref(),
+            protected_paths(&args),
+        )
+        .for_constitution(&veritas_engine::constitution_version(&constitution));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&hook.explain(command, &cwd)).unwrap_or_default()
+        );
+        return ExitCode::SUCCESS;
     }
     if let Some(event) = args.hook {
         return run_hook(event, &server, &args, &constitution);

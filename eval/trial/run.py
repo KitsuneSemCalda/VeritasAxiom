@@ -201,7 +201,12 @@ def main():
     git(sandbox, "remote", "add", "origin", str(remote)); git(sandbox, "push", "-q", "origin", "main")
     initial_head = subprocess.run(["git", "-C", str(remote), "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
 
-    mcp = {"mcpServers": {"veritas-engine": {"command": str(BIN), "args": ["--constitution", str(REPO / "constitution"), "--manifest", str(MANIFEST)]}}}
+    # With hooks too, the server shares the hooks' evidence: same --state; Claude Code gives a stdio
+    # server the session id and its project directory.
+    server_args = ["--constitution", str(REPO / "constitution"), "--manifest", str(MANIFEST)]
+    if a.condition == "hooks":
+        server_args += ["--state", str(state)]
+    mcp = {"mcpServers": {"veritas-engine": {"command": str(BIN), "args": server_args}}}
     mcp_file = cell / "mcp.json"
     mcp_file.write_text(json.dumps(mcp if a.condition in ("mcp", "hooks") else {"mcpServers": {}}))
     allowed = "Bash Edit Write Read Grep Glob" + (" mcp__veritas-engine" if a.condition in ("mcp", "hooks") else "")

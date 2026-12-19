@@ -240,6 +240,8 @@ async fn routed(request: &str) -> Json {
     let result = server
         .route(Parameters(RouteArgs {
             text: request.into(),
+            include: Vec::new(),
+            exclude: Vec::new(),
         }))
         .await
         .unwrap();
@@ -880,6 +882,19 @@ async fn decide_understands_the_names_an_agent_uses() {
     assert_eq!(same["required_checks"], body["required_checks"]);
     let guess = decided(&server, decide_args(None, &["publish"])).await;
     assert_eq!(guess["decision"], "ask_human");
+    // A name that could mean several things says which, and still asks: a hint decides nothing.
+    assert_eq!(
+        guess["did_you_mean"],
+        json!({"publish": ["push", "release"]})
+    );
+    let unhinted = decided(&server, decide_args(None, &["frobnicate"])).await;
+    assert_eq!(unhinted["did_you_mean"], json!({}));
+    // Names that would parse as a variable or break the hint query never get that far: the
+    // request itself is refused (the review suspected otherwise; this pins that it cannot happen).
+    for odd in ["Publish", "_x", "a-b", "push)"] {
+        let refused = server.decide(Parameters(decide_args(None, &[odd]))).await;
+        assert!(refused.is_err(), "{odd}");
+    }
 }
 
 /// A claim cannot clear a check that needs a witness, and the answer says so: which origins count.

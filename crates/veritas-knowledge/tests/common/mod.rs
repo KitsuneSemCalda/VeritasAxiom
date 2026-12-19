@@ -59,8 +59,31 @@ pub struct Server {
 impl Server {
     /// Start the process without any handshake.
     pub fn spawn(exe: &str, args: &[OsString]) -> Self {
-        let mut child = Command::new(exe)
+        Self::spawn_in(exe, args, None, &[])
+    }
+
+    /// Start the process in `cwd` with `env` set. The harness's session id is removed from the
+    /// environment first, so a test sees only what it sets.
+    pub fn spawn_in(
+        exe: &str,
+        args: &[OsString],
+        cwd: Option<&Path>,
+        env: &[(&str, &str)],
+    ) -> Self {
+        let mut command = Command::new(exe);
+        command
             .args(args)
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("HOME")
+            .env_remove("LOCALAPPDATA");
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -104,7 +127,17 @@ impl Server {
 
     /// Start and complete the MCP handshake.
     pub fn start(exe: &str, args: &[OsString]) -> Self {
-        let mut server = Self::spawn(exe, args);
+        Self::start_in(exe, args, None, &[])
+    }
+
+    /// [`Server::spawn_in`] and the handshake.
+    pub fn start_in(
+        exe: &str,
+        args: &[OsString],
+        cwd: Option<&Path>,
+        env: &[(&str, &str)],
+    ) -> Self {
+        let mut server = Self::spawn_in(exe, args, cwd, env);
         let reply = server.request(
             "initialize",
             json!({"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "e2e", "version": "0"}}),

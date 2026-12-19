@@ -34,3 +34,13 @@ install.sh text eol=lf
 
 # Retrieval fixture integrity checks hash raw bytes on every platform.
 evals/fixtures/retrieval/*.json text eol=lf
+
+# VeritasAxiom: these files are hashed into MANIFEST.sha256, parsed for `veritas` blocks and
+# matched as text by tests, so a checkout must not change a byte on any platform (Windows
+# autocrlf turned "\n" into "\r\n" and broke an exact-text mutation test).
+constitution/** text eol=lf
+library/** text eol=lf
+eval/** text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.sha256 text eol=lf

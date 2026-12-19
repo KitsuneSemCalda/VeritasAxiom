@@ -94,15 +94,31 @@ fn push_write(simple: &mut Simple, target: String) {
     }
 }
 
-/// Split `command` into simple commands.
+/// Split `command` into simple commands, reading a backslash as a POSIX shell does.
 ///
 /// # Errors
 /// A static description of what the splitter will not interpret.
 pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
+    split_with(command, false)
+}
+
+/// Split `command` with every backslash kept as a character: how `cmd`, PowerShell and a program
+/// given a Windows path read it. A guard must check both readings, since the same text names
+/// `constitution\COMMANDS.md` for one and `constitutionCOMMANDS.md` for the other.
+pub(crate) fn split_literal(command: &str) -> Result<Vec<Simple>, &'static str> {
+    split_with(command, true)
+}
+
+fn split_with(command: &str, literal: bool) -> Result<Vec<Simple>, &'static str> {
     let mut b = Builder::new();
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
+            // Literal reading: a Windows path such as `..\a\C.md` keeps its separators.
+            '\\' if literal => {
+                b.word.push('\\');
+                b.has_word = true;
+            }
             '\\' => match chars.next() {
                 Some('\n') => {}
                 Some(next) => {
@@ -130,6 +146,7 @@ pub(crate) fn split(command: &str) -> Result<Vec<Simple>, &'static str> {
                         Some('$') if chars.peek() == Some(&'(') => {
                             return Err("command substitution");
                         }
+                        Some('\\') if literal => b.word.push('\\'),
                         Some('\\') => match chars.next() {
                             Some(escaped @ ('"' | '\\' | '$' | '`')) => b.word.push(escaped),
                             Some('\n') => {}
@@ -230,6 +247,20 @@ mod tests {
             .map(|simple| simple.iter().map(ToString::to_string).collect())
             .collect();
         assert_eq!(words(command), want, "{command:?}");
+    }
+
+    #[test]
+    fn the_literal_reading_keeps_every_backslash() {
+        let literal = |c: &str| split_literal(c).unwrap().remove(0).words;
+        assert_eq!(
+            literal(r"sed -i s/a/b/ \\?\D:\a\C.md"),
+            ["sed", "-i", "s/a/b/", r"\\?\D:\a\C.md"]
+        );
+        assert_eq!(literal(r"rm ..\..\x\C.md"), ["rm", r"..\..\x\C.md"]);
+        assert_eq!(literal(r#"rm "D:\a\b.md""#), ["rm", r"D:\a\b.md"]);
+        // The POSIX reading is unchanged: a backslash escapes.
+        assert_words(r"echo a\ b", &[&["echo", "a b"]]);
+        assert_words(r"echo constit\ution", &[&["echo", "constitution"]]);
     }
 
     #[test]

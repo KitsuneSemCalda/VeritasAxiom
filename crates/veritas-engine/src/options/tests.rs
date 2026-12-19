@@ -77,6 +77,10 @@ fn options_that_write_or_run_code_are_refused() {
     no("sort", &["--files0-from=list"]);
     no("sort", &["--", "-o"]);
     no("uniq", &["in", "out"]);
+    // BSD/macOS read `-u` here as the output file and create it (found by the macOS CI oracle).
+    no("uniq", &["in.txt", "-u"]);
+    no("uniq", &["in.txt", "-f", "1"]);
+    yes("uniq", &["-u", "in.txt"]);
     no("uniq", &["-c", "in", "out"]);
     no("sed", &["-n", "w out", "in"]);
     no("sed", &["s/a/b/e", "in"]);
@@ -237,10 +241,15 @@ proptest! {
 
     /// A short letter that is neither a flag nor a valued option is refused.
     #[test]
-    fn an_unlisted_short_letter_is_refused(program in program(), letter in "[a-zA-Z0-9]") {
+    fn an_unlisted_short_letter_is_refused(program in program(), pick in any::<prop::sample::Index>()) {
         let spec = spec_of(program);
-        let letter_char = letter.chars().next().unwrap();
-        prop_assume!(!spec.flags.contains(letter_char) && !spec.valued.contains(letter_char));
+        // The unlisted letters themselves, not random letters thrown away when listed: with a
+        // large allowlist that rejection exhausted proptest's budget at 20,000 cases.
+        let unlisted: Vec<char> = ('a'..='z').chain('A'..='Z').chain('0'..='9')
+            .filter(|c| !spec.flags.contains(*c) && !spec.valued.contains(*c))
+            .collect();
+        prop_assume!(!unlisted.is_empty());
+        let letter = unlisted[pick.index(unlisted.len())];
         let arg = format!("-{letter}");
         prop_assert!(!accepts(program, &[&arg, "1p", "x"]), "{program} {arg}");
     }

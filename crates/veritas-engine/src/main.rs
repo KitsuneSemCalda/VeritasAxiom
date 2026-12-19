@@ -14,7 +14,8 @@ use rmcp::transport::stdio;
 use veritas_classify::{Thresholds, evaluate, parse_examples};
 use veritas_constitution::Constitution;
 use veritas_engine::{
-    EngineServer, Event, Hook, MAX_PAYLOAD_BYTES, build_model, check_cells, render_report,
+    EngineServer, Event, EvidenceContext, Hook, MAX_PAYLOAD_BYTES, build_model, check_cells,
+    render_report,
 };
 use veritas_infer::Limits;
 
@@ -24,13 +25,15 @@ struct Args {
     eval: Option<PathBuf>,
     hook: Option<Event>,
     state: Option<PathBuf>,
+    skills: Option<PathBuf>,
     epistemic: Option<PathBuf>,
     check: bool,
     attest: bool,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop> [--state <dir>]]";
+[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--state <dir> | --no-state] [--skills <dir>]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -38,9 +41,11 @@ fn parse_args() -> Result<Args, String> {
     let mut eval = None;
     let mut hook = None;
     let mut state = None;
+    let mut skills = None;
     let mut epistemic = None;
     let mut check = false;
     let mut attest = false;
+    let mut no_state = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--check" {
@@ -51,6 +56,10 @@ fn parse_args() -> Result<Args, String> {
             attest = true;
             continue;
         }
+        if flag == "--no-state" {
+            no_state = true;
+            continue;
+        }
         let value = args
             .next()
             .ok_or_else(|| format!("`{flag}` needs a value"))?;
@@ -59,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
             "--state" => state = Some(PathBuf::from(value)),
+            "--skills" => skills = Some(PathBuf::from(value)),
             "--epistemic" => epistemic = Some(PathBuf::from(value)),
             "--hook" => {
                 hook = Some(Event::parse(&value).ok_or_else(|| format!("unknown hook `{value}`"))?);
@@ -74,6 +84,12 @@ fn parse_args() -> Result<Args, String> {
     {
         return Err("`--check`, `--eval`, `--hook` and `--attest` cannot be combined".to_owned());
     }
+    if no_state && state.is_some() {
+        return Err("`--state` and `--no-state` contradict each other".to_owned());
+    }
+    if !no_state && state.is_none() {
+        state = default_state_dir(|name| std::env::var(name).ok());
+    }
     if attest && epistemic.is_none() {
         return Err("`--attest` needs `--epistemic <dir>`".to_owned());
     }
@@ -84,12 +100,29 @@ fn parse_args() -> Result<Args, String> {
             eval,
             hook,
             state,
+            skills,
             epistemic,
             check,
             attest,
         }),
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Where evidence lives when the operator did not say: the platform's per-user state directory.
+/// `None` when it cannot be told (no `HOME`), in which case nothing is shared, as without `--state`.
+fn default_state_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        env(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        absolute("LOCALAPPDATA")?
+    } else {
+        absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|h| h.join(".local/state")))?
+    };
+    Some(base.join("veritas"))
 }
 
 /// Startup failed. A server refuses with exit 1; a hook must not: Claude Code treats exit 1 as a
@@ -109,7 +142,12 @@ fn refuse(args: &Args, error: &str) -> ExitCode {
 /// Run one hook event: payload on stdin, answer on stdout. Always exits 0 with an answer a
 /// permission system can use; a failure of the hook itself becomes a question (pre-tool-use) or
 /// silence (the other events, which cannot approve anything).
-fn run_hook(event: Event, server: &EngineServer, args: &Args) -> ExitCode {
+fn run_hook(
+    event: Event,
+    server: &EngineServer,
+    args: &Args,
+    constitution: &Constitution,
+) -> ExitCode {
     let mut raw = String::new();
     let read = std::io::stdin()
         .take(MAX_PAYLOAD_BYTES + 1)
@@ -124,6 +162,12 @@ fn run_hook(event: Event, server: &EngineServer, args: &Args) -> ExitCode {
     let answer = match parsed {
         Ok(payload) => {
             let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
+            // The evidence files are the hook's to write: an agent that could append to them
+            // could forge an observation.
+            protected.extend(args.skills.iter().cloned());
+            protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
+            protected.extend(args.state.iter().cloned());
+            protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
             protected.extend(args.constitution.canonicalize());
             protected.extend(args.manifest.canonicalize());
             let hook = Hook::new(
@@ -131,7 +175,8 @@ fn run_hook(event: Event, server: &EngineServer, args: &Args) -> ExitCode {
                 server.classifier(),
                 args.state.as_deref(),
                 protected,
-            );
+            )
+            .for_constitution(&veritas_engine::constitution_version(constitution));
             hook.handle(event, &payload)
         }
         Err(reason) => (event == Event::PreToolUse).then(|| Hook::fail_closed(&reason)),
@@ -207,7 +252,7 @@ async fn main() -> ExitCode {
         return run_attest(&server);
     }
     if let Some(event) = args.hook {
-        return run_hook(event, &server, &args);
+        return run_hook(event, &server, &args, &constitution);
     }
     // The tables are enumerated cell by cell when a server starts or on request, not in a hook:
     // a hook starts a process per tool call, and the loader already checked the declarations.
@@ -249,6 +294,30 @@ async fn main() -> ExitCode {
             }
         };
     }
+    // What the hooks observed is shared with this server only through the harness's own signals:
+    // the session id in the process environment and the working directory it was started in.
+    let server = match args.skills.clone() {
+        Some(dir) => {
+            if !dir.is_dir() {
+                return refuse(
+                    &args,
+                    &format!("--skills {} is not a directory", dir.display()),
+                );
+            }
+            server.with_skills(dir, std::env::current_dir().unwrap_or_default())
+        }
+        None => server,
+    };
+    let server = if let Some(state) = args.state.clone() {
+        server.with_evidence(EvidenceContext {
+            state: Some(state),
+            session: std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
+            cwd: std::env::current_dir().unwrap_or_default(),
+            constitution: veritas_engine::constitution_version(&constitution),
+        })
+    } else {
+        server
+    };
     let service = match server.serve(stdio()).await {
         Ok(service) => service,
         Err(error) => {
@@ -262,5 +331,51 @@ async fn main() -> ExitCode {
             eprintln!("veritas-engine: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_state_dir;
+    use std::path::PathBuf;
+
+    fn got(pairs: &[(&str, &str)]) -> Option<PathBuf> {
+        default_state_dir(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_default_state_directory_follows_xdg_then_home_and_never_a_relative_path() {
+        assert_eq!(
+            got(&[("XDG_STATE_HOME", "/x"), ("HOME", "/h")]),
+            Some(PathBuf::from("/x/veritas"))
+        );
+        assert_eq!(
+            got(&[("HOME", "/h")]),
+            Some(PathBuf::from("/h/.local/state/veritas"))
+        );
+        // A relative XDG value is ignored (the spec says so), and with no HOME there is no default.
+        assert_eq!(
+            got(&[("XDG_STATE_HOME", "rel"), ("HOME", "/h")]),
+            Some(PathBuf::from("/h/.local/state/veritas"))
+        );
+        assert_eq!(got(&[("HOME", "rel")]), None);
+        assert_eq!(got(&[]), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_state_directory_is_under_local_app_data_and_never_relative() {
+        assert_eq!(
+            got(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]),
+            Some(PathBuf::from(r"C:\Users\u\AppData\Local").join("veritas"))
+        );
+        assert_eq!(got(&[("LOCALAPPDATA", "rel")]), None);
+        assert_eq!(got(&[("HOME", r"C:\h")]), None);
     }
 }

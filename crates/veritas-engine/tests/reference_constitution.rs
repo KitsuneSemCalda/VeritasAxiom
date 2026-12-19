@@ -92,7 +92,7 @@ fn every_action_gets_exactly_the_outcome_its_risk_promises() {
             _ if absolute.contains(&action) => "deny",
             ("critical", _) => "ask_human",
             ("high", true) => "ask_owner",
-            ("high", false) if preconditions.contains(&action) => "blocked_pending",
+            ("high" | "medium", false) if preconditions.contains(&action) => "blocked_pending",
             ("high" | "medium", false) => "allow_with_checks",
             ("low", _) => "allow",
             other => panic!("unexpected {other:?}"),
@@ -280,6 +280,8 @@ fn the_policy_table_is_the_one_that_was_approved() {
         ("read_files", "low"),
         ("run_tests", "low"),
         ("edit_source", "medium"),
+        // Planned new behavior owes recorded research first (RESEARCH.md); a plain edit does not.
+        ("implement_feature", "medium"),
         ("push", "high"),
         ("open_pull_request", "high"),
         ("modify_ci", "high"),
@@ -982,6 +984,35 @@ fn an_alias_cannot_hide_an_action_or_point_nowhere() {
             "action_alias(commit, edit_source).\naction_alias(commit, deploy).",
         ),
         "key",
+    );
+}
+
+/// A hint is only a suggestion: it cannot be a real action or an alias, and must point at actions.
+#[test]
+fn a_hint_cannot_be_an_action_an_alias_or_point_nowhere() {
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_hint(publish, push).",
+            "action_hint(deploy, push).",
+        ),
+        "forbidden",
+    );
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_hint(publish, push).",
+            "action_hint(commit, push).",
+        ),
+        "forbidden",
+    );
+    refused(
+        mutated(
+            "PARANOID_ROUTING.md",
+            "action_hint(publish, push).",
+            "action_hint(publish, nothing_like_it).",
+        ),
+        "refers",
     );
 }
 

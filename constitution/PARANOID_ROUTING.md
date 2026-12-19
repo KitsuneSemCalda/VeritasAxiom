@@ -113,6 +113,21 @@ action_alias(pull_request, open_pull_request).
 action_alias(git_force_push, force_push).
 ```
 
+A name that could mean more than one action is not an alias: it stays unknown and asks a person,
+but the answer says which actions it may have meant, so the agent can ask again with the right
+one. `publish` is the example: pushing a branch, and releasing a package, are not the same risk.
+
+```veritas
+action_hint(publish, push).
+action_hint(publish, release).
+action_hint(ship, deploy).
+action_hint(ship, release).
+action_hint(upload, release).
+action_hint(upload, push).
+hinted_name_taken(N) :- action_hint(N, _), action_risk(N, _).
+hinted_name_taken(N) :- action_hint(N, _), action_alias(N, _).
+```
+
 ## Combining the request text with the planned actions
 
 The wording of a request can only raise the care taken, never lower it. When the text shows more

@@ -19,6 +19,7 @@ use crate::truth::{Conflict, Graph, Justification};
 #[serde(rename_all = "snake_case")]
 enum Event {
     Declare { entity: String, kind: String },
+    Statement { entity: String, text: String },
     Justify(Justification),
     Conflict(Conflict),
 }
@@ -105,6 +106,7 @@ impl Store {
     fn replay(&mut self, event: Event) -> Result<(), Refusal> {
         match event {
             Event::Declare { entity, kind } => self.graph.declare(&entity, &kind),
+            Event::Statement { entity, text } => self.graph.set_statement(&entity, &text),
             Event::Justify(j) => self.graph.justify(j),
             Event::Conflict(c) => self.graph.conflict(c),
         }
@@ -114,18 +116,6 @@ impl Store {
     #[must_use]
     pub fn is_persisted(&self) -> bool {
         self.file.is_some()
-    }
-
-    /// Declare an entity.
-    ///
-    /// # Errors
-    /// The refusal, or the write failing.
-    pub fn declare(&mut self, entity: &str, kind: &str) -> Result<(), String> {
-        let event = Event::Declare {
-            entity: entity.to_owned(),
-            kind: kind.to_owned(),
-        };
-        self.change(|s| s.replay(event))
     }
 
     /// Add a justification.
@@ -172,6 +162,17 @@ impl Store {
                     Line::Graph(Event::Declare {
                         entity: e.to_owned(),
                         kind: k.to_owned(),
+                    })
+                }),
+        );
+        out.extend(
+            self.graph
+                .statements()
+                .filter(|(e, _)| old.graph.statement_of(e).is_none())
+                .map(|(e, t)| {
+                    Line::Graph(Event::Statement {
+                        entity: e.to_owned(),
+                        text: t.to_owned(),
                     })
                 }),
         );

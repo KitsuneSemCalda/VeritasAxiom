@@ -17,6 +17,11 @@ use veritas_infer::Limits;
 struct Rig {
     hook: Hook<'static>,
     cwd: PathBuf,
+    // The two boxes are leaked on purpose (the hook borrows from the server for 'static). The rig
+    // keeps the references so they stay reachable: without them LeakSanitizer reports both as
+    // direct leaks at exit and fails the run, a defect of this harness and not of the hook.
+    _server: &'static EngineServer,
+    _dir: &'static tempfile::TempDir,
 }
 
 fn rig() -> &'static Rig {
@@ -35,6 +40,8 @@ fn rig() -> &'static Rig {
         Rig {
             hook: Hook::new(server.model(), server.classifier(), None, vec![root, manifest]),
             cwd: dir.path().to_path_buf(),
+            _server: server,
+            _dir: dir,
         }
     })
 }

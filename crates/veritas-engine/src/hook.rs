@@ -11,8 +11,6 @@
 //! - `stop`: when owed checks the hook can observe are missing, send the agent back once.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value as Json, json};
@@ -20,16 +18,14 @@ use veritas_classify::Classifier;
 use veritas_infer::{Model, TaskFact, Value};
 
 use crate::decide::{DecideInput, decide};
-use crate::shell::{Simple, split};
+use crate::evidence::tree_fingerprint;
+use crate::evidence::{Here, append, now, observe, read_records, runs_whole_suite, session_view};
+use crate::shell::{Simple, split, split_literal};
 
 /// Longest payload read from stdin.
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
-/// Most records kept per session; later ones are dropped, never the earlier ones.
-const MAX_RECORDS: usize = 2_000;
 /// An action class no table knows: `decide` sends it to a person.
 const UNLISTED: &str = "unlisted";
-/// Classes that change what was tested or reviewed.
-const CHANGES_THE_TREE: [&str; 3] = ["edit_source", "modify_ci", "modify_constitution"];
 /// Arguments after which a test command did not run the tests.
 const NOT_A_RUN: [&str; 8] = [
     "--no-run",
@@ -174,6 +170,7 @@ pub struct Hook<'a> {
     /// Paths agents must not write: the constitution tree and its manifest.
     pub protected: Vec<PathBuf>,
     lists: Lists,
+    constitution: Option<String>,
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -224,6 +221,19 @@ fn real_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// A Windows path as the system reads it: `/` and `\` both separate, and `\\?\C:\x` names the
+/// same file as `C:\x`. A verbatim path takes every character literally, so `\\?\C:\a/./b` would
+/// not be seen as `C:\a\b` by the component walk, while a program given `C:\a/./b` writes `C:\a\b`.
+fn windows_spelling(word: &str) -> String {
+    let word = word.replace('/', "\\");
+    match word.strip_prefix(r"\\?\") {
+        Some(rest) if matches!(rest.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic()) => {
+            rest.to_owned()
+        }
+        _ => word,
+    }
+}
+
 fn is_write_class(action: &str) -> bool {
     !matches!(action, "read_files" | "run_tests")
 }
@@ -243,15 +253,32 @@ impl<'a> Hook<'a> {
             state,
             protected,
             lists: Lists::from_model(model),
+            constitution: None,
+        }
+    }
+
+    /// Bind the evidence this hook records and reads to one version of the constitution.
+    #[must_use]
+    pub fn for_constitution(mut self, version: &str) -> Self {
+        self.constitution = Some(version.to_owned());
+        self
+    }
+
+    /// `path` the way the system reads it: on Windows without the verbatim prefix and with one
+    /// kind of separator, so `..` means what it says. Elsewhere unchanged.
+    fn plain(path: &Path) -> PathBuf {
+        match path.to_str() {
+            Some(text) if cfg!(windows) => PathBuf::from(windows_spelling(text)),
+            _ => path.to_path_buf(),
         }
     }
 
     fn resolve(cwd: &Path, word: &str) -> PathBuf {
-        let path = Path::new(word);
+        let path = Self::plain(Path::new(word));
         normalize(&if path.is_absolute() {
-            path.to_path_buf()
+            path
         } else {
-            cwd.join(path)
+            Self::plain(cwd).join(path)
         })
     }
 
@@ -287,7 +314,7 @@ impl<'a> Hook<'a> {
 
     fn write_path_class(&self, cwd: &Path, word: &str) -> Option<&str> {
         let resolved = Self::resolve(cwd, word);
-        let relative = resolved.strip_prefix(cwd).ok()?;
+        let relative = resolved.strip_prefix(Self::plain(cwd)).ok()?;
         self.lists
             .write_paths
             .iter()
@@ -430,6 +457,17 @@ impl<'a> Hook<'a> {
             all.actions.extend(one.actions);
             all.unlisted.extend(one.unlisted);
         }
+        // The same text read with every backslash literal (how a Windows shell or program reads
+        // a path): whatever it would make the command do is owed as well. Only the actions are
+        // taken, since a program name read that way is the POSIX reading's business.
+        if let Ok(literal) = split_literal(command)
+            && literal != simples
+        {
+            for simple in &literal {
+                all.actions
+                    .extend(self.classify_simple(simple, cwd).actions);
+            }
+        }
         all
     }
 
@@ -454,8 +492,9 @@ impl<'a> Hook<'a> {
         out
     }
 
-    /// The evidence kind a successful Bash command proves, when it was one plain test run.
-    pub(crate) fn observed_evidence(&self, command: &str) -> Option<(String, String)> {
+    /// The evidence kind a successful Bash command proves, when it was one plain test run, and
+    /// whether it ran the whole suite.
+    pub(crate) fn observed_evidence(&self, command: &str) -> Option<(String, String, bool)> {
         let [simple] = split(command).ok()?.try_into().ok()?;
         if !simple.writes.is_empty() || !simple.reads.is_empty() {
             return None;
@@ -470,87 +509,13 @@ impl<'a> Hook<'a> {
         {
             return None;
         }
-        Some((self.lists.evidence[&key].clone(), key))
+        let after = &words[key.split(' ').count()..];
+        Some((
+            self.lists.evidence[&key].clone(),
+            key,
+            runs_whole_suite(after),
+        ))
     }
-}
-
-// ---- session state -----------------------------------------------------------------------
-
-fn session_file(dir: &Path, session: &str) -> Option<PathBuf> {
-    let ok = !session.is_empty()
-        && session.len() <= 128
-        && session
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    ok.then(|| dir.join(format!("{session}.jsonl")))
-}
-
-fn append(dir: &Path, session: &str, record: &Json) {
-    let Some(file) = session_file(dir, session) else {
-        return;
-    };
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    if read_records(dir, session).len() >= MAX_RECORDS {
-        return;
-    }
-    // One short line per `write`: appends this small are not interleaved between processes.
-    if let Ok(mut handle) = OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(handle, "{record}");
-    }
-}
-
-fn read_records(dir: &Path, session: &str) -> Vec<Json> {
-    let Some(file) = session_file(dir, session) else {
-        return Vec::new();
-    };
-    std::fs::read_to_string(file)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .take(MAX_RECORDS)
-        .collect()
-}
-
-/// What happened in a session: the action classes seen, and the evidence still standing.
-fn session_view(
-    records: &[Json],
-    cwd: Option<&str>,
-) -> (BTreeSet<String>, BTreeMap<String, String>) {
-    let mut actions = BTreeSet::new();
-    let mut evidence = BTreeMap::new();
-    for record in records {
-        match record.get("k").and_then(Json::as_str) {
-            Some("action") => {
-                if let Some(class) = record.get("c").and_then(Json::as_str) {
-                    if CHANGES_THE_TREE.contains(&class) {
-                        evidence.clear();
-                    }
-                    actions.insert(class.to_owned());
-                }
-            }
-            Some("evidence") => {
-                // A test run in another directory (another worktree, another project) says
-                // nothing about this one.
-                let elsewhere = matches!(
-                    (record.get("cwd").and_then(Json::as_str), cwd),
-                    (Some(was), Some(now)) if was != now
-                );
-                if elsewhere {
-                    continue;
-                }
-                if let (Some(kind), Some(command)) = (
-                    record.get("e").and_then(Json::as_str),
-                    record.get("cmd").and_then(Json::as_str),
-                ) {
-                    evidence.insert(kind.to_owned(), command.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    (actions, evidence)
 }
 
 // ---- events --------------------------------------------------------------------------------
@@ -695,21 +660,21 @@ impl Hook<'_> {
     /// What this session's tool calls proved, as facts the hook computed itself: a test run the
     /// hook saw succeed, and not since cleared by an edit. Empty without a state directory.
     fn observed_evidence_of(&self, payload: &Json) -> Vec<TaskFact> {
-        let (Some(state), Some(session)) =
-            (self.state, payload.get("session_id").and_then(Json::as_str))
-        else {
-            return Vec::new();
-        };
-        let (_, evidence) = session_view(
-            &read_records(state, session),
+        observe(
+            self.state,
+            payload.get("session_id").and_then(Json::as_str),
             payload.get("cwd").and_then(Json::as_str),
-        );
-        evidence
-            .keys()
-            .filter_map(|kind| {
-                TaskFact::computed(&format!("observed_evidence({kind})"), "hook:observed").ok()
-            })
-            .collect()
+            self.constitution.as_deref(),
+        )
+        .facts
+    }
+
+    /// Store a record, and say on stderr when it could not be stored: a hook that loses
+    /// evidence must not look like one that kept it (the exit code stays 0, a hook never fails open).
+    fn record(state: &Path, session: &str, record: &Json) {
+        if let Err(error) = append(state, session, record) {
+            eprintln!("veritas: evidence not recorded: {error:?}");
+        }
     }
 
     fn post_tool_use(&self, payload: &Json) {
@@ -722,16 +687,20 @@ impl Hook<'_> {
             return;
         };
         for class in &classified.actions {
-            append(state, session, &json!({"k": "action", "c": class}));
+            Self::record(state, session, &json!({"k": "action", "c": class}));
         }
         if payload.get("tool_name").and_then(Json::as_str) == Some("Bash")
             && let Some(command) = payload["tool_input"]["command"].as_str()
-            && let Some((kind, shown)) = self.observed_evidence(command)
+            && let Some((kind, shown, whole)) = self.observed_evidence(command)
         {
-            append(
+            let cwd = payload.get("cwd").and_then(Json::as_str);
+            Self::record(
                 state,
                 session,
-                &json!({"k": "evidence", "e": kind, "cmd": shown, "cwd": payload.get("cwd").and_then(Json::as_str)}),
+                &json!({"k": "evidence", "e": kind, "cmd": shown, "cwd": cwd,
+                    "scope": if whole { "full" } else { "partial" },
+                    "at": now(), "constitution": self.constitution,
+                    "tree": cwd.and_then(|dir| tree_fingerprint(std::path::Path::new(dir)))}),
             );
         }
     }
@@ -770,14 +739,14 @@ impl Hook<'_> {
         }
         let state = self.state?;
         let session = payload.get("session_id")?.as_str()?;
-        let (actions, _) = session_view(&read_records(state, session), None);
+        let actions = session_view(&read_records(state, session), &Here::default()).actions;
         if actions.is_empty() {
             return None;
         }
         let facts = self.observed_evidence_of(payload);
         let input = DecideInput {
             actions: actions.into_iter().collect(),
-            evidence: facts,
+            observed: facts,
             ..DecideInput::default()
         };
         let body = decide(self.model, self.classifier, input).ok()?;
@@ -811,5 +780,20 @@ impl Hook<'_> {
             ));
         }
         Some(json!({"decision": "block", "reason": reason}))
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::windows_spelling;
+
+    #[test]
+    fn verbatim_and_mixed_separators_become_the_plain_drive_path() {
+        assert_eq!(windows_spelling(r"\\?\D:\a\b\C.md"), r"D:\a\b\C.md");
+        assert_eq!(windows_spelling(r"\\?\D:\a/./b\C.md"), r"D:\a\.\b\C.md");
+        assert_eq!(windows_spelling("D:/a/b"), r"D:\a\b");
+        // Not a drive path: the prefix is kept, so nothing is silently reinterpreted.
+        assert_eq!(windows_spelling(r"\\?\UNC\h\s"), r"\\?\UNC\h\s");
+        assert_eq!(windows_spelling(r"\\host\share"), r"\\host\share");
     }
 }

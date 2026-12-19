@@ -5,7 +5,7 @@ library served over MCP, a Datalog-style inference engine, a pure calculation en
 classifier that routes skills and risk levels.
 
 Status: early design. Eight crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
-`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine with per-task facts and proof graphs) `veritas-proof` (independent proof checker) `veritas-calc` (exact decimals, money, dates), `veritas-classify` (keyword skill and risk
+`veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine with per-task facts and proof graphs) `veritas-proof` (independent proof checker) `veritas-calc` (exact decimals, money, dates, rationals and timebases, fixed-width integers), `veritas-classify` (keyword skill and risk
 routing) and `veritas-engine` (stdio MCP server: `decide`, inference, `route` and `calc`).
 
 ```bash
@@ -76,6 +76,23 @@ settings; this repository does not touch your `.claude/`:
   only fires on success, so success is what is observed.
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
+
+Hooks and server share what the hooks observed through one state directory. Without `--state` both
+use the per-user default (`$XDG_STATE_HOME/veritas`, else `~/.local/state/veritas`; on Windows
+`%LOCALAPPDATA%\veritas`), so the standard setup needs no flag; `--no-state` turns sharing off. Pass
+the same `--state` to both to put it elsewhere. Start the server in the project directory (Claude
+Code gives a stdio server `CLAUDE_CODE_SESSION_ID`):
+
+```json
+{"mcpServers": {"veritas-engine": {"command": "veritas-engine", "args": ["--constitution",
+  "/path/constitution", "--manifest", "/home/you/.config/veritas/MANIFEST.sha256", "--state",
+  "/home/you/.local/state/veritas", "--epistemic", "/home/you/.local/state/veritas/epistemic"]}}}
+```
+
+The evidence is shared per session and directory, only counts a whole-suite run on the same
+working tree (edits made outside the hooks invalidate it), and `decide` says in
+`evidence_context` what it found, what it set aside and why. See
+`docs/design/shared-evidence.md`.
 
 Evidence has an origin. `decide` takes the agent's `has_evidence` claims, but a check such as
 `tests_passed` is satisfied only by what the hook watched, and `business_day` only by the `calc`

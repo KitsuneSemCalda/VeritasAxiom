@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use crate::{CalcError, Date, Decimal, Money, Rounding};
+use crate::{CalcError, Date, Decimal, Money, Op, Rational, Rounding, Width, int, rescale};
 
 /// Most items one list function accepts.
 pub const MAX_LIST: usize = 10_000;
@@ -27,6 +27,37 @@ pub const FUNCTIONS: &[(&str, &str)] = &[
         "money.allocate",
         "'<amount> <CODE>' ratio...  -> one part per ratio",
     ),
+    (
+        "rational.add",
+        "a b  (a/b, an integer or a decimal)  -> n/d in lowest terms",
+    ),
+    ("rational.sub", "a b"),
+    ("rational.mul", "a b"),
+    ("rational.div", "a b"),
+    ("rational.cmp", "a b  -> -1, 0 or 1"),
+    ("rational.round", "a mode  -> a whole number"),
+    ("rational.to_decimal", "a scale mode"),
+    (
+        "time.rescale",
+        "ticks from to mode  (timebases are seconds per tick, such as 1/90000 or 1001/30000)  -> ticks",
+    ),
+    (
+        "int.add",
+        "type a b  (checked: an error when the result does not fit the type)",
+    ),
+    ("int.sub", "type a b"),
+    ("int.mul", "type a b"),
+    (
+        "int.wrapping_add",
+        "type a b  (two's complement wrap into the type)",
+    ),
+    ("int.wrapping_sub", "type a b"),
+    ("int.wrapping_mul", "type a b"),
+    ("int.fits", "type a  -> true or false"),
+    ("int.mod", "a m  (never negative)"),
+    ("int.pow_mod", "base exp m  (0 < m <= 2^63)"),
+    ("int.align_up", "value align  (power of two)"),
+    ("int.align_down", "value align"),
     ("date.add_days", "date n"),
     (
         "date.add_months",
@@ -144,6 +175,87 @@ pub fn call(function: &str, args: &[String]) -> Result<Vec<String>, CalcError> {
             let result =
                 Decimal::parse(&args[0])?.round(scale(&args[1])?, Rounding::parse(&args[2])?)?;
             one(result.to_string())
+        }
+        "rational.add" | "rational.sub" | "rational.mul" | "rational.div" | "rational.cmp" => {
+            arity(function, args, 2)?;
+            let (a, b) = (Rational::parse(&args[0])?, Rational::parse(&args[1])?);
+            match function {
+                "rational.add" => one(a.checked_add(b)?.to_string()),
+                "rational.sub" => one(a.checked_sub(b)?.to_string()),
+                "rational.mul" => one(a.checked_mul(b)?.to_string()),
+                "rational.div" => one(a.checked_div(b)?.to_string()),
+                _ => one((a.compare(b)? as i8).to_string()),
+            }
+        }
+        "rational.round" => {
+            arity(function, args, 2)?;
+            one(Rational::parse(&args[0])?
+                .round(Rounding::parse(&args[1])?)?
+                .to_string())
+        }
+        "rational.to_decimal" => {
+            arity(function, args, 3)?;
+            let value = Rational::parse(&args[0])?
+                .to_decimal(scale(&args[1])?, Rounding::parse(&args[2])?)?;
+            one(value.to_string())
+        }
+        "time.rescale" => {
+            arity(function, args, 4)?;
+            let ticks = int::parse(&args[0])?;
+            let (from, to) = (Rational::parse(&args[1])?, Rational::parse(&args[2])?);
+            one(rescale(ticks, from, to, Rounding::parse(&args[3])?)?.to_string())
+        }
+        "int.add" | "int.sub" | "int.mul" | "int.wrapping_add" | "int.wrapping_sub"
+        | "int.wrapping_mul" => {
+            arity(function, args, 3)?;
+            let width = Width::parse(&args[0])?;
+            let (a, b) = (
+                int::operand(width, &args[1])?,
+                int::operand(width, &args[2])?,
+            );
+            let op = match function
+                .trim_start_matches("int.")
+                .trim_start_matches("wrapping_")
+            {
+                "add" => Op::Add,
+                "sub" => Op::Sub,
+                _ => Op::Mul,
+            };
+            let result = if function.starts_with("int.wrapping_") {
+                int::wrapping(width, op, a, b)
+            } else {
+                int::checked(width, op, a, b)?
+            };
+            one(result.to_string())
+        }
+        "int.fits" => {
+            arity(function, args, 2)?;
+            one(Width::parse(&args[0])?
+                .fits(int::parse(&args[1])?)
+                .to_string())
+        }
+        "int.mod" => {
+            arity(function, args, 2)?;
+            one(int::modulo(int::parse(&args[0])?, int::parse(&args[1])?)?.to_string())
+        }
+        "int.pow_mod" => {
+            arity(function, args, 3)?;
+            let (b, e, m) = (
+                int::parse(&args[0])?,
+                int::parse(&args[1])?,
+                int::parse(&args[2])?,
+            );
+            one(int::pow_mod(b, e, m)?.to_string())
+        }
+        "int.align_up" | "int.align_down" => {
+            arity(function, args, 2)?;
+            let (v, a) = (int::parse(&args[0])?, int::parse(&args[1])?);
+            one(if function == "int.align_up" {
+                int::align_up(v, a)?
+            } else {
+                int::align_down(v, a)?
+            }
+            .to_string())
         }
         "list.sum" => one(sum(&decimals(args)?)?.to_string()),
         "list.count" => one(decimals(args)?.len().to_string()),

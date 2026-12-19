@@ -66,7 +66,15 @@ pub struct Graph {
     kinds: BTreeMap<String, String>,
     justifications: Vec<Justification>,
     conflicts: Vec<Conflict>,
+    /// The formal content of an entity: one ground atom the logic engine may use as a premise.
+    statements: BTreeMap<String, String>,
 }
+
+/// Longest entity name that can carry a statement: the engine labels each fact it is given with
+/// `knowledge:<entity>`, and a label is at most 64 characters.
+pub const MAX_STATEMENT_ENTITY: usize = 48;
+/// Longest statement, in bytes.
+pub const MAX_STATEMENT: usize = 512;
 
 /// What a state of the ledger means for the graph.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -120,6 +128,53 @@ impl Graph {
                 Ok(())
             }
         }
+    }
+
+    /// Give an entity its formal content, once: a ground atom such as `depends_on(a, b)`. Changing
+    /// what is claimed is a new entity, so the history of the old one stays true.
+    ///
+    /// # Errors
+    /// [`Refusal`] for an undeclared entity, a kind that cannot be a premise (a rule, a proof or a
+    /// contradiction), a name or text too long, text that is not one ground atom, or a second
+    /// statement that differs from the first.
+    pub fn set_statement(&mut self, entity: &str, text: &str) -> Result<(), Refusal> {
+        let kind = self
+            .kinds
+            .get(entity)
+            .ok_or_else(|| Refusal::Unknown(format!("{entity} is not declared")))?;
+        if matches!(kind.as_str(), "rule" | "proof" | "contradiction") {
+            return Err(Refusal::Unknown(format!("a {kind} carries no statement")));
+        }
+        if entity.len() > MAX_STATEMENT_ENTITY || text.len() > MAX_STATEMENT {
+            return Err(Refusal::Unknown(format!(
+                "a statement needs an entity name of at most {MAX_STATEMENT_ENTITY} characters \
+                 and a text of at most {MAX_STATEMENT}"
+            )));
+        }
+        veritas_infer::TaskFact::parse(text, "check")
+            .map_err(|e| Refusal::Unknown(format!("not one ground atom: {e}")))?;
+        match self.statements.get(entity) {
+            Some(old) if old != text => Err(Refusal::Unknown(format!(
+                "{entity} already states {old}; a different claim is a different entity"
+            ))),
+            _ => {
+                self.statements.insert(entity.to_owned(), text.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// The statement of an entity, when it has one.
+    #[must_use]
+    pub fn statement_of(&self, entity: &str) -> Option<&str> {
+        self.statements.get(entity).map(String::as_str)
+    }
+
+    /// Every statement, by entity.
+    pub fn statements(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.statements
+            .iter()
+            .map(|(e, t)| (e.as_str(), t.as_str()))
     }
 
     /// Add a justification. The conclusion and every premise must be declared.

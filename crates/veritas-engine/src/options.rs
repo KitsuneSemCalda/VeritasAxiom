@@ -121,8 +121,14 @@ pub(crate) fn accepts(program: &str, args: &[&str]) -> bool {
         return false;
     };
     match program {
-        // `uniq INPUT OUTPUT` writes OUTPUT.
-        "uniq" => operands.len() <= 1,
+        // `uniq INPUT OUTPUT` writes OUTPUT. BSD and macOS `uniq` stop reading options at the
+        // first operand, so in `uniq in.txt -u` the `-u` is the OUTPUT and the file is created
+        // (GNU permutes and reads a flag). The operand is accepted only as the last word.
+        "uniq" => match operands.as_slice() {
+            [] => true,
+            [only] => args.last() == Some(only),
+            _ => false,
+        },
         // The first operand is the script; only two plain shapes are known to be harmless.
         "sed" => operands.first().is_some_and(|script| sed_script(script)),
         _ => true,

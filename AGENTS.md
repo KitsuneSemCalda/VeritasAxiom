@@ -215,6 +215,10 @@ seen running on a remote.
   (persistence, a damaged file, a second server, the operator's `--attest`). The constitution's
   matrices are checked at load (`matrix.rs`) and by `veritas-engine --check`; change a table in
   `constitution/` and `tests/reference_constitution.rs` says what you changed.
+- `crates/veritas-engine/tests/shared_evidence.rs` runs the hook and the MCP server together on real
+  git work trees: what a hook records, `decide` reads (same session, same directory, same tree);
+  edits outside the hooks, partial runs, other projects and sessions, a missing session id and a
+  forged write to the state directory are each a test.
 - `fuzz/` holds `cargo-fuzz` targets (nightly, Linux or macOS, outside the workspace):
   `cargo +nightly fuzz run <target>` from the repository root. `.github/workflows/fuzz.yml` runs each
   target for a short time on pull requests. Seed inputs are in `fuzz/corpus/`.

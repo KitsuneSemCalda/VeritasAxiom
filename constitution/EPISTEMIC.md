@@ -125,10 +125,25 @@ step_needs_evidence(standing, open, refuted).
 step_needs_evidence(freshness, current, stale).
 ```
 
+## Premises the logic may use
+
+Knowledge enters a derivation only when it is a statement (one ground atom) and its state allows
+it. A leaf has to be at least `supported`: a claim nobody has attached evidence to is `unknown` or
+`unverified`, which is not the same as false, so it is left out rather than negated. Whatever is
+`contradicted`, `refuted` or `stale`, or that lost its support, is out whatever its verification.
+A derived conclusion is admissible while its justifications stand and were made under this
+version of the rules. Deriving a conclusion does not raise the standing of its premises.
+
+```veritas
+premise_admissible(supported).
+premise_admissible(verified).
+```
+
 ## Constraints
 
 ```veritas
 typed(derivable_kind, 1, kind).
+typed(premise_admissible, 1, verification).
 typed(trusted_origin, 1, provenance).
 typed(never_trusted, 1, provenance).
 typed(origin_needs_authority, 1, provenance).

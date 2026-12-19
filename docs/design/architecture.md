@@ -32,7 +32,7 @@ Agent-specific install helpers cover Claude Code and Codex only.
 | `veritas-library` | knowledge library: markdown source of truth, quarantined agent proposals, SQLite FTS5 index (rebuildable) |
 | `veritas-infer` | Datalog engine: forward chaining, stratified negation, step budget, per-task input facts with evidence, proofs as a DAG (no backward chaining) |
 | `veritas-proof` | independent proof checker: shares no code with the engine, checks a proof graph step by step against the rules |
-| `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates), expression language on top later |
+| `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates, exact rationals and timebases, fixed-width integers with modular arithmetic and alignment), expression language on top later |
 | `veritas-classify` | lexical classifier: request text to skill and risk level, from `keyword/3` facts; evaluation harness |
 | `veritas-knowledge`, `veritas-engine` | the two MCP server binaries |
 
@@ -247,3 +247,59 @@ reused and add the `veritas-*` crates. Git history keeps the removed code.
 ## Open questions
 
 None at the moment.
+
+## Compositional skill routing
+
+`route` used to return at most one skill: the one with the most keyword hits. It now also returns a
+`plan` when the server has a skill library (`--skills <dir>`, each `<name>/SKILL.md`, the standard
+layout with no extra fields).
+
+- The lexical classifier is one signal among several: the request's words, the top-level file names
+  of the project (`skill_marker`), the risk, what the caller includes or excludes, and what the
+  constitution requires (`skill_required_at_risk`).
+- Composition rules are constitution facts (`constitution/SKILL_COMPOSITION.md`): `skill_requires`
+  (prerequisites, placed first), `skill_conflicts` (never both; the stronger signal stays),
+  `skill_required_at_risk` (cannot be excluded at that risk), `skill_marker`, `skill_budget`.
+  They are operator-owned and covered by the manifest. A cycle of prerequisites is refused at load.
+- `veritas_classify::compose` is pure: the same input gives the same plan, the order of the
+  include, exclude and marker lists does not matter, and every skill comes with why it is in or out.
+- The engine reads the skill text (cut at 32 KiB per skill, total under the budget), returns it with
+  its sha256, and never follows a link. The library directory is a protected path for the hooks
+  like the constitution. A skill missing from the library is reported as unmet, never ignored.
+- VeritaSkills stays a library. It carries no orchestration: which skills relate how lives here.
+  The skill names in the constitution are provisional and have to match the library's directory names.
+- Skills are methodology. The answer says so, and a skill's text is not evidence and cannot lift a
+  claim: nothing in this path writes to the knowledge store.
+
+Limits: relations are between names only (no "skill A applies to language B" beyond file-name
+markers); markers read file names at the project root, not its contents; intent is still words, so
+a request that avoids every keyword gets no skill from the text, only from the project, the risk or
+an explicit `include`. Selection quality against real tasks is not measured yet (Phase 7).
+
+## The calc engine as a test-oracle source
+
+A test needs an expected value that does not come from the code under test. `veritas-calc` is that
+source for arithmetic: exact, no floats, no clock, no IO. `knowledge calculate` recomputes an
+expected value and records it as `computed` evidence only if it matches.
+
+The audit compared the engine with the situations an implementation gets wrong, and extended it
+only where a case could not be computed exactly before:
+
+| Situation | Before | Now |
+|---|---|---|
+| Money, rounding, ties, negatives, allocation without losing a cent | covered | unchanged; `floor` and `ceil` added to the rounding modes (a ceiling on a quota, a floor on a timestamp) |
+| Frame rates such as 30000/1001, timestamps between clocks | no decimal holds 29.97 | `rational.*` (lowest terms, exact), `time.rescale` (one named rounding step) |
+| Sequence numbers, counters at their limit, wraparound | not expressible | `int.add/sub/mul` (error on overflow), `int.wrapping_*` (two's complement, per type), `int.fits` |
+| Ring-buffer indices, modular exponentiation | not expressible | `int.mod` (never negative), `int.pow_mod` |
+| Page and block alignment, an address past the end of the space | not expressible | `int.align_up/down`, error on overflow |
+| Date and business-day arithmetic | covered | unchanged |
+
+Checked against oracles that share no code with the engine: Rust's own integer types for every
+width (a failing `u64` case was found while writing them: the exact product of two `u64` does not
+fit `i128`; wrapping now uses the `i128` wrapping operation, whose low bits are exact), repeated
+multiplication for `pow_mod`, the division formula for alignment, cross-multiplication for
+rationals, and the bracketing of every rounding mode by floor and ceil.
+
+Left out because no case demanded it: units of measure, floating-point error bounds, and an
+expression language. A property that holds for the generated cases is evidence, not a proof, and a
+passing oracle says the implementation agrees with the arithmetic, not that its specification is right.

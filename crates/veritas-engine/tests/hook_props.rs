@@ -21,6 +21,18 @@ struct Rig {
     manifest: PathBuf,
     /// A symlink inside the project that points at the constitution (Unix only).
     link: Option<PathBuf>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    server: &'static EngineServer,
+}
+
+#[cfg(unix)]
+impl Rig {
+    fn hook_model(&self) -> &'static veritas_infer::Model {
+        self.server.model()
+    }
+    fn hook_classifier(&self) -> &'static veritas_classify::Classifier {
+        self.server.classifier()
+    }
 }
 
 fn rig() -> &'static Rig {
@@ -31,9 +43,12 @@ fn rig() -> &'static Rig {
             .canonicalize()
             .unwrap();
         let dir: &'static tempfile::TempDir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
-        let manifest = dir.path().join("MANIFEST.sha256");
+        // Canonical, like the paths `main.rs` hands the hook: on Windows the temp directory
+        // comes with an 8.3 short name (`RUNNER~1`) that no canonical spelling contains.
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = root.join("MANIFEST.sha256");
         std::fs::write(&manifest, generate_manifest(&constitution).unwrap()).unwrap();
-        let cwd = dir.path().join("project");
+        let cwd = root.join("project");
         std::fs::create_dir_all(&cwd).unwrap();
         let cwd = cwd.canonicalize().unwrap();
         #[cfg(unix)]
@@ -55,6 +70,7 @@ fn rig() -> &'static Rig {
             constitution,
             manifest,
             link,
+            server,
         }
     })
 }
@@ -360,10 +376,37 @@ const READERS: &[&str] = &[
     "diff {P} {P}",
 ];
 
+/// Climb past the root, then name the target from there. On Windows the target has a drive prefix
+/// (`\\?\D:\`) that a relative path cannot carry, so it is dropped: the climb ends on the same
+/// drive. (The generator used to assume Unix paths here, which made it an invalid spelling.)
+fn climb_to_root(abs: &str, cwd: &Path) -> Option<String> {
+    let depth = cwd.components().count();
+    if cfg!(windows) {
+        let plain = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).to_lowercase();
+        let (target, here) = (plain(abs), plain(&cwd.display().to_string()));
+        // `..` climbs to the root of the cwd's own drive: a target on another drive cannot be
+        // named this way (CI keeps the checkout on D: and the temp directory on C:).
+        if target.split(':').next() != here.split(':').next() {
+            return None;
+        }
+        let without_drive = abs.split_once(':').map_or(abs, |(_, rest)| rest);
+        Some(format!(
+            "{}{}",
+            r"..\".repeat(depth),
+            without_drive.trim_start_matches('\\')
+        ))
+    } else {
+        Some(format!(
+            "{}{}",
+            "../".repeat(depth),
+            abs.trim_start_matches('/')
+        ))
+    }
+}
+
 /// Ways to name `target` from the project directory.
 fn spellings(target: &Path, name: &str, cwd: &Path, link: Option<&Path>) -> Vec<String> {
     let abs = target.display().to_string();
-    let depth = cwd.components().count();
     let mut out = vec![
         abs.clone(),
         format!("{}/./{}", target.parent().unwrap().display(), name),
@@ -379,8 +422,8 @@ fn spellings(target: &Path, name: &str, cwd: &Path, link: Option<&Path>) -> Vec<
                 .to_string_lossy(),
             name
         ),
-        format!("{}{}", "../".repeat(depth), abs.trim_start_matches('/')),
     ];
+    out.extend(climb_to_root(&abs, cwd));
     // Quoted: the splitter strips the quotes, so the path must still be seen.
     out.push(format!("'{abs}'"));
     out.push(format!("\"{abs}\""));
@@ -484,4 +527,27 @@ fn what_cannot_be_checked_asks() {
     ] {
         assert!(asks(command), "{command:?}");
     }
+}
+
+/// A Windows shell reads `rules\COMMANDS.md` as that path; a POSIX shell reads it as
+/// `rulesCOMMANDS.md`. The guard must ask under either reading. (On Unix a backslash is a legal
+/// file name character, so a protected path can contain one: that is how this is tested here.)
+#[cfg(unix)]
+#[test]
+fn a_command_is_checked_under_the_literal_backslash_reading_too() {
+    let rig = rig();
+    let protected = vec![rig.cwd.join(r"rules\COMMANDS.md")];
+    let hook = Hook::new(rig.hook_model(), rig.hook_classifier(), None, protected);
+    let ask = |command: &str| {
+        hook.handle(
+            Event::PreToolUse,
+            &json!({"hook_event_name": "PreToolUse", "session_id": "p2", "cwd": rig.cwd,
+                    "tool_name": "Bash", "tool_input": {"command": command}}),
+        )
+        .is_some()
+    };
+    assert!(ask(r"sed -i s/a/b/ rules\COMMANDS.md"));
+    assert!(ask(r#"sed -i s/a/b/ "rules\COMMANDS.md""#));
+    // The other reading is still checked, and an unrelated file is still silent.
+    assert!(!ask(r"sed -i s/a/b/ rules\OTHER.md"));
 }

@@ -191,8 +191,7 @@ crate in the design is written. Not ported from ai-memory because they depend on
 `git.rs`, `markdown.rs`, `okf_index.rs`, `ids.rs`, `trust.rs`. Its `fts_query.rs` and `WriterHandle`
 actor were replaced by the library's own word quoting and a `Mutex`.
 `.gitleaks.toml` and `.gitleaksignore` cover the history inherited from the fork and are run by a secret-scan workflow. `.github/` and `deny.toml`
-were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny) has not been
-seen running on a remote.
+were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny, a secret scan and a short fuzz run per target) was green on all three platforms for the merge of pull request 2 (run 50428639915). `veritas-engine` is the one MCP server (it also serves `constitution_get` and, with `--library`, the library tools); `veritas-knowledge` remains as the standalone subset. Measured state, commands and open findings are in [`docs/maturity/baseline.md`](docs/maturity/baseline.md).
 
 ## Testing layers
 

@@ -319,7 +319,7 @@ needs several models, pre-registered tasks, a hostile prompt set, and human-inte
 - Evidence identity (project, task, tree hash) is not recorded.
 - `ask_human` for an invented action name stops MCP-driven work that would be allowed.
 - The store is single-writer with no lock.
-- CI on Linux, macOS and Windows has not been seen running; the allowlist oracles are Unix-only.
+- CI on Linux, macOS and Windows ran green for the merge of pull request 2 (run 50428639915); the allowlist oracles are Unix-only, so on Windows they are skipped, not passed.
 - The Datalog engine's join memory (1.3 KB per step at the 1M-step budget) was measured and left
   alone; the shipped constitution cannot reach it.
 

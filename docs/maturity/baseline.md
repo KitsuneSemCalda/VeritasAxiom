@@ -1,0 +1,70 @@
+# Baseline and findings (2026-12-19)
+
+What was measured, with the command that measures it, and what is still unknown. Nothing here is a
+maturity grade: each line is a result or a gap.
+
+## Repository state
+
+- Branch `feat/shared-evidence`, one commit ahead of `origin/feat/shared-evidence`
+  (`04d1aecd7`, not pushed). Pull request 2 (this branch up to `9205875ff`) is merged into
+  `origin/main`; local `main` is 26 commits behind it. `dev` is a branch inherited from ai-memory.
+- The work of this session is uncommitted (about 25 files): see `git status`.
+- Not available on this machine: VeritaSkills, OmaMovie, GoDB, FoxynBSD (only VeritasAxiom and
+  VibeDevBox are under `~/Projects`). Codex 0.175.0 is installed and has `~/.codex/hooks.json`.
+- The Capability Discovery and Capability Registry named in later missions do not exist in the
+  repository. `decide` results are not persisted anywhere, so there is no decision history to draw.
+
+## Reproducible baseline
+
+| Check | Command | Result |
+|---|---|---|
+| format, lint | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (pinned 1.95) | clean |
+| tests | `cargo test --workspace --no-fail-fast` | 776 passed, 0 failed, 64 suites |
+| dependencies | `cargo deny check` | advisories, bans, licenses, sources ok |
+| secrets | `gitleaks detect --config .gitleaks.toml` | no leaks in 5630 commits |
+| fuzz | `cargo +nightly fuzz run <t> -- -max_total_time=45` for 8 targets | no crash |
+| matrix | `veritas-engine --check` | 40 cells, no violations |
+| remote CI | run 50428639915 (merge of PR 2) | green on Linux, macOS, Windows; fuzz green for 8 targets |
+
+Not measured: Windows and macOS for the changes made after that run; the `--eval` accuracy against
+an independent labeling; any comparison with and without VeritasAxiom beyond `eval/trial`.
+
+## Test quality (mutation testing, `cargo-mutants`)
+
+Counting tests says little: the commit that added `tests/{unit,integration,e2e}.rs` to every
+library crate added 4661 lines. Mutation testing asks whether they detect a changed program.
+
+- `veritas-proof` (the independent checker): 52 mutants, 47 caught, 3 unviable, **2 survived**
+  (constant and wildcard matching in `unify`). Two tests were added; a rerun of the 7 `unify`
+  mutants gives 7 caught.
+- `veritas-infer`: run in progress when this was written; 9 survivors so far, all in
+  `Program::join` (the memory bound added in `04d1aecd7`: the `max_steps / 8` comparison and the
+  `&&` and `!` around it). That bound is therefore tested weakly. Final count not yet recorded.
+- Other crates: not run.
+
+## Findings
+
+1. **Negation made a kept conclusion outlive its cause (fixed).** A conclusion derived with
+   `not blocked(X)` recorded only its positive premises, so after `blocked(a)` became supported it
+   stayed `valid`. Reproduced first (`inference_e2e::a_conclusion_that_rested_on_an_absence_...`
+   failed), then `derive::revalidate` re-runs the rules over what is admissible and makes stale what
+   no longer follows, through the existing `truth_maintenance` step. Also covered: an alternative
+   derivation keeps the conclusion; the loss survives a restart and reaches an agent-written
+   justification that rested on it; withdrawing the blocker lets it be derived and trusted again
+   (this needed `derive` to make a stale conclusion current again). Removing the call makes two of
+   the four tests fail.
+2. **Stale documentation (fixed).** `AGENTS.md` and `closed-matrix.md` said CI had never been seen
+   running; it has, green on three platforms.
+3. **A flaky test (fixed).** `hook_attack::a_missing_or_broken_manifest_makes_the_hook_ask` failed
+   28 of 360 runs under load on the original tree: the hook refuses before reading stdin and the
+   test unwrapped the broken pipe. It now tolerates only that error: 0 of 360.
+4. **Classifier below its own thresholds.** `eval/classifier-examples.jsonl`: skill 73.3%, risk
+   76.7%, 1 underestimate. See `evaluation.md`.
+
+## Open, in the order they block other work
+
+1. Persist decisions (needed by any decision view, audit or timeline).
+2. Capability model for commands, replacing the static list for unknown tools.
+3. Codex hook payloads: the engine reads Claude Code's; Codex's has not been captured.
+4. Weak boundary tests in `Program::join`.
+5. Mutation runs for `veritas-calc`, `veritas-classify`, `veritas-library`, `veritas-engine`.

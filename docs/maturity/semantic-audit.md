@@ -17,6 +17,15 @@ checked in both directions: red without the guard, green with it.
 The negation defect (a conclusion resting on `not p(X)` survived `p(a)`) was confirmed and fixed
 earlier; see `412bde9e7`.
 
+## Open by decision: evidence the server cannot judge
+
+Whether a free document or note is relevant to a claim is not decidable by code. An agent can reach
+`supported` (never `verified`) citing evidence it declared, and the constitution lets `supported`
+claims be premises (`premise_admissible`). The operator chose to record the link without
+restricting it (H6): `state` lists `evidence_links`, each cited evidence with its origin and
+whether the server checked it (`computed`, `observed`) or the agent only declared it. The risk
+remains until the operator decides whether agent-linked support may feed derivations.
+
 ## Consequences to know about
 
 - Stores written before this change have no `engine` flag. Their derived conclusions read as agent

@@ -654,7 +654,34 @@ fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Jso
         .iter()
         .filter(|c| c.a == entity || c.b == entity)
         .collect();
+    // Each evidence cited on the way to `supported` or `verified`, with who made the link. The
+    // server checked its relevance only when it computed or observed the evidence itself; what an
+    // agent cited is a declared association and stays labelled so.
+    let evidence_links: Vec<Json> = store
+        .ledger
+        .history(entity)
+        .filter(|r| {
+            r.request.axis == "verification"
+                && matches!(r.request.to.as_str(), "supported" | "verified")
+        })
+        .flat_map(|r| {
+            r.request.evidence.iter().map(|id| {
+                let checked = r.request.origin != "agent_declared";
+                json!({
+                    "evidence": id,
+                    "seq": r.seq,
+                    "origin": r.request.origin,
+                    "relevance": if checked {
+                        "checked by the server"
+                    } else {
+                        "declared by the agent, not checked"
+                    },
+                })
+            })
+        })
+        .collect();
     json!({
+        "evidence_links": evidence_links,
         "entity": entity,
         "kind": store.graph.kind_of(entity),
         "statement": store.graph.statement_of(entity),

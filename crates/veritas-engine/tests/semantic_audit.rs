@@ -208,3 +208,39 @@ fn an_agent_declared_axiom_is_not_a_premise() {
         "an axiom an agent declared is a premise of derivations: {listed}"
     );
 }
+
+/// H6. What an agent cited stays distinguishable from what the server computed or observed: `state`
+/// lists each cited evidence with whether its relevance was checked or only declared.
+#[test]
+fn state_tells_checked_links_from_links_only_the_agent_declared() {
+    let site = Site::new();
+    let mut server = site.server();
+    claim_supported(&mut server, "agent-claim", "changed(a)");
+    declare(
+        &mut server,
+        "sum",
+        "claim",
+        Some("calc(\"decimal.add\", \"2 2\", \"4\")"),
+    );
+    ok(
+        &mut server,
+        json!({"op": "calculate", "entity": "sum", "function": "decimal.add",
+               "calc_args": ["2", "2"], "expect": ["4"]}),
+    );
+    let links = |server: &mut Server, entity: &str| {
+        ok(server, json!({"op": "state", "entity": entity}))["evidence_links"].clone()
+    };
+    let agent = links(&mut server, "agent-claim");
+    assert_eq!(agent[0]["evidence"], "ev-agent-claim", "{agent}");
+    assert_eq!(agent[0]["origin"], "agent_declared", "{agent}");
+    assert_eq!(
+        agent[0]["relevance"], "declared by the agent, not checked",
+        "{agent}"
+    );
+    let computed = links(&mut server, "sum");
+    assert_eq!(computed[0]["origin"], "computed", "{computed}");
+    assert_eq!(
+        computed[0]["relevance"], "checked by the server",
+        "{computed}"
+    );
+}

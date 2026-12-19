@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+
+- `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
+  the existing operations and keep every guard of them; each answers with the result, why, the
+  evidence used, what was affected, what it does not establish, what is owed and what to do next.
+  `assert` states only claims and hypotheses; `support` checks all the evidence before it records
+  anything; an agent still never reaches `verified`.
+- `knowledge state` returns `evidence_links`: each evidence cited toward support, its origin and
+  whether the server checked it or only the agent declared it.
+- `decide` takes an optional `question`; research counts only for the question it was recorded for.
 - `veritas-engine` is now the one MCP server: it also serves `constitution_get` and, with
   `--library <dir> [--author <name>]`, `library_query`, `skill_get` and `library_write` (the library
   tools answer "start the server with --library" without it). `veritas-knowledge` still works alone.
@@ -24,6 +33,14 @@
   translation; not run on Windows.
 
 ### Fixed
+
+- A calculation supports only the claim that states what it computed (`calc("function", "args",
+  "result")`), and an observation only the claim `observed("check")`; neither can support a claim
+  about something else.
+- A justification can no longer pass as the engine's by naming its rule: the origin is a field the
+  server sets. A cited evidence must be declared, an axiom an agent declared is not a premise, and an
+  agent's conflict no longer contradicts what the server computed or observed. Stores written before
+  this need `derive` run again. See `docs/maturity/semantic-audit.md`.
 - Hook: a write reached through `cd dir && ...` (a relative path under the new directory), a
   `$VAR`/`$PWD`/`~` path, or a write after a `cd` the hook cannot resolve (`cd`, `cd -`, `cd $X`)
   was not compared with the protected constitution and manifest paths. Each is now read under the

@@ -21,7 +21,8 @@ const LIST_SHOWN: usize = 100;
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct KnowledgeArgs {
     /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict`, `maintain`,
-    /// `premises`, `derive`, `observe` or `calculate`.
+    /// `premises`, `derive`, `observe`, `calculate`, or by intent `assert`, `support`, `challenge`
+    /// and `explain`.
     pub op: String,
     /// The entity, for `state`, `what_if`, `step` and `declare`.
     #[serde(default)]
@@ -80,13 +81,17 @@ pub struct KnowledgeArgs {
     pub query: Option<String>,
 }
 
-fn need<'a>(value: &'a Option<String>, name: &str, op: &str) -> Result<&'a str, McpError> {
+pub(crate) fn need<'a>(
+    value: &'a Option<String>,
+    name: &str,
+    op: &str,
+) -> Result<&'a str, McpError> {
     value
         .as_deref()
         .ok_or_else(|| McpError::invalid_params(format!("`{op}` needs `{name}`"), None))
 }
 
-fn refuse(message: impl Into<String>) -> McpError {
+pub(crate) fn refuse(message: impl Into<String>) -> McpError {
     McpError::invalid_params(message.into(), None)
 }
 
@@ -136,6 +141,13 @@ impl EngineServer {
     }
 
     pub(crate) fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
+        // The intent operations are made of the ones below and call back into this function.
+        if matches!(
+            args.op.as_str(),
+            "assert" | "support" | "challenge" | "explain"
+        ) {
+            return self.intent(args);
+        }
         let model = self.model();
         let mut store = self
             .store
@@ -274,7 +286,7 @@ impl EngineServer {
             "observe" => self.observe_check(args, &mut store),
             "calculate" => self.calculate_claim(args, &mut store),
             other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe or calculate"
+                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe, calculate, assert, support, challenge or explain"
             ))),
         }
     }

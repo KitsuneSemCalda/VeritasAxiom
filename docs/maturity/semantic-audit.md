@@ -57,6 +57,16 @@ standing value (for example `settled`) declared in `EPISTEMIC.md`, with its step
 Also open: a conflict carries no reason and no scope, there is no way to withdraw a conflict, and
 no resolution by context or by refining a hypothesis.
 
+## Intent operations
+
+`assert`, `support`, `challenge` and `explain` (`src/intent.rs`) are compositions of the primitives
+and call back through the same entry, so no guard is bypassed. Checked: a kind an agent has no
+authority to state is refused and declares nothing; a refused `support` leaves no record; no intent
+reaches `verified`; `explain` writes nothing and calls the unknown unknown. Not built: `question`,
+`hypothesize` (use `assert` with kind `hypothesis`), `investigate`, `derive`, `verify`, `resolve`,
+`revalidate` and `decide` by intent. `derive`, `what_if` and `decide` already exist as primitives
+or tools.
+
 ## Not examined yet
 
 Relations between evidence and proposition beyond calculations (`supports`,

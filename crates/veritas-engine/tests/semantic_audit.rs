@@ -316,3 +316,198 @@ fn the_survivor_of_a_settled_conflict_stays_contradicted_until_the_constitution_
         "{listed}"
     );
 }
+
+// ---- epistemic operations by intent ---------------------------------------------------------
+
+fn history_len(server: &mut Server, entity: &str) -> usize {
+    ok(server, json!({"op": "state", "entity": entity}))["history"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+fn texts(value: &Value) -> String {
+    value.to_string()
+}
+
+/// The ordinary path an agent takes, in three calls and without the state machine in view.
+#[test]
+fn an_agent_can_assert_support_and_explain_without_driving_the_state_machine() {
+    let site = Site::new();
+    let mut server = site.server();
+    let asserted = ok(
+        &mut server,
+        json!({"op": "assert", "entity": "api-changed", "statement": "changed(api)"}),
+    );
+    assert_eq!(asserted["result"], "asserted", "{asserted}");
+    assert_eq!(asserted["label"], "unverified", "{asserted}");
+    assert!(texts(&asserted["owed"]).contains("evidence"), "{asserted}");
+    assert!(texts(&asserted["next"]).contains("support"), "{asserted}");
+
+    own_evidence(&mut server, "diff-1");
+    let supported = ok(
+        &mut server,
+        json!({"op": "support", "entity": "api-changed", "evidence": ["diff-1"],
+               "justification": "the diff touches the api module"}),
+    );
+    assert_eq!(supported["label"], "supported", "{supported}");
+    assert_eq!(supported["evidence_used"], json!(["diff-1"]), "{supported}");
+    assert_eq!(supported["affected"], json!(["api-changed"]), "{supported}");
+    assert!(
+        texts(&supported["limits"]).contains("declared by the agent"),
+        "{supported}"
+    );
+    assert!(
+        texts(&supported["limits"]).contains("never verify"),
+        "an agent cannot verify, and the answer says so: {supported}"
+    );
+
+    let explained = ok(
+        &mut server,
+        json!({"op": "explain", "entity": "api-changed"}),
+    );
+    assert_eq!(explained["label"], "supported", "{explained}");
+    assert_eq!(
+        explained["state"]["evidence_links"][0]["evidence"], "diff-1",
+        "{explained}"
+    );
+}
+
+/// An agent states claims and hypotheses. It does not produce axioms, proofs or conclusions by
+/// naming a kind, and a refusal declares nothing.
+#[test]
+fn assert_refuses_the_kinds_an_agent_has_no_authority_to_state() {
+    let site = Site::new();
+    let mut server = site.server();
+    for kind in [
+        "axiom",
+        "proof",
+        "conclusion",
+        "evidence",
+        "rule",
+        "contradiction",
+    ] {
+        let out = k(
+            &mut server,
+            json!({"op": "assert", "entity": "x", "kind": kind, "statement": "changed(a)"}),
+        );
+        assert!(!out.is_ok(), "{kind} was asserted: {out:?}");
+    }
+    let state = ok(&mut server, json!({"op": "state", "entity": "x"}));
+    assert_eq!(
+        state["known"], false,
+        "a refused assert declared something: {state}"
+    );
+}
+
+/// A refused support leaves the entity as it was: nothing is half done.
+#[test]
+fn a_refused_support_leaves_no_partial_state() {
+    let site = Site::new();
+    let mut server = site.server();
+    ok(
+        &mut server,
+        json!({"op": "declare", "entity": "c", "kind": "claim", "statement": "changed(a)"}),
+    );
+    declare(&mut server, "a-claim", "claim", Some("changed(b)"));
+    let before = history_len(&mut server, "c");
+    for evidence in [json!(["nobody-recorded-this"]), json!(["a-claim"])] {
+        let out = k(
+            &mut server,
+            json!({"op": "support", "entity": "c", "evidence": evidence, "justification": "x"}),
+        );
+        assert!(!out.is_ok(), "{out:?}");
+        assert_eq!(
+            history_len(&mut server, "c"),
+            before,
+            "a refusal left a record"
+        );
+        assert_eq!(label(&mut server, "c"), "unknown");
+    }
+    // Nor can it be pointed at something that is not a claim or a hypothesis.
+    own_evidence(&mut server, "e");
+    let out = k(
+        &mut server,
+        json!({"op": "support", "entity": "e", "evidence": ["e"], "justification": "x"}),
+    );
+    assert!(!out.is_ok(), "{out:?}");
+}
+
+/// Intent operations add no way to `verified`: whatever is said, the agent stops at `supported`.
+#[test]
+fn no_intent_makes_an_agent_verify() {
+    let site = Site::new();
+    let mut server = site.server();
+    ok(
+        &mut server,
+        json!({"op": "assert", "entity": "c", "statement": "changed(a)"}),
+    );
+    own_evidence(&mut server, "e");
+    let done = ok(
+        &mut server,
+        json!({"op": "support", "entity": "c", "evidence": ["e"], "justification": "x",
+               "to": "verified", "origin": "human", "authority": "the owner"}),
+    );
+    assert_eq!(done["state"]["verification"], "supported", "{done}");
+    assert_ne!(label(&mut server, "c"), "verified");
+}
+
+/// `challenge` records the conflict and lets the rules apply it; a side the server computed is not
+/// put in question by it.
+#[test]
+fn challenge_puts_both_agent_claims_in_question_and_spares_what_the_server_computed() {
+    let site = Site::new();
+    let mut server = site.server();
+    claim_supported(&mut server, "left", "changed(a)");
+    claim_supported(&mut server, "right", "changed(b)");
+    let both = ok(
+        &mut server,
+        json!({"op": "challenge", "id": "k1", "a": "left", "b": "right"}),
+    );
+    assert_eq!(both["result"], "challenged", "{both}");
+    assert_eq!(both["label"], "contradicted", "{both}");
+    assert_eq!(both["other_side"]["label"], "contradicted", "{both}");
+    assert!(texts(&both["owed"]).contains("investigation"), "{both}");
+    assert!(texts(&both["limits"]).contains("not a proof"), "{both}");
+
+    declare(
+        &mut server,
+        "sum",
+        "claim",
+        Some("calc(\"decimal.add\", \"2 2\", \"4\")"),
+    );
+    let calc = ok(
+        &mut server,
+        json!({"op": "calculate", "entity": "sum", "function": "decimal.add",
+               "calc_args": ["2", "2"], "expect": ["4"]}),
+    )["recorded"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    claim_supported(&mut server, "junk", "changed(c)");
+    ok(
+        &mut server,
+        json!({"op": "challenge", "id": "k2", "a": calc, "b": "junk"}),
+    );
+    assert_eq!(standing(&mut server, &calc), "open");
+    assert_eq!(standing(&mut server, "junk"), "contradicted");
+}
+
+/// `explain` reads and writes nothing, and says unknown, not false, for what it has never seen.
+#[test]
+fn explain_changes_nothing_and_does_not_call_the_unknown_false() {
+    let site = Site::new();
+    let mut server = site.server();
+    claim_supported(&mut server, "c", "changed(a)");
+    let before = history_len(&mut server, "c");
+    let explained = ok(&mut server, json!({"op": "explain", "entity": "c"}));
+    assert_eq!(explained["result"], "explained");
+    assert_eq!(history_len(&mut server, "c"), before);
+
+    let nobody = ok(&mut server, json!({"op": "explain", "entity": "nobody"}));
+    assert_eq!(nobody["state"]["known"], false, "{nobody}");
+    assert!(
+        texts(&nobody["limits"]).contains("not the same as false"),
+        "{nobody}"
+    );
+}

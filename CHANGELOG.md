@@ -4,6 +4,11 @@
 
 ### Added
 
+- `--scan`, `--inspect <program>` and `--capabilities`: discover the programs on the `PATH` and what
+  they say about themselves. A program is run, for its `--help`, only in a bubblewrap sandbox with no
+  network, no home directory and limits on time and output, and not at all where there is none; the
+  registry is information and grants nothing. See `docs/design/capability-discovery.md`.
+
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the
   evidence used, what was affected, what it does not establish, what is owed and what to do next.

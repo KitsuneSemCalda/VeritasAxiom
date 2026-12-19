@@ -32,12 +32,15 @@ struct Args {
     print_config: bool,
     apply: Option<PathBuf>,
     doctor: Option<PathBuf>,
+    scan: bool,
+    capabilities: bool,
+    inspect: Option<String>,
     library: Option<PathBuf>,
     author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -53,6 +56,9 @@ fn parse_args() -> Result<Args, String> {
     let mut print_config = false;
     let mut apply = None;
     let mut doctor = None;
+    let mut scan = false;
+    let mut capabilities = false;
+    let mut inspect = None;
     let mut library = None;
     let mut author = None;
     let mut no_state = false;
@@ -70,6 +76,14 @@ fn parse_args() -> Result<Args, String> {
             print_config = true;
             continue;
         }
+        if flag == "--scan" {
+            scan = true;
+            continue;
+        }
+        if flag == "--capabilities" {
+            capabilities = true;
+            continue;
+        }
         if flag == "--no-state" {
             no_state = true;
             continue;
@@ -83,6 +97,7 @@ fn parse_args() -> Result<Args, String> {
             "--eval" => eval = Some(PathBuf::from(value)),
             "--apply" => apply = Some(PathBuf::from(value)),
             "--doctor" => doctor = Some(PathBuf::from(value)),
+            "--inspect" => inspect = Some(value),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
             "--state" => state = Some(PathBuf::from(value)),
@@ -102,6 +117,9 @@ fn parse_args() -> Result<Args, String> {
         print_config,
         apply.is_some(),
         doctor.is_some(),
+        scan,
+        capabilities,
+        inspect.is_some(),
     ]
     .iter()
     .filter(|on| **on)
@@ -109,7 +127,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply` and `--doctor` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -139,6 +157,9 @@ fn parse_args() -> Result<Args, String> {
             print_config,
             apply,
             doctor,
+            scan,
+            capabilities,
+            inspect,
             library,
             author: author.unwrap_or_else(|| "agent".to_owned()),
         }),
@@ -222,6 +243,81 @@ fn run_hook(
         println!("{answer}");
     }
     ExitCode::SUCCESS
+}
+
+/// `--scan`, `--capabilities` and `--inspect`: what programs are on this machine and what they say
+/// about themselves. Nothing here changes a decision: the registry is information, and a program
+/// is only run, to read its help, inside a sandbox (and never when there is none).
+fn run_capabilities(args: &Args) -> ExitCode {
+    use veritas_engine::capability::{Registry, Sandbox, inventory, probe};
+    let fail = |message: String| {
+        eprintln!("veritas-engine: {message}");
+        ExitCode::from(1)
+    };
+    let Some(dir) = args.state.as_deref() else {
+        return fail(
+            "the capability registry lives in the state directory; do not use --no-state".into(),
+        );
+    };
+    let mut registry = match Registry::open(dir) {
+        Ok(registry) => registry,
+        Err(error) => return fail(error),
+    };
+    let found = inventory(&std::env::var_os("PATH").unwrap_or_default());
+    let print = |value: serde_json::Value| {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+        ExitCode::SUCCESS
+    };
+    if args.scan {
+        let unprofiled: Vec<&str> = found
+            .iter()
+            .filter(|f| registry.get(&f.name).is_none())
+            .map(|f| f.name.as_str())
+            .collect();
+        let stale: Vec<&str> = found
+            .iter()
+            .filter(|f| registry.get(&f.name).is_some() && !registry.is_current(f))
+            .map(|f| f.name.as_str())
+            .collect();
+        return print(serde_json::json!({
+            "on_path": found.len(),
+            "profiled": found.len() - unprofiled.len(),
+            "not_profiled": unprofiled.len(),
+            "changed_since_profiled": stale,
+            "not_profiled_names": unprofiled.iter().take(200).collect::<Vec<_>>(),
+            "ran_nothing": true,
+        }));
+    }
+    if let Some(name) = &args.inspect {
+        let Some(program) = found.iter().find(|f| &f.name == name) else {
+            return fail(format!("`{name}` is not an executable on the PATH"));
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let sandbox = match Sandbox::detect(home) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return fail(format!("{name} was not run: {why}")),
+        };
+        return match probe(program, &sandbox) {
+            Ok(profile) => match registry.put(profile.clone()) {
+                Ok(()) => print(serde_json::to_value(&profile).unwrap_or_default()),
+                Err(error) => fail(error),
+            },
+            Err(error) => fail(format!("{name}: {error}")),
+        };
+    }
+    print(serde_json::json!({
+        "profiles": registry.all().map(|p| serde_json::json!({
+            "name": p.name,
+            "path": p.path,
+            "subcommands": p.subcommands.len(),
+            "flags": p.flags.len(),
+            "suspected": p.suspected,
+            "authority": p.authority,
+        })).collect::<Vec<_>>(),
+    }))
 }
 
 /// Print the Claude Code configuration for this constitution, or merge the hooks into a settings
@@ -371,6 +467,9 @@ async fn main() -> ExitCode {
     };
     if args.print_config || args.apply.is_some() || args.doctor.is_some() {
         return run_install(&args);
+    }
+    if args.scan || args.capabilities || args.inspect.is_some() {
+        return run_capabilities(&args);
     }
     let server = match EngineServer::new(model) {
         Ok(server) => server,

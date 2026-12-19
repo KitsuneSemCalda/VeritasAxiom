@@ -8,6 +8,7 @@
 //! For now the engine loads the constitution itself with the same manifest verification as
 //! `veritas-knowledge`, rather than asking that server over MCP.
 
+pub mod capability;
 mod decide;
 mod derive;
 mod epistemic;

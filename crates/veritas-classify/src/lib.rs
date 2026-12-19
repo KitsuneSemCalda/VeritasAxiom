@@ -21,6 +21,7 @@
 //! This is a keyword matcher, so wording that avoids every keyword is not caught. It must not be
 //! the only thing that authorizes a destructive action (see the design doc). No IO.
 
+mod compose;
 mod eval;
 
 use std::collections::BTreeSet;
@@ -29,6 +30,7 @@ use std::fmt;
 use thiserror::Error;
 use veritas_infer::{Model, Value};
 
+pub use compose::{Plan, Request, Rules, Selected, compose};
 pub use eval::{Example, Mismatch, Report, Thresholds, Verdict, evaluate, parse_examples};
 
 /// Longest text accepted, in bytes.

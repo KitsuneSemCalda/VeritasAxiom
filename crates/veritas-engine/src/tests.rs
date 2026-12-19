@@ -240,6 +240,8 @@ async fn routed(request: &str) -> Json {
     let result = server
         .route(Parameters(RouteArgs {
             text: request.into(),
+            include: Vec::new(),
+            exclude: Vec::new(),
         }))
         .await
         .unwrap();

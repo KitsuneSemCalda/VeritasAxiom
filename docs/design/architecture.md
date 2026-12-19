@@ -247,3 +247,31 @@ reused and add the `veritas-*` crates. Git history keeps the removed code.
 ## Open questions
 
 None at the moment.
+
+## Compositional skill routing
+
+`route` used to return at most one skill: the one with the most keyword hits. It now also returns a
+`plan` when the server has a skill library (`--skills <dir>`, each `<name>/SKILL.md`, the standard
+layout with no extra fields).
+
+- The lexical classifier is one signal among several: the request's words, the top-level file names
+  of the project (`skill_marker`), the risk, what the caller includes or excludes, and what the
+  constitution requires (`skill_required_at_risk`).
+- Composition rules are constitution facts (`constitution/SKILL_COMPOSITION.md`): `skill_requires`
+  (prerequisites, placed first), `skill_conflicts` (never both; the stronger signal stays),
+  `skill_required_at_risk` (cannot be excluded at that risk), `skill_marker`, `skill_budget`.
+  They are operator-owned and covered by the manifest. A cycle of prerequisites is refused at load.
+- `veritas_classify::compose` is pure: the same input gives the same plan, the order of the
+  include, exclude and marker lists does not matter, and every skill comes with why it is in or out.
+- The engine reads the skill text (cut at 32 KiB per skill, total under the budget), returns it with
+  its sha256, and never follows a link. The library directory is a protected path for the hooks
+  like the constitution. A skill missing from the library is reported as unmet, never ignored.
+- VeritaSkills stays a library. It carries no orchestration: which skills relate how lives here.
+  The skill names in the constitution are provisional and have to match the library's directory names.
+- Skills are methodology. The answer says so, and a skill's text is not evidence and cannot lift a
+  claim: nothing in this path writes to the knowledge store.
+
+Limits: relations are between names only (no "skill A applies to language B" beyond file-name
+markers); markers read file names at the project root, not its contents; intent is still words, so
+a request that avoids every keyword gets no skill from the text, only from the project, the risk or
+an explicit `include`. Selection quality against real tasks is not measured yet (Phase 7).

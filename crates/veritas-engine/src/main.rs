@@ -25,6 +25,7 @@ struct Args {
     eval: Option<PathBuf>,
     hook: Option<Event>,
     state: Option<PathBuf>,
+    skills: Option<PathBuf>,
     epistemic: Option<PathBuf>,
     check: bool,
     attest: bool,
@@ -32,7 +33,7 @@ struct Args {
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
 [--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
-[--state <dir> | --no-state]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
+[--state <dir> | --no-state] [--skills <dir>]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -40,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
     let mut eval = None;
     let mut hook = None;
     let mut state = None;
+    let mut skills = None;
     let mut epistemic = None;
     let mut check = false;
     let mut attest = false;
@@ -66,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
             "--state" => state = Some(PathBuf::from(value)),
+            "--skills" => skills = Some(PathBuf::from(value)),
             "--epistemic" => epistemic = Some(PathBuf::from(value)),
             "--hook" => {
                 hook = Some(Event::parse(&value).ok_or_else(|| format!("unknown hook `{value}`"))?);
@@ -97,6 +100,7 @@ fn parse_args() -> Result<Args, String> {
             eval,
             hook,
             state,
+            skills,
             epistemic,
             check,
             attest,
@@ -160,6 +164,8 @@ fn run_hook(
             let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
             // The evidence files are the hook's to write: an agent that could append to them
             // could forge an observation.
+            protected.extend(args.skills.iter().cloned());
+            protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
             protected.extend(args.state.iter().cloned());
             protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
             protected.extend(args.constitution.canonicalize());
@@ -290,6 +296,18 @@ async fn main() -> ExitCode {
     }
     // What the hooks observed is shared with this server only through the harness's own signals:
     // the session id in the process environment and the working directory it was started in.
+    let server = match args.skills.clone() {
+        Some(dir) => {
+            if !dir.is_dir() {
+                return refuse(
+                    &args,
+                    &format!("--skills {} is not a directory", dir.display()),
+                );
+            }
+            server.with_skills(dir, std::env::current_dir().unwrap_or_default())
+        }
+        None => server,
+    };
     let server = if let Some(state) = args.state.clone() {
         server.with_evidence(EvidenceContext {
             state: Some(state),

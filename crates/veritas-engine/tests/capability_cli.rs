@@ -42,6 +42,7 @@ impl Site {
         let path = self.bin.path().join(name);
         std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
         path
     }
 
@@ -59,7 +60,18 @@ impl Site {
 /// Control: run by hand, a program that touches a marker leaves it. Without this a marker that is
 /// never found could mean the program was kept from running or that it could never have written.
 fn assert_would_leave_marker(program: &Path, marker: &Path) {
-    Command::new(program).arg("--help").status().unwrap();
+    // "Text file busy" is another test's fork holding the file open for a moment: wait and retry.
+    for _ in 0..50 {
+        match Command::new(program).arg("--help").status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => {
+                other.unwrap();
+                break;
+            }
+        }
+    }
     assert!(
         marker.exists(),
         "the control program does not leave its marker"
@@ -72,6 +84,7 @@ fn json(out: &Output) -> serde_json::Value {
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
+const HELP_WITH_PURGE: &str = "usage: demo <command>\n\nCommands:\n  build  compile\n  remove  delete\n  purge  remove everything\n\nOptions:\n  --force  anyway\n";
 const HELP: &str = "usage: demo <command>\n\nCommands:\n  build  compile\n  remove  delete\n\nOptions:\n  --force  anyway\n";
 
 #[test]
@@ -232,4 +245,173 @@ fn a_damaged_registry_is_refused_not_trusted() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("authority none"));
     let _ = Path::new("");
+}
+
+fn helps(site: &Site, name: &str, help: &str) -> PathBuf {
+    site.program(name, &format!("cat <<'EOF'\n{help}EOF"))
+}
+
+/// Profile `name` with the real binary. `false` means this machine has no usable sandbox (the
+/// only reason a test may stop here); anything else that goes wrong fails the test.
+fn inspected(site: &Site, name: &str) -> bool {
+    let out = site.run(&["--inspect", name]);
+    if out.status.success() {
+        return true;
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let unavailable = [
+        "is not installed",
+        "only Linux",
+        "Operation not permitted",
+        "Permission denied",
+        "uid map",
+    ]
+    .iter()
+    .any(|why| stderr.contains(why));
+    assert!(unavailable && stderr.contains("was not run"), "{stderr}");
+    eprintln!("REFRESH: skipped, {stderr}");
+    false
+}
+
+fn names(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn refresh_reads_again_only_what_changed_and_says_what_is_gone() {
+    let site = site();
+    helps(&site, "demo", HELP);
+    helps(&site, "steady", HELP);
+    let gone = helps(&site, "gone", HELP);
+    if !(inspected(&site, "demo") && inspected(&site, "steady") && inspected(&site, "gone")) {
+        return;
+    }
+    std::fs::remove_file(gone).unwrap();
+    helps(&site, "demo", HELP_WITH_PURGE);
+    let out = site.run(&["--refresh"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json(&out);
+    assert_eq!(names(&report["refreshed"]), ["demo"], "{report}");
+    assert_eq!(report["unchanged"], 1, "{report}");
+    assert_eq!(names(&report["missing"]), ["gone"], "{report}");
+    assert!(report["failed"].as_array().unwrap().is_empty(), "{report}");
+    // The new profile knows the new word, and is again about the file on the PATH.
+    let listed = json(&site.run(&["--capabilities"]));
+    let demo = listed["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "demo")
+        .unwrap();
+    assert!(demo["suspected"].to_string().contains("purge"), "{demo}");
+    assert_eq!(demo["authority"], "none");
+    let scan = json(&site.run(&["--scan"]));
+    assert!(
+        scan["changed_since_profiled"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{scan}"
+    );
+    // A second run has nothing to do.
+    let again = json(&site.run(&["--refresh"]));
+    assert!(again["refreshed"].as_array().unwrap().is_empty(), "{again}");
+}
+
+#[test]
+fn refresh_never_profiles_a_program_nobody_named() {
+    let site = site();
+    helps(&site, "demo", HELP);
+    if !inspected(&site, "demo") {
+        return;
+    }
+    let marker = site.state.path().join("ran");
+    let fresh = site.program(
+        "fresh",
+        &format!("/usr/bin/touch {}\necho usage: fresh", marker.display()),
+    );
+    assert_would_leave_marker(&fresh, &marker);
+    let out = site.run(&["--refresh"]);
+    assert!(out.status.success());
+    assert!(
+        !marker.exists(),
+        "refresh ran a program that had no profile"
+    );
+    let listed = json(&site.run(&["--capabilities"]));
+    assert!(
+        !listed["profiles"].to_string().contains("fresh"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn a_program_that_cannot_be_read_again_keeps_its_old_profile_and_stays_marked_changed() {
+    let site = site();
+    helps(&site, "demo", HELP);
+    if !inspected(&site, "demo") {
+        return;
+    }
+    site.program("demo", "exit 0");
+    let report = json(&site.run(&["--refresh"]));
+    assert!(
+        report["refreshed"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    assert_eq!(report["failed"][0][0], "demo", "{report}");
+    let listed = json(&site.run(&["--capabilities"]));
+    assert_eq!(listed["profiles"].as_array().unwrap().len(), 1, "{listed}");
+    let scan = json(&site.run(&["--scan"]));
+    assert_eq!(names(&scan["changed_since_profiled"]), ["demo"], "{scan}");
+}
+
+#[test]
+fn one_refresh_reads_a_bounded_number_of_programs() {
+    let site = site();
+    let all: Vec<String> = (0..27).map(|n| format!("tool{n:02}")).collect();
+    for name in &all {
+        helps(&site, name, HELP);
+    }
+    if !inspected(&site, &all[0]) {
+        return;
+    }
+    for name in &all[1..] {
+        assert!(inspected(&site, name));
+    }
+    for name in &all {
+        helps(&site, name, HELP_WITH_PURGE);
+    }
+    let first = json(&site.run(&["--refresh"]));
+    assert_eq!(first["refreshed"].as_array().unwrap().len(), 25, "{first}");
+    assert_eq!(
+        first["left_for_next_run"].as_array().unwrap().len(),
+        2,
+        "{first}"
+    );
+    let second = json(&site.run(&["--refresh"]));
+    assert_eq!(second["refreshed"].as_array().unwrap().len(), 2, "{second}");
+    assert!(second["left_for_next_run"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn refresh_cannot_be_combined_and_needs_the_state_directory() {
+    let site = site();
+    let out = site.run(&["--refresh", "--scan"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot be combined"));
+    let out = Command::new(EXE)
+        .args(&site.base)
+        .args(["--no-state", "--refresh"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("state"));
 }

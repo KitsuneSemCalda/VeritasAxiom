@@ -36,13 +36,14 @@ struct Args {
     capabilities: bool,
     promotions: bool,
     explain: Option<String>,
+    refresh: bool,
     inspect: Option<String>,
     library: Option<PathBuf>,
     author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -60,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
     let mut doctor = None;
     let mut scan = false;
     let mut promotions = false;
+    let mut refresh = false;
     let mut explain: Option<String> = None;
     let mut capabilities = false;
     let mut inspect = None;
@@ -89,6 +91,10 @@ fn parse_args() -> Result<Args, String> {
                 args.next()
                     .ok_or_else(|| "`--explain` needs a command line".to_owned())?,
             );
+            continue;
+        }
+        if flag == "--refresh" {
+            refresh = true;
             continue;
         }
         if flag == "--promotions" {
@@ -136,6 +142,7 @@ fn parse_args() -> Result<Args, String> {
         capabilities,
         promotions,
         explain.is_some(),
+        refresh,
         inspect.is_some(),
     ]
     .iter()
@@ -144,7 +151,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -178,6 +185,7 @@ fn parse_args() -> Result<Args, String> {
             capabilities,
             promotions,
             explain,
+            refresh,
             inspect,
             library,
             author: author.unwrap_or_else(|| "agent".to_owned()),
@@ -330,6 +338,16 @@ fn run_capabilities(args: &Args) -> ExitCode {
             "not_profiled_names": unprofiled.iter().take(200).collect::<Vec<_>>(),
             "ran_nothing": true,
         }));
+    }
+    if args.refresh {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let sandbox = match Sandbox::detect(home) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return fail(format!("nothing was run: {why}")),
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let report = veritas_engine::capability::refresh(&mut registry, &path, &sandbox);
+        return print(serde_json::to_value(&report).unwrap_or_default());
     }
     if let Some(name) = &args.inspect {
         let Some(program) = found.iter().find(|f| &f.name == name) else {
@@ -508,7 +526,7 @@ async fn main() -> ExitCode {
     if args.print_config || args.apply.is_some() || args.doctor.is_some() {
         return run_install(&args);
     }
-    if args.scan || args.capabilities || args.promotions || args.inspect.is_some() {
+    if args.scan || args.capabilities || args.promotions || args.refresh || args.inspect.is_some() {
         return run_capabilities(&args);
     }
     let server = match EngineServer::new(model) {

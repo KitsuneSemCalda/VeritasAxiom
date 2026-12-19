@@ -461,6 +461,53 @@ pub fn parse_help(
     })
 }
 
+/// Most programs read again by one `--refresh`. Each may take [`PROBE_TIME`] twice.
+pub const REFRESH_LIMIT: usize = 25;
+
+/// What a refresh did, by program name.
+#[derive(Debug, Default, Serialize)]
+pub struct Refreshed {
+    /// Profiles read again and stored.
+    pub refreshed: Vec<String>,
+    /// Changed programs that could not be read again, with why; their old profile stays and is
+    /// still reported as being of a different file.
+    pub failed: Vec<(String, String)>,
+    /// Profiled programs no longer on the `PATH`. Their profiles are left alone.
+    pub missing: Vec<String>,
+    /// Profiles whose file is the one that was profiled.
+    pub unchanged: usize,
+    /// Changed programs left for the next run because of [`REFRESH_LIMIT`].
+    pub left_for_next_run: Vec<String>,
+}
+
+/// Read again the profiles whose program changed since they were stored. It never profiles a
+/// program that has no profile (that is `--inspect`, the operator naming one program), only runs
+/// one inside `sandbox`, and keeps an old profile when a new one cannot be had.
+pub fn refresh(registry: &mut Registry, path_var: &OsStr, sandbox: &Sandbox) -> Refreshed {
+    let mut report = Refreshed::default();
+    let names: Vec<String> = registry.all().map(|p| p.name.clone()).collect();
+    for name in names {
+        let Some(found) = resolve(&name, path_var) else {
+            report.missing.push(name);
+            continue;
+        };
+        if registry.is_current(&found) {
+            report.unchanged += 1;
+        } else if report.refreshed.len() + report.failed.len() >= REFRESH_LIMIT {
+            report.left_for_next_run.push(name);
+        } else {
+            match probe(&found, sandbox) {
+                Ok(profile) => match registry.put(profile) {
+                    Ok(()) => report.refreshed.push(name),
+                    Err(error) => report.failed.push((name, error)),
+                },
+                Err(error) => report.failed.push((name, error.to_string())),
+            }
+        }
+    }
+    report
+}
+
 /// A word from a profile that is safe to show: a short name made of the characters a program name
 /// or a flag is made of. Whatever else is in the registry is left out, because the registry was
 /// written from text a program printed about itself and is shown to a person and to a model.

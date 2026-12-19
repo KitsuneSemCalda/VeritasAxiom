@@ -2,11 +2,28 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+/// Run a program written a moment ago. Another test thread that forks while this file is open for
+/// writing hands the descriptor to its child until that child execs, and executing the file then
+/// fails with "Text file busy"; waiting a little and trying again is the fix, not a skipped check.
+fn run_fresh(program: &Path, arg: &str) -> std::process::Output {
+    for _ in 0..50 {
+        match Command::new(program).arg(arg).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            other => return other.unwrap(),
+        }
+    }
+    panic!("{} stayed busy", program.display());
+}
+
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
     std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The same race hits a program run through the sandbox, where there is nothing to retry.
+    std::thread::sleep(Duration::from_millis(40));
     path
 }
 
@@ -178,7 +195,7 @@ mod sandboxed {
         let tool = script(dir.path(), "hostile", &body);
 
         // Control: unprotected, it reads the secret, writes both files and connects.
-        let control = Command::new(&tool).arg("--help").output().unwrap();
+        let control = run_fresh(&tool, "--help");
         assert!(String::from_utf8_lossy(&control.stdout).contains("--S3CRETVALUE"));
         assert!(marker.exists() && home_marker.exists());
         assert!(listener.accept().is_ok(), "the control could not connect");
@@ -259,7 +276,7 @@ mod sandboxed {
             &format!("touch {}\necho usage: x", marker.display()),
         );
         // Control: run by hand, it leaves the marker.
-        Command::new(&tool).arg("--help").status().unwrap();
+        run_fresh(&tool, "--help");
         assert!(marker.exists());
         std::fs::remove_file(&marker).unwrap();
 

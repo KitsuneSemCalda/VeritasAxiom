@@ -96,6 +96,21 @@ It does not read a session's evidence, so a command that needs a test run report
 not whether this session already did it. The command is judged from the directory `--explain` is
 run in.
 
+## `--refresh`
+
+Reads again the profiles whose program changed since they were stored, so that the hook's note goes
+back from "a profile from a different file" to a description. It reads a program again only if it
+already has a profile: it never profiles a program nobody named (that stays `--inspect`), so a
+program installed after the last scan is not run by it. Each one runs in the same sandbox, and
+with none nothing is run and the command says so.
+
+- A program no longer on the `PATH` is reported as `missing` and its profile is left alone.
+- A changed program that cannot be read again (no help, a timeout) keeps its old profile, which
+  stays marked as being of a different file; it is reported under `failed` with the reason.
+- At most 25 programs per run; the rest are listed in `left_for_next_run`.
+- A changed program is not a suspicious one: updates change files. The profile is replaced because
+  it described a file that is no longer there, not because the change was judged.
+
 ## Limits
 
 - Linux only, and only where `bwrap` works without privilege. Elsewhere `--inspect` refuses.
@@ -106,5 +121,5 @@ run in.
 
 ## Not done yet
 
-Profiles as epistemic entities, `--refresh`, per-subcommand profiling, and the comparison against the
+Profiles as epistemic entities, per-subcommand profiling, and the comparison against the
 current behavior that the mission asks for.

@@ -114,6 +114,10 @@ impl EngineServer {
             .map_err(|_| McpError::internal_error("the epistemic store is poisoned", None))?;
         let persisted = store.is_persisted();
         let op = args.op.as_str();
+        // Nothing that reports what is valid may report a conclusion the rules no longer give.
+        if matches!(op, "state" | "owed" | "maintain" | "premises" | "derive") {
+            crate::derive::revalidate(model, &mut store).map_err(refuse)?;
+        }
         match op {
             "state" => {
                 let entity = need(&args.entity, "entity", op)?;

@@ -181,6 +181,85 @@ fn step(entity: &str, to: &str, evidence: &[String], version: &str) -> Request {
     }
 }
 
+/// A kept conclusion is only as good as the rules that gave it. Its recorded premises are the
+/// positive facts its proof used; a negated condition (`not blocked(X)`) leaves no premise to
+/// lose, so the graph alone would keep the conclusion valid after `blocked(a)` appears. This runs
+/// the rules again over what is admissible now and makes stale every kept conclusion that no
+/// longer follows, through the same recorded step truth maintenance uses, then lets maintenance
+/// carry that to what rested on it. Returns the entities made stale.
+///
+/// # Errors
+/// The rules cannot be run, the constitution declares no staleness effect, or the step cannot be
+/// recorded (nothing is changed then).
+pub(crate) fn revalidate(model: &Model, store: &mut Store) -> Result<Vec<String>, String> {
+    let allowed = admissible(model, store);
+    if allowed.retained.is_empty() {
+        return Ok(Vec::new());
+    }
+    let base = model
+        .with_task_facts(&facts(&allowed.premises, None))
+        .map_err(|e| e.to_string())?;
+    let lost: Vec<&(String, String)> = allowed
+        .retained
+        .iter()
+        .filter(|(_, statement)| !matches!(base.explain(statement), Ok(Some(_))))
+        .collect();
+    if lost.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stale = column(model, "invalidation_effect(freshness, V)", "V")
+        .into_iter()
+        .next()
+        .ok_or("the constitution declares no invalidation_effect for freshness")?;
+    let version = store.version.clone();
+    let mut made_stale = Vec::new();
+    store
+        .change(|s| {
+            for (entity, _) in &lost {
+                // What changed: the admissible premises this conclusion's justifications never used.
+                let used: BTreeSet<&str> = s
+                    .graph
+                    .justifications()
+                    .iter()
+                    .filter(|j| &j.conclusion == entity)
+                    .flat_map(|j| j.premises.iter().map(String::as_str))
+                    .collect();
+                let mut evidence: Vec<String> = allowed
+                    .premises
+                    .iter()
+                    .map(|(e, _)| e.clone())
+                    .filter(|e| !used.contains(e.as_str()))
+                    .collect();
+                if evidence.is_empty() {
+                    evidence.push("rules-rechecked".to_owned());
+                }
+                s.ledger.apply(
+                    model,
+                    &version,
+                    Request {
+                        entity: entity.clone(),
+                        kind: "conclusion".to_owned(),
+                        axis: "freshness".to_owned(),
+                        to: stale.clone(),
+                        rule: "truth_maintenance".to_owned(),
+                        evidence,
+                        origin: "computed".to_owned(),
+                        authority: None,
+                        justification: "the rules no longer derive it from what is admissible now \
+                                        (a condition it rested on, such as an absence, changed)"
+                            .to_owned(),
+                    },
+                )?;
+                made_stale.push(entity.clone());
+            }
+            let graph = s.graph.clone();
+            graph.maintain(model, &version, &mut s.ledger)?;
+            Ok(())
+        })
+        .map_err(|e| format!("could not record that a conclusion no longer follows: {e}"))?;
+    Ok(made_stale)
+}
+
 /// Derive the answers to `query` from the admissible knowledge and keep them.
 pub(crate) fn derive(
     model: &Model,
@@ -273,6 +352,13 @@ pub(crate) fn derive(
                         &version,
                         step(&entity, "supported", &premises, &version),
                     )?;
+                }
+                // Derived again, with a proof the independent checker accepted, from what is
+                // admissible now: a conclusion made stale earlier is current again.
+                if s.ledger.state(model, &entity, "freshness").as_deref() == Some("stale") {
+                    let mut again = step(&entity, "current", &premises, &version);
+                    again.axis = "freshness".to_owned();
+                    s.ledger.apply(model, &version, again)?;
                 }
                 Ok(())
             })

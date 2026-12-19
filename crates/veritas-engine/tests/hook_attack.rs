@@ -62,12 +62,17 @@ impl Site {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        child
+        // A hook that refuses at startup (a broken manifest) exits without reading its input, so
+        // the write can meet a closed pipe; that is the hook's answer, not a test failure. Any
+        // other write error still fails.
+        if let Err(error) = child
             .stdin
             .take()
             .unwrap()
             .write_all(payload.to_string().as_bytes())
-            .unwrap();
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+        }
         let out = child.wait_with_output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         (

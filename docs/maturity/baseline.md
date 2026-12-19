@@ -37,9 +37,11 @@ library crate added 4661 lines. Mutation testing asks whether they detect a chan
 - `veritas-proof` (the independent checker): 52 mutants, 47 caught, 3 unviable, **2 survived**
   (constant and wildcard matching in `unify`). Two tests were added; a rerun of the 7 `unify`
   mutants gives 7 caught.
-- `veritas-infer`: run in progress when this was written; 9 survivors so far, all in
-  `Program::join` (the memory bound added in `04d1aecd7`: the `max_steps / 8` comparison and the
-  `&&` and `!` around it). That bound is therefore tested weakly. Final count not yet recorded.
+- `veritas-infer`: 222 mutants, 156 caught, **21 survived**, 21 unviable, 24 timed out (11 minutes).
+  8 survivors are in `Program::join`, the memory bound added in `04d1aecd7` (the `max_steps / 8`
+  comparison and the `&&` and `!` around it); 13 are elsewhere in `lib.rs` (lines 904, 951) and in
+  `parse.rs` (lines 25, 75-85). The engine's tests therefore leave real behavior of the engine and
+  its parser unchecked. A timeout is counted by the tool as a detection, not as proof of one.
 - Other crates: not run.
 
 ## Findings
@@ -66,5 +68,5 @@ library crate added 4661 lines. Mutation testing asks whether they detect a chan
 1. Persist decisions (needed by any decision view, audit or timeline).
 2. Capability model for commands, replacing the static list for unknown tools.
 3. Codex hook payloads: the engine reads Claude Code's; Codex's has not been captured.
-4. Weak boundary tests in `Program::join`.
+4. The 21 surviving mutants in `veritas-infer` (the join bound and the parser).
 5. Mutation runs for `veritas-calc`, `veritas-classify`, `veritas-library`, `veritas-engine`.

@@ -13,6 +13,7 @@ checked in both directions: red without the guard, green with it.
 | H3 | A step can reach `supported` citing evidence nobody recorded | Confirmed | `supported` or `verified` on the verification axis needs every cited name declared as `evidence`. |
 | H5 | A passing test run supports a claim about a broader property | Confirmed | `observe` supports only the claim stating `observed("check")`, bound to that check, that directory and that working tree; any other claim is refused. |
 | H7 | Research recorded for one question satisfies the research obligation of another | Confirmed | `decide` takes an optional `question`; a source counts only if its statement is `source_for("<question>")`. Without a question only sources that state none count; a scoped source never counts for a request that names none. |
+| H8 | An agent declares a conflict between its own claim and evidence the server computed, and the server's evidence is contradicted | Confirmed | In an open conflict, when exactly one side is server-made (a calculation, an observation, an operator attestation) only the other side is contradicted. Two server-made or two agent-made sides are both contradicted as before. |
 | H4 | An axiom an agent declared becomes a premise of derivations | Confirmed | An axiom is a premise only when `verified`, which requires a trusted origin the agent cannot claim. |
 
 The negation defect (a conclusion resting on `not p(X)` survived `p(a)`) was confirmed and fixed
@@ -43,10 +44,23 @@ version and time range of a source, and assumptions or operational constraints a
 claim; sources recorded without any statement still satisfy a request that names no question, which
 is the earlier behavior. Making the question mandatory is a constitution decision.
 
+## Contradictions: confirmed and left open
+
+C2. When one side of a conflict is refuted, the other side stays `contradicted` for good. It is
+kept out of derivations (so nothing is concluded from it) and not taken as false, but nothing
+releases it. This is the constitution's design: `standing` only moves forward and the matrix
+refuses a cycle (`contradicted -> open` stops the server at start). Releasing it needs a new
+standing value (for example `settled`) declared in `EPISTEMIC.md`, with its step, its evidence, its
+`epistemic_state` rows and the engine's notion of a clean entity. That is the operator's decision;
+`the_survivor_of_a_settled_conflict_stays_contradicted_...` records today's behavior.
+
+Also open: a conflict carries no reason and no scope, there is no way to withdraw a conflict, and
+no resolution by context or by refining a hypothesis.
+
 ## Not examined yet
 
 Relations between evidence and proposition beyond calculations (`supports`,
-`refutes`, `depends_on`), contradiction resolution, domain
+`refutes`, `depends_on`), domain
 vocabularies and an intent-level interface. These are the later phases of the mission and are open.
 
 The guards that were added are code, not constitution rules: the constitution is read-only for the

@@ -244,3 +244,75 @@ fn state_tells_checked_links_from_links_only_the_agent_declared() {
         "{computed}"
     );
 }
+
+fn standing(server: &mut Server, entity: &str) -> String {
+    ok(server, json!({"op": "state", "entity": entity}))["standing"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// C1. An agent cannot contradict what the server computed by declaring a conflict with something
+/// of its own: a conflict is a recognised incompatibility, not a way to knock out evidence.
+#[test]
+fn an_agent_conflict_does_not_contradict_what_the_server_computed() {
+    let site = Site::new();
+    let mut server = site.server();
+    declare(
+        &mut server,
+        "sum",
+        "claim",
+        Some("calc(\"decimal.add\", \"2 2\", \"4\")"),
+    );
+    let done = ok(
+        &mut server,
+        json!({"op": "calculate", "entity": "sum", "function": "decimal.add",
+               "calc_args": ["2", "2"], "expect": ["4"]}),
+    );
+    let calculation = done["recorded"].as_str().unwrap().to_owned();
+    claim_supported(&mut server, "junk", "changed(a)");
+    ok(
+        &mut server,
+        json!({"op": "conflict", "id": "k1", "a": calculation, "b": "junk"}),
+    );
+    ok(&mut server, json!({"op": "maintain"}));
+    assert_eq!(
+        standing(&mut server, &calculation),
+        "open",
+        "an agent's conflict contradicted the server's own calculation"
+    );
+    assert_eq!(standing(&mut server, "sum"), "open");
+}
+
+/// C2, a known limit and not a fix. Standing only moves forward (the constitution's matrix refuses a
+/// cycle), so an entity put in question by a conflict stays `contradicted` after the other side is
+/// refuted and the conflict is settled. Releasing it needs a new standing value in the
+/// constitution; this test records today's behavior so a change to it is deliberate.
+#[test]
+fn the_survivor_of_a_settled_conflict_stays_contradicted_until_the_constitution_says_otherwise() {
+    let site = Site::new();
+    let mut server = site.server();
+    claim_supported(&mut server, "left", "changed(a)");
+    claim_supported(&mut server, "right", "changed(b)");
+    ok(
+        &mut server,
+        json!({"op": "conflict", "id": "k2", "a": "left", "b": "right"}),
+    );
+    ok(&mut server, json!({"op": "maintain"}));
+    own_evidence(&mut server, "ev-settles");
+    ok(
+        &mut server,
+        json!({"op": "step", "entity": "right", "kind": "claim", "axis": "standing",
+               "to": "refuted", "rule": "disproved", "evidence": ["ev-settles"],
+               "justification": "the investigation"}),
+    );
+    ok(&mut server, json!({"op": "maintain"}));
+    assert_eq!(standing(&mut server, "right"), "refuted");
+    assert_eq!(standing(&mut server, "left"), "contradicted");
+    // It is not used as a premise while it is contradicted, and not taken as false either.
+    let listed = ok(&mut server, json!({"op": "premises"}));
+    assert!(
+        !listed["admissible"].to_string().contains("changed(a)"),
+        "{listed}"
+    );
+}

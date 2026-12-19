@@ -8,6 +8,9 @@
   they say about themselves. A program is run, for its `--help`, only in a bubblewrap sandbox with no
   network, no home directory and limits on time and output, and not at all where there is none; the
   registry is information and grants nothing. See `docs/design/capability-discovery.md`.
+- The hook's question about a command the lists do not cover now says what is known about the
+  program: its profile (structured and checked, never the program's own sentences), a note that the
+  profile is of another file, or that there is none. It changes no decision.
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

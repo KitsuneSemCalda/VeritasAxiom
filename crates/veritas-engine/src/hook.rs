@@ -148,6 +148,9 @@ pub(crate) struct Classified {
     pub actions: BTreeSet<String>,
     /// What the lists do not cover, for the reason shown to the user.
     pub unlisted: Vec<String>,
+    /// Bare names of programs that are not in the lists at all, so that what is known about them
+    /// can be shown with the question.
+    pub programs: Vec<String>,
 }
 
 impl Classified {
@@ -155,6 +158,7 @@ impl Classified {
         Self {
             actions: BTreeSet::new(),
             unlisted: vec![what.into()],
+            programs: Vec::new(),
         }
     }
 }
@@ -414,10 +418,12 @@ impl<'a> Hook<'a> {
             }
             let key = longest_key(&rest, &self.lists.commands);
             let Some(key) = key else {
-                return Classified::unlisted(format!(
+                let mut unknown = Classified::unlisted(format!(
                     "`{}`",
                     rest.iter().take(2).copied().collect::<Vec<_>>().join(" ")
                 ));
+                unknown.programs.push(program.to_owned());
+                return unknown;
             };
             // A command the list calls read-only may still write or run code through an option
             // (`sort -o`, `sed s/x/y/e`, `rg --pre`); only options known to be harmless pass.
@@ -511,6 +517,7 @@ impl<'a> Hook<'a> {
                 !simple.writes.is_empty() || one.actions.iter().any(|a| is_write_class(a));
             all.actions.extend(one.actions);
             all.unlisted.extend(one.unlisted);
+            all.programs.extend(one.programs);
             if let Some(dir) = &moved {
                 let again = self.classify_simple(simple, dir);
                 writes |= again.actions.iter().any(|a| is_write_class(a));
@@ -535,6 +542,8 @@ impl<'a> Hook<'a> {
             }
         }
         all.unlisted.dedup();
+        all.programs.sort();
+        all.programs.dedup();
         all
     }
 
@@ -639,6 +648,19 @@ impl Hook<'_> {
         Some(self.classify_tool(name, input, &Self::cwd(payload)))
     }
 
+    /// Profiles of up to three unlisted programs, read from the registry in the state directory.
+    /// Anything wrong with the registry means no note: this only ever adds words to a question.
+    fn profile_notes(&self, programs: &[String]) -> Option<String> {
+        let registry = crate::capability::Registry::open(self.state?).ok()?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let notes: Vec<String> = programs
+            .iter()
+            .take(3)
+            .map(|name| crate::capability::describe(&registry, name, &path))
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
+
     fn pre_tool_use(&self, payload: &Json) -> Option<Json> {
         let Some(mut classified) = self.classify_payload(payload) else {
             return Some(Self::fail_closed("the event has no tool name"));
@@ -683,6 +705,11 @@ impl Hook<'_> {
                 "; not in the constitution's command lists: {}",
                 classified.unlisted.join(", ")
             ));
+        }
+        // What is known about a program the lists do not cover. It informs the person who answers;
+        // the decision above was made before and does not read it.
+        if let Some(notes) = self.profile_notes(&classified.programs) {
+            reason.push_str(&format!("; {notes}"));
         }
         let pending: Vec<String> = body["required_checks"]["before_execution"]
             .as_array()

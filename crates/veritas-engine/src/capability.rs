@@ -249,8 +249,29 @@ pub fn inventory(path_var: &OsStr) -> Vec<Found> {
     seen.into_values().collect()
 }
 
+/// The executable `name` resolves to on `path_var`, as a shell would find it: the first match in
+/// an absolute directory. `None` for anything that is not a plain program name.
+#[must_use]
+pub fn resolve(name: &str, path_var: &OsStr) -> Option<Found> {
+    if !plain_name(name) {
+        return None;
+    }
+    std::env::split_paths(path_var)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
+        .map(|path| {
+            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+            Found {
+                name: name.to_owned(),
+                path,
+                size,
+            }
+        })
+}
+
 /// SHA-256 of a file, streamed; `None` when it is too large or cannot be read.
-fn digest(path: &Path) -> Option<String> {
+pub fn file_digest(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len() > DIGEST_LIMIT {
         return None;
@@ -273,7 +294,7 @@ fn digest(path: &Path) -> Option<String> {
 /// [`ProbeError`] when the program cannot be read, runs too long or prints no help. Without a
 /// sandbox the caller has nothing to pass, so nothing here can run a program outside one.
 pub fn probe(found: &Found, sandbox: &Sandbox) -> Result<Profile, ProbeError> {
-    let digest = digest(&found.path).ok_or_else(|| {
+    let digest = file_digest(&found.path).ok_or_else(|| {
         ProbeError::Unreadable(format!("{} cannot be hashed", found.path.display()))
     })?;
     for asked in ["--help", "-h"] {
@@ -440,6 +461,55 @@ pub fn parse_help(
     })
 }
 
+/// A word from a profile that is safe to show: a short name made of the characters a program name
+/// or a flag is made of. Whatever else is in the registry is left out, because the registry was
+/// written from text a program printed about itself and is shown to a person and to a model.
+fn shown(word: &str) -> bool {
+    let bare = word.trim_start_matches('-');
+    !bare.is_empty()
+        && word.len() <= 32
+        && word.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-')
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// One sentence about `name` for the question put to the user when a command is not in the
+/// constitution's lists. It states only structured, checked facts, never the program's own words
+/// as prose, and it says in so many words that it allows nothing.
+#[must_use]
+pub fn describe(registry: &Registry, name: &str, path_var: &OsStr) -> String {
+    let Some(now) = resolve(name, path_var) else {
+        return format!("`{name}` is not an executable on the PATH");
+    };
+    let Some(profile) = registry.get(name) else {
+        return format!(
+            "`{name}` has no profile (`veritas-engine --inspect {name}` reads one, in a sandbox)"
+        );
+    };
+    if !registry.is_current(&now) {
+        return format!(
+            "`{name}` has a profile from a different file than the one on the PATH now; inspect it again"
+        );
+    }
+    let mut words: Vec<String> = profile
+        .suspected
+        .iter()
+        .filter(|s| shown(&s.word) && SUSPECTS.iter().any(|(_, class)| *class == s.class))
+        .take(6)
+        .map(|s| format!("`{}` ({})", s.word, s.class))
+        .collect();
+    if words.is_empty() {
+        words.push("none".to_owned());
+    }
+    format!(
+        "`{name}`, as its own --help describes it (unverified, and a profile allows nothing): {} subcommands, {} flags; names that suggest risk: {}",
+        profile.subcommands.len().min(WORDS_LIMIT),
+        profile.flags.len().min(WORDS_LIMIT),
+        words.join(", ")
+    )
+}
+
 /// The profiles found so far, kept in one JSON file.
 #[derive(Debug, Default)]
 pub struct Registry {
@@ -540,7 +610,7 @@ impl Registry {
     #[must_use]
     pub fn is_current(&self, found: &Found) -> bool {
         self.get(&found.name).is_some_and(|p| {
-            p.path == found.path && digest(&found.path).as_deref() == Some(p.digest.as_str())
+            p.path == found.path && file_digest(&found.path).as_deref() == Some(p.digest.as_str())
         })
     }
 }

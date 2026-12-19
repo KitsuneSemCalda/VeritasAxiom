@@ -47,6 +47,21 @@ Each of these has a control that runs the same program unprotected, so a missing
 sandbox held and not that the program could never have written it. Removing the network isolation,
 the hiding of the home or the fixed-location rule makes its test fail.
 
+## In the hook's question
+
+When the hook asks about a command whose program is in none of the constitution's lists, the question
+now says what is known about that program: no profile (and how to read one), a profile from a
+different file than the one on the `PATH` now (so it is not described), or a one-sentence summary
+(how many subcommands and flags, and names that suggest a risky class). It is information for whoever
+answers and the decision is made before it is read, so it is the same with or without it; a profile
+never lets an unlisted program through in silence, and a listed command is untouched.
+
+The summary is built from structured, checked fields only. The registry was written from text a
+program printed about itself and the question is read by a person and a model, so the program's own
+sentences are never repeated, words are shown only if they are short plain names, and classes only if
+they are in the fixed table. A forged or unreadable registry gives no note and changes nothing. Tests
+in `tests/hook_profile.rs` fail with the word filter or the staleness check removed.
+
 ## Limits
 
 - Linux only, and only where `bwrap` works without privilege. Elsewhere `--inspect` refuses.
@@ -57,7 +72,6 @@ the hiding of the home or the fixed-location rule makes its test fail.
 
 ## Not done yet
 
-Reading the profile where a command is asked about (the hook's question would say what the program
-is and which words are suspect), a per-invocation explanation (`--explain`), the promotion report,
+A per-invocation explanation (`--explain`), the promotion report,
 profiles as epistemic entities, `--refresh`, per-subcommand profiling, and the comparison against the
 current behavior that the mission asks for.

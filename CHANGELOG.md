@@ -11,6 +11,9 @@
 - The hook's question about a command the lists do not cover now says what is known about the
   program: its profile (structured and checked, never the program's own sentences), a note that the
   profile is of another file, or that there is none. It changes no decision.
+- `--promotions`: the command shapes the hook was asked about at least three times, as candidates for
+  the operator to add to `COMMANDS.md`. Only the shape is counted (program, a profiled subcommand,
+  flag names): arguments and values are never stored. Nothing is added to the constitution.
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

@@ -62,6 +62,27 @@ sentences are never repeated, words are shown only if they are short plain names
 they are in the fixed table. A forged or unreadable registry gives no note and changes nothing. Tests
 in `tests/hook_profile.rs` fail with the word filter or the staleness check removed.
 
+## The promotion report
+
+`--promotions` lists the command shapes the hook asked about at least three times, most asked first.
+It is the third decision: the system suggests, the operator edits `constitution/COMMANDS.md`, and
+nothing becomes a rule on its own. Nothing that decides reads it.
+
+- **What is counted.** Each time the hook asks about a program the lists do not cover, the shape of
+  that invocation: the program, a subcommand its profile lists, and flag names. A command line
+  carries secrets (`--token=...`, `-pPASSWORD`, a path, a key), so arguments and flag values are
+  never recorded, a short option with letters after it is dropped (it may be a value glued on), and
+  a positional word is kept only if the profile lists it as a subcommand. `tests/promotions.rs`
+  checks that a secret in every position never reaches the state directory.
+- **What it means.** Questions asked, not approvals: the hook has no approval memory and cannot tell
+  what was answered. A frequent shape is a candidate because it is frequent, not because it was
+  judged safe.
+- **Bounds.** 2000 shapes, eight flags a shape, 2 MiB. A damaged, oversize or forged book
+  (`invocations.json`) reads as empty and never silences a question; a full book keeps counting the
+  shapes it has.
+- **Not suggested.** The report does not propose a class for a command. Choosing `read_files` or
+  anything else is the judgment the operator keeps.
+
 ## Limits
 
 - Linux only, and only where `bwrap` works without privilege. Elsewhere `--inspect` refuses.
@@ -72,6 +93,6 @@ in `tests/hook_profile.rs` fail with the word filter or the staleness check remo
 
 ## Not done yet
 
-A per-invocation explanation (`--explain`), the promotion report,
+A per-invocation explanation (`--explain`),
 profiles as epistemic entities, `--refresh`, per-subcommand profiling, and the comparison against the
 current behavior that the mission asks for.

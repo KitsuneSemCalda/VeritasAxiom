@@ -34,13 +34,14 @@ struct Args {
     doctor: Option<PathBuf>,
     scan: bool,
     capabilities: bool,
+    promotions: bool,
     inspect: Option<String>,
     library: Option<PathBuf>,
     author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -57,6 +58,7 @@ fn parse_args() -> Result<Args, String> {
     let mut apply = None;
     let mut doctor = None;
     let mut scan = false;
+    let mut promotions = false;
     let mut capabilities = false;
     let mut inspect = None;
     let mut library = None;
@@ -78,6 +80,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--scan" {
             scan = true;
+            continue;
+        }
+        if flag == "--promotions" {
+            promotions = true;
             continue;
         }
         if flag == "--capabilities" {
@@ -119,6 +125,7 @@ fn parse_args() -> Result<Args, String> {
         doctor.is_some(),
         scan,
         capabilities,
+        promotions,
         inspect.is_some(),
     ]
     .iter()
@@ -127,7 +134,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -159,6 +166,7 @@ fn parse_args() -> Result<Args, String> {
             doctor,
             scan,
             capabilities,
+            promotions,
             inspect,
             library,
             author: author.unwrap_or_else(|| "agent".to_owned()),
@@ -259,6 +267,22 @@ fn run_capabilities(args: &Args) -> ExitCode {
             "the capability registry lives in the state directory; do not use --no-state".into(),
         );
     };
+    if args.promotions {
+        let list = veritas_engine::promotion::candidates(dir);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "meaning": "how many times the hook asked about this shape of command, not how many were approved; arguments and flag values are never recorded",
+                "min_count": veritas_engine::promotion::MIN_COUNT,
+                "candidates": list.iter().map(|(shape, t)| serde_json::json!({
+                    "shape": shape, "asked": t.count, "first": t.first, "last": t.last,
+                })).collect::<Vec<_>>(),
+                "next": "to stop asking, add the command to constitution/COMMANDS.md with the class you judge right; nothing is added for you",
+            }))
+            .unwrap_or_default()
+        );
+        return ExitCode::SUCCESS;
+    }
     let mut registry = match Registry::open(dir) {
         Ok(registry) => registry,
         Err(error) => return fail(error),
@@ -468,7 +492,7 @@ async fn main() -> ExitCode {
     if args.print_config || args.apply.is_some() || args.doctor.is_some() {
         return run_install(&args);
     }
-    if args.scan || args.capabilities || args.inspect.is_some() {
+    if args.scan || args.capabilities || args.promotions || args.inspect.is_some() {
         return run_capabilities(&args);
     }
     let server = match EngineServer::new(model) {

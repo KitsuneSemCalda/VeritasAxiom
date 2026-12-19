@@ -151,6 +151,9 @@ pub(crate) struct Classified {
     /// Bare names of programs that are not in the lists at all, so that what is known about them
     /// can be shown with the question.
     pub programs: Vec<String>,
+    /// The words of each command whose program is not in the lists, in memory only: the shape of
+    /// an invocation is counted from them and nothing else of them is kept.
+    pub invocations: Vec<Vec<String>>,
 }
 
 impl Classified {
@@ -159,6 +162,7 @@ impl Classified {
             actions: BTreeSet::new(),
             unlisted: vec![what.into()],
             programs: Vec::new(),
+            invocations: Vec::new(),
         }
     }
 }
@@ -423,6 +427,9 @@ impl<'a> Hook<'a> {
                     rest.iter().take(2).copied().collect::<Vec<_>>().join(" ")
                 ));
                 unknown.programs.push(program.to_owned());
+                unknown
+                    .invocations
+                    .push(rest.iter().map(|w| (*w).to_owned()).collect());
                 return unknown;
             };
             // A command the list calls read-only may still write or run code through an option
@@ -518,6 +525,7 @@ impl<'a> Hook<'a> {
             all.actions.extend(one.actions);
             all.unlisted.extend(one.unlisted);
             all.programs.extend(one.programs);
+            all.invocations.extend(one.invocations);
             if let Some(dir) = &moved {
                 let again = self.classify_simple(simple, dir);
                 writes |= again.actions.iter().any(|a| is_write_class(a));
@@ -648,6 +656,21 @@ impl Hook<'_> {
         Some(self.classify_tool(name, input, &Self::cwd(payload)))
     }
 
+    /// Count the shape of each invocation of a program the lists do not cover, for the report of
+    /// promotion candidates. Best effort, and nothing the hook answers depends on it.
+    fn count_questions(&self, invocations: &[Vec<String>]) {
+        let Some(dir) = self.state else { return };
+        let registry = crate::capability::Registry::open(dir).ok();
+        for words in invocations.iter().take(8) {
+            let profile = registry
+                .as_ref()
+                .and_then(|r| words.first().and_then(|name| r.get(name)));
+            if let Some(shape) = crate::promotion::shape(words, profile) {
+                let _ = crate::promotion::record(dir, &shape);
+            }
+        }
+    }
+
     /// Profiles of up to three unlisted programs, read from the registry in the state directory.
     /// Anything wrong with the registry means no note: this only ever adds words to a question.
     fn profile_notes(&self, programs: &[String]) -> Option<String> {
@@ -706,6 +729,7 @@ impl Hook<'_> {
                 classified.unlisted.join(", ")
             ));
         }
+        self.count_questions(&classified.invocations);
         // What is known about a program the lists do not cover. It informs the person who answers;
         // the decision above was made before and does not read it.
         if let Some(notes) = self.profile_notes(&classified.programs) {

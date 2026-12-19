@@ -11,6 +11,7 @@ checked in both directions: red without the guard, green with it.
 | H1 | A true calculation supports an unrelated claim (`2 + 2 = 4` supported "the algorithm is thread-safe") | Confirmed | `calculate` supports only the claim whose statement is `calc("function", "args", "result")`, what was computed. Any other claim is refused, with the statement it would need. |
 | H2 | A justification can pass as the engine's by naming its rule `datalog@<version>:...` | Confirmed (the claim became retained knowledge) | `Justification.engine` is set only by `derive`; `justify` always writes `false`. Provenance is a server-controlled field, not a text prefix. |
 | H3 | A step can reach `supported` citing evidence nobody recorded | Confirmed | `supported` or `verified` on the verification axis needs every cited name declared as `evidence`. |
+| H5 | A passing test run supports a claim about a broader property | Confirmed | `observe` supports only the claim stating `observed("check")`, bound to that check, that directory and that working tree; any other claim is refused. |
 | H4 | An axiom an agent declared becomes a premise of derivations | Confirmed | An axiom is a premise only when `verified`, which requires a trusted origin the agent cannot claim. |
 
 The negation defect (a conclusion resting on `not p(X)` survived `p(a)`) was confirmed and fixed
@@ -26,8 +27,7 @@ earlier; see `412bde9e7`.
 
 ## Not examined yet
 
-Evidence that is declared and real but irrelevant when it is an `observe` (a test run certifying a
-broader property), relations between evidence and proposition beyond calculations (`supports`,
+Relations between evidence and proposition beyond calculations (`supports`,
 `refutes`, `depends_on`), context and scope of knowledge, contradiction resolution, domain
 vocabularies and an intent-level interface. These are the later phases of the mission and are open.
 

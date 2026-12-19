@@ -499,14 +499,47 @@ fn declare_claim_stating(server: &mut Server, name: &str, statement: &str) {
     );
 }
 
+/// A passing run is an observation of that run: that the check passed on that working tree. It
+/// says nothing about thread safety, and it cannot be cited for it.
+#[test]
+fn a_passing_test_run_does_not_certify_a_broader_property() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "k9", store.path());
+    declare_claim_stating(&mut server, "thread-safe", "thread_safe(alg)");
+    declare_claim(&mut server, "no-statement");
+    site.ran("k9", &project, "cargo test");
+    for claim in ["thread-safe", "no-statement"] {
+        let refusal = knowledge_refused(
+            &mut server,
+            json!({"op": "observe", "entity": claim, "check": "tests_passed"}),
+        );
+        assert!(refusal.contains("observed(\"tests_passed\")"), "{refusal}");
+        let state = knowledge(&mut server, json!({"op": "state", "entity": claim}));
+        assert_eq!(state["verification"], "unknown", "{state}");
+    }
+    // The claim that states what was observed is supported.
+    declare_claim_stating(&mut server, "suite-passed", "observed(\"tests_passed\")");
+    knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "suite-passed", "check": "tests_passed"}),
+    );
+    let state = knowledge(
+        &mut server,
+        json!({"op": "state", "entity": "suite-passed"}),
+    );
+    assert_eq!(state["verification"], "supported", "{state}");
+}
+
 #[test]
 fn a_test_run_the_hooks_saw_becomes_observed_evidence_that_goes_stale_with_the_tree() {
     let site = site();
     let (_keep, project) = project();
     let store = tempfile::tempdir().unwrap();
     let mut server = site.server_with_store(&project, "k1", store.path());
-    declare_claim(&mut server, "works-a");
-    declare_claim(&mut server, "works-b");
+    declare_claim_stating(&mut server, "works-a", "observed(\"tests_passed\")");
+    declare_claim_stating(&mut server, "works-b", "observed(\"tests_passed\")");
 
     // Nothing was run: nothing can be observed, and the refusal says what to do.
     let refusal = knowledge_refused(
@@ -621,7 +654,7 @@ fn a_server_without_shared_evidence_cannot_observe_anything() {
         Some(&project),
         &[("CLAUDE_CODE_SESSION_ID", "k2")],
     );
-    declare_claim(&mut server, "c");
+    declare_claim_stating(&mut server, "c", "observed(\"tests_passed\")");
     site.ran("k2", &project, "cargo test");
     let refusal = knowledge_refused(
         &mut server,
@@ -851,7 +884,7 @@ fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spe
     std::fs::write(project.join("lib.rs"), "fn a() { /* implemented */ }").unwrap();
     site.edited("r1", &project);
     site.ran("r1", &project, "cargo test");
-    declare_claim(&mut server, "feature-works");
+    declare_claim_stating(&mut server, "feature-works", "observed(\"tests_passed\")");
     knowledge(
         &mut server,
         json!({"op": "observe", "entity": "feature-works", "check": "tests_passed"}),

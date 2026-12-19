@@ -392,6 +392,21 @@ impl EngineServer {
         if store.graph.kind_of(claim) != Some("claim") {
             return Err(refuse(format!("{claim} is not a declared claim")));
         }
+        // What the hooks saw is that this check passed, here, on this tree. It supports the claim
+        // that says exactly that; a passing run is no evidence for a broader property of the
+        // software, so any other claim is refused instead of resting on it.
+        let proposition = format!("observed(\"{check}\")");
+        if store.graph.statement_of(claim) != Some(proposition.as_str()) {
+            return Err(refuse(format!(
+                "an observation supports only the claim that states what was observed: declare \
+                 the claim with the statement `{proposition}`; {claim} states {} (nothing was \
+                 recorded)",
+                store
+                    .graph
+                    .statement_of(claim)
+                    .map_or("nothing".to_owned(), |t| format!("`{t}`"))
+            )));
+        }
         let tree = crate::evidence::tree_fingerprint(&context.cwd)
             .map_or_else(|| "untracked".to_owned(), |t| t[..12].to_owned());
         let observation = format!("obs:{check}:{tree}");

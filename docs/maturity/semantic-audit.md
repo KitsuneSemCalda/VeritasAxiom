@@ -67,6 +67,21 @@ reaches `verified`; `explain` writes nothing and calls the unknown unknown. Not 
 `revalidate` and `decide` by intent. `derive`, `what_if` and `decide` already exist as primitives
 or tools.
 
+### Property and fuzz checks of the intents
+
+`tests/intent_props.rs` runs random sequences of intents mixed with hostile primitive calls on a
+real server (60 sequences, a fresh store each, a fixed setup of two asserted entities) and checks,
+after every call: nothing is `verified`, a refused call and every `explain` change nothing
+observable, and a kind an agent may not state appears only if a primitive `declare` made it. It
+also requires the generator to reach accepted calls of each intent, so it cannot pass by never
+getting there. Removing the kind limit, or the evidence precheck in `support`, makes it fail.
+
+`fuzz/fuzz_targets/knowledge_intent.rs` (in the CI matrix) drives the same operations from bytes. Its
+first run found a real defect: `assert` on an entity that a primitive `step` had recorded without
+declaring it declared the entity and then failed on a step it no longer needed, so a refused call
+left a declaration behind. Fixed (the step is taken only from `unknown`), with a regression test.
+After the fix: 2,498 executions in 91 seconds, no finding. That is a short run, not a proof.
+
 ## Not examined yet
 
 Relations between evidence and proposition beyond calculations (`supports`,

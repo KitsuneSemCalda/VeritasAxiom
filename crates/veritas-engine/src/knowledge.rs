@@ -140,7 +140,12 @@ impl EngineServer {
         Ok(())
     }
 
-    pub(crate) fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
+    /// Run one `knowledge` operation in process, with the same guards as the MCP tool, which calls
+    /// this. It is public for the fuzz target, which drives it without a protocol in between.
+    ///
+    /// # Errors
+    /// The refusal or protocol error of the operation; a refused operation changes nothing.
+    pub fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
         // The intent operations are made of the ones below and call back into this function.
         if matches!(
             args.op.as_str(),

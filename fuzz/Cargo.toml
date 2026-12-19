@@ -78,3 +78,9 @@ path = "fuzz_targets/hook_command.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "knowledge_intent"
+path = "fuzz_targets/knowledge_intent.rs"
+test = false
+doc = false

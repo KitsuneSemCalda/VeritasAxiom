@@ -511,3 +511,32 @@ fn explain_changes_nothing_and_does_not_call_the_unknown_false() {
         "{nobody}"
     );
 }
+
+/// Found by the fuzzer. A primitive `step` records an entity that was never declared; an `assert`
+/// on it then declared it and failed on the step it no longer needed, leaving the declaration
+/// behind. An intent either completes or changes nothing.
+#[test]
+fn assert_on_an_entity_that_already_has_a_record_completes_or_changes_nothing() {
+    let site = Site::new();
+    let mut server = site.server();
+    ok(
+        &mut server,
+        json!({"op": "step", "entity": "c0", "kind": "claim", "axis": "verification",
+               "to": "unverified", "rule": "r", "evidence": [], "justification": "j"}),
+    );
+    let before = ok(&mut server, json!({"op": "state", "entity": "c0"}));
+    let out = k(
+        &mut server,
+        json!({"op": "assert", "entity": "c0", "statement": "changed(a)"}),
+    );
+    let after = ok(&mut server, json!({"op": "state", "entity": "c0"}));
+    if out.is_ok() {
+        assert_eq!(after["kind"], "claim", "{after}");
+        assert_eq!(after["verification"], "unverified", "{after}");
+    } else {
+        assert_eq!(
+            before, after,
+            "a refused assert left a declaration behind: {after}"
+        );
+    }
+}

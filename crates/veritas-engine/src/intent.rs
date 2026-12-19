@@ -65,6 +65,10 @@ impl EngineServer {
                  authority, and conclusions and proofs are produced by the server"
             )));
         }
+        // What the entity already has decides what is left to do, read before anything is written:
+        // an entity a primitive `step` recorded without declaring it is `unverified` already, and
+        // asking for that step again would refuse after the declaration was made.
+        let known = self.view(entity)?;
         self.primitive(KnowledgeArgs {
             op: "declare".into(),
             entity: Some(entity.to_owned()),
@@ -72,7 +76,9 @@ impl EngineServer {
             statement: args.statement.clone(),
             ..KnowledgeArgs::default()
         })?;
-        self.step_verification(entity, kind, "unverified", &[], "stated by the agent")?;
+        if known["verification"] == "unknown" {
+            self.step_verification(entity, kind, "unverified", &[], "stated by the agent")?;
+        }
         let view = self.view(entity)?;
         Ok(envelope(
             "asserted",

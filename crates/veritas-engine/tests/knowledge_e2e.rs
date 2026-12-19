@@ -123,6 +123,10 @@ fn a_lost_premise_is_followed_through_and_remembered_across_a_restart() {
 fn the_agent_reaches_supported_and_never_verified() {
     let site = site();
     let mut server = Server::start(EXE, &site.args);
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "e", "kind": "evidence"}),
+    );
     let step = |to: &str| {
         json!({"op": "step", "entity": "c1", "kind": "claim", "axis": "verification",
         "to": to, "rule": "r", "evidence": ["e"], "justification": "j",
@@ -263,6 +267,10 @@ fn the_operator_can_verify_what_the_agent_cannot() {
     let site = site();
     {
         let mut server = Server::start(EXE, &site.args);
+        call(
+            &mut server,
+            json!({"op": "declare", "entity": "e", "kind": "evidence"}),
+        );
         for to in ["unverified", "supported"] {
             call(
                 &mut server,

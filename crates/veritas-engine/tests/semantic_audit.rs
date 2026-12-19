@@ -1,0 +1,210 @@
+//! Audit probes for the semantics of the epistemic interface. Each test states what *should* hold;
+//! a failure is a defect reproduced over the real binary, not an opinion. The real constitution is
+//! used so the answers are the ones an agent would get.
+
+#[path = "../../veritas-knowledge/tests/common/mod.rs"]
+mod common;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use common::{Outcome, Server};
+use serde_json::{Value, json};
+
+const EXE: &str = env!("CARGO_BIN_EXE_veritas-engine");
+
+struct Site {
+    manifest: tempfile::TempDir,
+    store: tempfile::TempDir,
+}
+
+impl Site {
+    fn new() -> Self {
+        Self {
+            manifest: tempfile::tempdir().unwrap(),
+            store: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn server(&self) -> Server {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+        let manifest = self.manifest.path().join("MANIFEST.sha256");
+        std::fs::write(
+            &manifest,
+            veritas_constitution::generate_manifest(&root).unwrap(),
+        )
+        .unwrap();
+        let args: Vec<OsString> = vec![
+            "--constitution".into(),
+            root.into(),
+            "--manifest".into(),
+            manifest.into(),
+            "--epistemic".into(),
+            self.store.path().into(),
+        ];
+        Server::start(EXE, &args)
+    }
+}
+
+fn k(server: &mut Server, arguments: Value) -> Outcome {
+    server.tool("knowledge", arguments)
+}
+
+fn ok(server: &mut Server, arguments: Value) -> Value {
+    let out = k(server, arguments);
+    assert!(out.is_ok(), "{out:?}");
+    out.json()
+}
+
+fn declare(server: &mut Server, entity: &str, kind: &str, statement: Option<&str>) {
+    let mut args = json!({"op": "declare", "entity": entity, "kind": kind});
+    if let Some(s) = statement {
+        args["statement"] = json!(s);
+    }
+    ok(server, args);
+}
+
+fn step(server: &mut Server, entity: &str, kind: &str, to: &str, evidence: Value) -> Outcome {
+    k(
+        server,
+        json!({"op": "step", "entity": entity, "kind": kind, "axis": "verification", "to": to,
+               "rule": "reading", "evidence": evidence, "justification": "audit"}),
+    )
+}
+
+fn label(server: &mut Server, entity: &str) -> String {
+    ok(server, json!({"op": "state", "entity": entity}))["verification"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// Evidence an agent declared itself: it exists, and it is all that it is.
+fn own_evidence(server: &mut Server, name: &str) {
+    declare(server, name, "evidence", None);
+}
+
+/// A claim an agent states, carried to `supported` the way an agent can.
+fn claim_supported(server: &mut Server, entity: &str, statement: &str) {
+    declare(server, entity, "claim", Some(statement));
+    let proof = format!("ev-{entity}");
+    own_evidence(server, &proof);
+    assert!(step(server, entity, "claim", "unverified", json!([])).is_ok());
+    assert!(step(server, entity, "claim", "supported", json!([proof])).is_ok());
+}
+
+/// H1. A deterministic calculation that has nothing to do with a claim does not support it; it
+/// supports the claim that states exactly what it computed.
+#[test]
+fn an_unrelated_calculation_does_not_support_a_claim() {
+    let site = Site::new();
+    let mut server = site.server();
+    declare(&mut server, "alg-thread-safe", "claim", None);
+    let call = json!({"op": "calculate", "entity": "alg-thread-safe", "function": "decimal.add",
+                      "calc_args": ["2", "2"], "expect": ["4"]});
+    let out = k(&mut server, call.clone());
+    assert!(
+        !out.is_ok(),
+        "2+2=4 supported a claim about thread safety: {out:?}"
+    );
+    assert_eq!(label(&mut server, "alg-thread-safe"), "unknown");
+
+    // A claim with a statement about something else is refused the same way, naming the right one.
+    declare(&mut server, "other", "claim", Some("changed(a)"));
+    let mut other = call.clone();
+    other["entity"] = json!("other");
+    let refusal = k(&mut server, other);
+    assert!(!refusal.is_ok(), "{refusal:?}");
+    assert_eq!(label(&mut server, "other"), "unknown");
+
+    // The claim that states what was computed is supported.
+    declare(
+        &mut server,
+        "two-plus-two",
+        "claim",
+        Some("calc(\"decimal.add\", \"2 2\", \"4\")"),
+    );
+    let mut right = call;
+    right["entity"] = json!("two-plus-two");
+    assert!(k(&mut server, right).is_ok());
+    assert_eq!(label(&mut server, "two-plus-two"), "supported");
+}
+
+/// H2. An agent cannot pass off a justification as one the engine made by naming its rule like one.
+#[test]
+fn a_justification_cannot_borrow_the_engines_rule_name() {
+    let site = Site::new();
+    let mut server = site.server();
+    claim_supported(&mut server, "p-changed", "changed(a)");
+    let first = ok(&mut server, json!({"op": "derive", "query": "affected(X)"}));
+    let version = first["constitution"].as_str().unwrap().to_owned();
+    // A claim whose text the rules do derive, never derived by the engine and never supported,
+    // "justified" by the agent under the engine's own rule name.
+    declare(&mut server, "forged", "claim", Some("affected(a)"));
+    ok(
+        &mut server,
+        json!({"op": "justify", "id": "j-forged", "conclusion": "forged",
+               "premises": ["p-changed"], "rule": format!("datalog@{version}:forged")}),
+    );
+    // The agent also carries it to `supported`, citing evidence it declared itself.
+    own_evidence(&mut server, "e1");
+    assert!(step(&mut server, "forged", "claim", "unverified", json!([])).is_ok());
+    assert!(step(&mut server, "forged", "claim", "supported", json!(["e1"])).is_ok());
+    // Every read operation still answers (a forged entry must not poison the store), and the
+    // forged claim is not kept knowledge: only what `derive` itself recorded is retained.
+    for op in ["state", "owed", "maintain", "premises"] {
+        let mut request = json!({"op": op});
+        if op == "state" {
+            request["entity"] = json!("forged");
+        }
+        ok(&mut server, request);
+    }
+    let listed = ok(&mut server, json!({"op": "premises"}));
+    assert!(
+        !listed["retained_conclusions"]
+            .to_string()
+            .contains("\"forged\""),
+        "a forged 'datalog@' justification made a claim retained knowledge: {listed}"
+    );
+    let forged = ok(&mut server, json!({"op": "state", "entity": "forged"}));
+    assert_eq!(forged["kind"], "claim", "{forged}");
+}
+
+/// H3. A transition cannot cite evidence that does not exist.
+#[test]
+fn a_step_cannot_cite_evidence_that_does_not_exist() {
+    let site = Site::new();
+    let mut server = site.server();
+    declare(&mut server, "c1", "claim", Some("changed(a)"));
+    assert!(step(&mut server, "c1", "claim", "unverified", json!([])).is_ok());
+    let out = step(
+        &mut server,
+        "c1",
+        "claim",
+        "supported",
+        json!(["no-such-evidence"]),
+    );
+    assert!(
+        !out.is_ok(),
+        "supported on evidence nobody recorded: {out:?}"
+    );
+}
+
+/// H4. Declaring a thing an axiom does not make it one an agent may rest conclusions on.
+#[test]
+fn an_agent_declared_axiom_is_not_a_premise() {
+    let site = Site::new();
+    let mut server = site.server();
+    declare(&mut server, "ax", "axiom", Some("changed(a)"));
+    own_evidence(&mut server, "ev-ax");
+    let reached = [
+        step(&mut server, "ax", "axiom", "unverified", json!([])),
+        step(&mut server, "ax", "axiom", "supported", json!(["ev-ax"])),
+    ];
+    eprintln!("axiom steps accepted: {:?}", reached.map(|o| o.is_ok()));
+    let listed = ok(&mut server, json!({"op": "premises"}));
+    assert!(
+        !listed["admissible"].to_string().contains("changed(a)"),
+        "an axiom an agent declared is a premise of derivations: {listed}"
+    );
+}

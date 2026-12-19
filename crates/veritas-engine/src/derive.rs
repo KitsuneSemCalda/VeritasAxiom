@@ -78,13 +78,13 @@ pub(crate) fn admissible(model: &Model, store: &Store) -> Admissible {
             .graph
             .justifications()
             .iter()
-            .any(|j| j.conclusion == entity && j.rule.starts_with("datalog@"));
+            .any(|j| j.engine && j.conclusion == entity);
         if made_by_rules {
             let current = store
                 .graph
                 .justifications()
                 .iter()
-                .any(|j| j.conclusion == entity && j.rule.starts_with(&here));
+                .any(|j| j.engine && j.conclusion == entity && j.rule.starts_with(&here));
             // A derivation under other rules proves nothing under these.
             if !current {
                 leave_out("derived under another version of the constitution: derive it again");
@@ -97,6 +97,15 @@ pub(crate) fn admissible(model: &Model, store: &Store) -> Admissible {
             .ledger
             .state(model, entity, "verification")
             .unwrap_or_default();
+        // Declaring something an axiom is not having authority to establish one: an axiom is a
+        // premise only once a trusted origin verified it, which an agent can never do.
+        if store.graph.kind_of(entity) == Some("axiom") && verification != "verified" {
+            leave_out(&format!(
+                "an axiom is a premise only when its authority verified it; this one is \
+                 {verification}"
+            ));
+            continue;
+        }
         if !allowed_verification.contains(&verification) {
             leave_out(&format!(
                 "{verification}: attach evidence and verify it first; not treated as false"
@@ -238,7 +247,7 @@ pub(crate) fn revalidate(model: &Model, store: &mut Store) -> Result<Vec<String>
                     &version,
                     Request {
                         entity: entity.clone(),
-                        kind: "conclusion".to_owned(),
+                        kind: s.graph.kind_of(entity).unwrap_or("conclusion").to_owned(),
                         axis: "freshness".to_owned(),
                         to: stale.clone(),
                         rule: "truth_maintenance".to_owned(),
@@ -339,6 +348,7 @@ pub(crate) fn derive(
                         conclusion: entity.clone(),
                         premises: set.clone(),
                         rule: rule.clone(),
+                        engine: true,
                     })?;
                 }
                 let at = ledger_state.as_deref().unwrap_or("unknown");

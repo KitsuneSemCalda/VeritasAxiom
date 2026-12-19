@@ -1,0 +1,35 @@
+# Semantic and epistemic audit
+
+Hypotheses were written as tests in `crates/veritas-engine/tests/semantic_audit.rs` before any fix.
+Each test states what should hold, runs against the real binary and the real constitution, and was
+checked in both directions: red without the guard, green with it.
+
+## Confirmed and fixed
+
+| # | Hypothesis | Result | Fix |
+|---|------------|--------|-----|
+| H1 | A true calculation supports an unrelated claim (`2 + 2 = 4` supported "the algorithm is thread-safe") | Confirmed | `calculate` supports only the claim whose statement is `calc("function", "args", "result")`, what was computed. Any other claim is refused, with the statement it would need. |
+| H2 | A justification can pass as the engine's by naming its rule `datalog@<version>:...` | Confirmed (the claim became retained knowledge) | `Justification.engine` is set only by `derive`; `justify` always writes `false`. Provenance is a server-controlled field, not a text prefix. |
+| H3 | A step can reach `supported` citing evidence nobody recorded | Confirmed | `supported` or `verified` on the verification axis needs every cited name declared as `evidence`. |
+| H4 | An axiom an agent declared becomes a premise of derivations | Confirmed | An axiom is a premise only when `verified`, which requires a trusted origin the agent cannot claim. |
+
+The negation defect (a conclusion resting on `not p(X)` survived `p(a)`) was confirmed and fixed
+earlier; see `412bde9e7`.
+
+## Consequences to know about
+
+- Stores written before this change have no `engine` flag. Their derived conclusions read as agent
+  justifications, so they are no longer retained until `derive` runs again. Nothing is lost; the
+  history stays.
+- Free-text evidence on other axes (freshness, and so on) is unchanged.
+- Claims that `calculate` supports now carry a statement. Existing callers must declare it.
+
+## Not examined yet
+
+Evidence that is declared and real but irrelevant when it is an `observe` (a test run certifying a
+broader property), relations between evidence and proposition beyond calculations (`supports`,
+`refutes`, `depends_on`), context and scope of knowledge, contradiction resolution, domain
+vocabularies and an intent-level interface. These are the later phases of the mission and are open.
+
+The guards that were added are code, not constitution rules: the constitution is read-only for the
+agent and its operator has to change it. Moving H1, H3 and H4 into it is a decision for the operator.

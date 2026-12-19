@@ -36,6 +36,11 @@ pub struct Justification {
     pub premises: Vec<String>,
     /// The rule or procedure that connects them.
     pub rule: String,
+    /// Made by the Datalog engine's own `derive`, which is the only caller that sets it. The
+    /// `justify` operation an agent calls always makes it false, whatever `rule` says: a rule name
+    /// is text the agent writes and cannot be what decides who produced a justification.
+    #[serde(default)]
+    pub engine: bool,
 }
 
 /// Two entities that cannot both stand.

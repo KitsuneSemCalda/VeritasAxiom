@@ -106,6 +106,35 @@ impl EngineServer {
         })
     }
 
+    /// Reaching `supported` or `verified` on the verification axis needs evidence that exists:
+    /// every cited name must be a declared entity of kind evidence (the server declares the `obs:`
+    /// and `calc:` ones itself). Other transitions keep citing free text, since there the evidence
+    /// only names what changed. Without this an agent reaches `supported` on a name nobody
+    /// recorded.
+    fn evidence_exists(store: &Store, request: &Request) -> Result<(), McpError> {
+        if request.axis != "verification"
+            || !matches!(request.to.as_str(), "supported" | "verified")
+        {
+            return Ok(());
+        }
+        for id in &request.evidence {
+            match store.graph.kind_of(id) {
+                Some("evidence") => {}
+                Some(kind) => {
+                    return Err(refuse(format!(
+                        "`{id}` is a {kind}, not evidence: only evidence supports a claim"
+                    )));
+                }
+                None => {
+                    return Err(refuse(format!(
+                        "evidence `{id}` was never declared: declare it (kind evidence) first"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
         let model = self.model();
         let mut store = self
@@ -156,6 +185,7 @@ impl EngineServer {
             }
             "step" => {
                 let request = Self::step_request(args, op)?;
+                Self::evidence_exists(&store, &request)?;
                 let version = store.version.clone();
                 let mut recorded = None;
                 store
@@ -203,6 +233,7 @@ impl EngineServer {
                     conclusion: need(&args.conclusion, "conclusion", op)?.to_owned(),
                     premises: args.premises.clone(),
                     rule: need(&args.rule, "rule", op)?.to_owned(),
+                    engine: false,
                 };
                 store.justify(j).map_err(refuse)?;
                 Ok(json!({"justified": args.conclusion, "persisted": persisted}))
@@ -434,6 +465,7 @@ impl EngineServer {
                         conclusion: claim.to_owned(),
                         premises: vec![observation.clone()],
                         rule: "hook_observation".to_owned(),
+                        engine: false,
                     },
                 )?;
                 let graph = s.graph.clone();
@@ -491,6 +523,21 @@ impl EngineServer {
                 args.expect
             )));
         }
+        // A calculation proves one mathematical proposition: that this function of these arguments
+        // gives this result. It supports the claim that states exactly that and no other; an
+        // authentic calculation says nothing about a claim on some other subject.
+        let proposition = calculation_proposition(function, &args.calc_args, &got)?;
+        if store.graph.statement_of(claim) != Some(proposition.as_str()) {
+            return Err(refuse(format!(
+                "a calculation supports only the claim that states what it computed: declare the \
+                 claim with the statement `{proposition}`; {claim} states {} (nothing was \
+                 recorded)",
+                store
+                    .graph
+                    .statement_of(claim)
+                    .map_or("nothing".to_owned(), |t| format!("`{t}`"))
+            )));
+        }
         let model = self.model();
         let digest = {
             use sha2::{Digest, Sha256};
@@ -546,6 +593,7 @@ impl EngineServer {
                         conclusion: claim.to_owned(),
                         premises: vec![calculation.clone()],
                         rule: "veritas_calc".to_owned(),
+                        engine: false,
                     },
                 )?;
                 Ok(())
@@ -609,4 +657,32 @@ fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Jso
         })).collect::<Vec<_>>(),
         "history_omitted": skip,
     })
+}
+
+/// The proposition a calculation proves, as one ground atom a claim can state:
+/// `calc("function", "arguments", "result")`. Text that would need escaping is refused, so one
+/// calculation has exactly one spelling.
+fn calculation_proposition(
+    function: &str,
+    arguments: &[String],
+    result: &[String],
+) -> Result<String, McpError> {
+    let quote = |text: String| {
+        if text
+            .chars()
+            .any(|c| c == '"' || c == '\\' || c.is_control())
+        {
+            Err(refuse(
+                "a calculation with quotes or control characters has no proposition",
+            ))
+        } else {
+            Ok(format!("\"{text}\""))
+        }
+    };
+    Ok(format!(
+        "calc({}, {}, {})",
+        quote(function.to_owned())?,
+        quote(arguments.join(" "))?,
+        quote(result.join(" "))?
+    ))
 }

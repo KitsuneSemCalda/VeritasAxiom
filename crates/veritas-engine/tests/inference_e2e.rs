@@ -74,7 +74,12 @@ fn premise(server: &mut Server, entity: &str, statement: &str) {
         server,
         json!({"op": "declare", "entity": entity, "kind": "claim", "statement": statement}),
     );
-    for (to, evidence) in [("unverified", json!([])), ("supported", json!(["read"]))] {
+    let proof = format!("ev-{entity}");
+    call(
+        server,
+        json!({"op": "declare", "entity": proof, "kind": "evidence"}),
+    );
+    for (to, evidence) in [("unverified", json!([])), ("supported", json!([proof]))] {
         call(
             server,
             json!({"op": "step", "entity": entity, "kind": "claim", "axis": "verification",
@@ -259,7 +264,11 @@ fn what_is_not_established_is_neither_used_nor_taken_as_false() {
     assert_eq!(hunch["label"], "unknown");
     let premise_state = call(&mut server, json!({"op": "state", "entity": "p-changed"}));
     assert_eq!(premise_state["label"], "supported");
-    // And the agent cannot raise one to verified by saying so.
+    // And the agent cannot raise one to verified by saying so, even citing real evidence.
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "me", "kind": "evidence"}),
+    );
     let text = refused(
         &mut server,
         json!({"op": "step", "entity": "p-changed", "kind": "claim", "axis": "verification",

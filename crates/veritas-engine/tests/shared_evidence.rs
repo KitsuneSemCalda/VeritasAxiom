@@ -492,6 +492,13 @@ fn declare_claim(server: &mut Server, name: &str) {
     );
 }
 
+fn declare_claim_stating(server: &mut Server, name: &str, statement: &str) {
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": name, "kind": "claim", "statement": statement}),
+    );
+}
+
 #[test]
 fn a_test_run_the_hooks_saw_becomes_observed_evidence_that_goes_stale_with_the_tree() {
     let site = site();
@@ -631,7 +638,11 @@ fn a_calculation_the_server_reproduced_supports_a_claim_and_a_wrong_one_records_
     let (_keep, project) = project();
     let store = tempfile::tempdir().unwrap();
     let mut server = site.server_with_store(&project, "c1", store.path());
-    declare_claim(&mut server, "total-is-3.30");
+    declare_claim_stating(
+        &mut server,
+        "total-is-3.30",
+        "calc(\"decimal.add\", \"1.10 2.20\", \"3.30\")",
+    );
     declare_claim(&mut server, "total-is-9.99");
 
     // Wrong expectation: refused with the true result, nothing recorded, the claim untouched.
@@ -714,6 +725,11 @@ fn record_source(server: &mut Server, name: &str, where_from: &str) {
     knowledge(
         server,
         json!({"op": "declare", "entity": name, "kind": "evidence"}),
+    );
+    // The document the source was read from is evidence in its own right: citing it needs it declared.
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": "the-document", "kind": "evidence"}),
     );
     for (to, evidence) in [("unverified", vec![]), ("supported", vec!["the-document"])] {
         knowledge(
@@ -821,7 +837,11 @@ fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spe
     );
 
     // 4. An independent oracle before the implementation: the calc engine, not the code under test.
-    declare_claim(&mut server, "latency-budget");
+    declare_claim_stating(
+        &mut server,
+        "latency-budget",
+        "calc(\"decimal.mul\", \"0.25 40\", \"10.00\")",
+    );
     knowledge(
         &mut server,
         json!({"op": "calculate", "entity": "latency-budget", "function": "decimal.mul",

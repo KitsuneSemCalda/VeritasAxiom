@@ -112,7 +112,8 @@ name who answers for it. An agent cannot do this over MCP.
 rows) and enumerates every action with every subset of the evidence it owes. Run it before
 regenerating the manifest.
 
-Limits: paths inside a shell command are compared as written, so on Windows Git Bash (`/c/Users/...`
+Limits: paths inside a shell command are compared as written (after following a plain `cd dir`; a
+write to a `~`, `$VAR` path, or after a `cd` the hook cannot resolve, asks), so on Windows Git Bash (`/c/Users/...`
 against `C:\Users\...`) the protection of the constitution tree through Bash is not verified; the
 Edit and Write tools are checked. The lists are a starting point and do not make a shell safe (an allowed program can run
 anything: a build script, a test). The state directory should sit outside the project.

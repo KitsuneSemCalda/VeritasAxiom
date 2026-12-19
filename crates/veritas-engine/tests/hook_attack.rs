@@ -293,3 +293,46 @@ fn an_outcome_the_hook_does_not_know_stops_the_call() {
         assert!(site.asks("ls"), "{decision}");
     }
 }
+
+/// A relative path after `cd` names a file under the new directory, and `$VAR`, `~` and `$PWD`
+/// are rewritten by the shell: compared as written, both hid the rules from the hook. Each of
+/// these must stop, and the controls after them must stay silent so the guard is not "ask always".
+#[cfg(unix)]
+#[test]
+fn writes_reached_through_cd_or_shell_expansion_stop() {
+    let site = Site::new();
+    let rules = site.constitution.display();
+    let manifest_dir = site.manifest.parent().unwrap().display().to_string();
+    for command in [
+        format!("cd {rules} && tee COMMANDS.md </dev/null"),
+        format!("cd {rules} && echo x > COMMANDS.md"),
+        format!("cd {rules}; sed -i s/a/b/ COMMANDS.md"),
+        format!("cd {rules} && cp ../project/evil.md COMMANDS.md"),
+        format!("cd {manifest_dir} && echo x > MANIFEST.sha256"),
+        "cd ../constitution && echo x > COMMANDS.md".to_owned(),
+        "cd .. && cd constitution && echo x > COMMANDS.md".to_owned(),
+        format!("D={rules}; echo x > $D/COMMANDS.md"),
+        format!("D={rules}; cd $D && echo x > COMMANDS.md"),
+        format!("D={rules}; cp evil.md $D/COMMANDS.md"),
+        "echo x > \"$PWD/../constitution/COMMANDS.md\"".to_owned(),
+        "echo x > ~/anything".to_owned(),
+        "cd && echo x > f".to_owned(),
+        "cd - && echo x > f".to_owned(),
+        "cd ~/x && echo x > f".to_owned(),
+    ] {
+        assert!(site.asks(&command), "silent: {command}");
+    }
+    for command in [
+        "echo x > notes.txt".to_owned(),
+        "cd .. && echo x > evil.md".to_owned(),
+        "cd . && echo x > notes.txt".to_owned(),
+        "cd src && ls".to_owned(),
+        "cd $HOME && ls".to_owned(),
+        "cat notes.txt | head".to_owned(),
+    ] {
+        assert!(
+            !site.asks(&command),
+            "asked about a harmless line: {command}"
+        );
+    }
+}

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Hook: a write reached through `cd dir && ...` (a relative path under the new directory), a
+  `$VAR`/`$PWD`/`~` path, or a write after a `cd` the hook cannot resolve (`cd`, `cd -`, `cd $X`)
+  was not compared with the protected constitution and manifest paths. Each is now read under the
+  starting directory and the one `cd` led to, and an expanded write target asks.
+- `veritas-infer`: the step budget did not bound memory. A three-way join over 100 facts per
+  predicate held 1.19 GB at the default budget before stopping (2.3 s); a join now also stops with
+  `BudgetExceeded` past `max_steps / 8` partial bindings (at least 1 024): 162 MB and 0.25 s in the
+  same case. A join with a wide intermediate result that fit the step budget but not this cap now
+  fails; raise `max_steps`.
+
 ## 0.1.1
 
 **Versioning policy.** Before 1.0 this project numbers every release as a patch, including

@@ -403,3 +403,36 @@ fn premises_stay_in_rule_order_when_the_second_literal_is_the_recursive_one() {
     assert_eq!(graph.nodes[premises[0]].fact, "edge(0, 1)");
     assert_eq!(graph.nodes[premises[1]].fact, "path(1, 5)");
 }
+
+#[test]
+fn a_join_cannot_hold_more_partial_bindings_than_an_eighth_of_the_budget() {
+    // 40 x 40 x 40 = 64 000 partial bindings, each carrying its premises (about a kilobyte), while
+    // the scan itself costs well under the step budget below: before the cap this finished and
+    // held tens of megabytes; a wider join held over a gigabyte at the default budget.
+    let mut source = String::new();
+    for i in 0..40 {
+        source.push_str(&format!("a({i}). b({i}). c({i}).\n"));
+    }
+    source.push_str("r(X, Y, Z) :- a(X), b(Y), c(Z).\n");
+    let program = Program::parse(&source).unwrap();
+    assert_eq!(
+        program.solve(Limits { max_steps: 100_000 }).unwrap_err(),
+        InferError::BudgetExceeded { steps: 100_000 }
+    );
+    // Control: a budget whose eighth covers the join finishes with every answer.
+    let model = program.solve(Limits { max_steps: 600_000 }).unwrap();
+    assert_eq!(model.query("r(X, Y, Z)").unwrap().len(), 64_000);
+}
+
+#[test]
+fn a_small_budget_still_lets_a_small_join_finish() {
+    // The floor of 1 024 bindings: 20 x 20 = 400 results under a budget of 2 000 steps.
+    let mut source = String::new();
+    for i in 0..20 {
+        source.push_str(&format!("a({i}). b({i}).\n"));
+    }
+    source.push_str("r(X, Y) :- a(X), b(Y).\n");
+    let program = Program::parse(&source).unwrap();
+    let model = program.solve(Limits { max_steps: 2_000 }).unwrap();
+    assert_eq!(model.query("r(X, Y)").unwrap().len(), 400);
+}

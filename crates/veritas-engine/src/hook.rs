@@ -234,6 +234,31 @@ fn windows_spelling(word: &str) -> String {
     }
 }
 
+/// The directory a `cd` names, when it is one plain word the hook can resolve. `cd`, `cd -`,
+/// `cd $X`, `cd ~/x`, `popd` and anything with an option give `None`.
+fn cd_target(words: &[String]) -> Option<&str> {
+    let [program, arg] = words else {
+        return None;
+    };
+    (program == "cd" && !arg.starts_with('-') && !is_expanded_path(arg)).then_some(arg.as_str())
+}
+
+/// A word the shell rewrites before the program sees it (`~`, `$VAR`), so the path the hook
+/// reads is not the path that is written.
+fn is_expanded_path(word: &str) -> bool {
+    let value = word.split_once('=').map_or(word, |(_, value)| value);
+    [word, value].iter().any(|w| {
+        w.starts_with('~')
+            || w.starts_with('$')
+            || (w.contains('$') && w.contains('/'))
+            || w.contains('`')
+    })
+}
+
+fn expanded_reason(word: &str) -> String {
+    format!("a write to `{word}`, a path the shell expands")
+}
+
 fn is_write_class(action: &str) -> bool {
     !matches!(action, "read_files" | "run_tests")
 }
@@ -428,6 +453,9 @@ impl<'a> Hook<'a> {
                 .chain(args)
                 .filter(|a| !a.starts_with('-') || a.contains('='))
             {
+                if writing && is_expanded_path(arg) {
+                    out.unlisted.push(expanded_reason(arg));
+                }
                 self.path_classes(cwd, arg, writing, &mut out.actions);
             }
         }
@@ -435,6 +463,9 @@ impl<'a> Hook<'a> {
             out.actions.insert("edit_source".to_owned());
         }
         for target in &simple.writes {
+            if is_expanded_path(target) {
+                out.unlisted.push(expanded_reason(target));
+            }
             self.path_classes(cwd, target, true, &mut out.actions);
         }
         for source in &simple.reads {
@@ -451,23 +482,59 @@ impl<'a> Hook<'a> {
         if simples.is_empty() {
             return Classified::unlisted("an empty command");
         }
-        let mut all = Classified::default();
-        for simple in &simples {
-            let one = self.classify_simple(simple, cwd);
-            all.actions.extend(one.actions);
-            all.unlisted.extend(one.unlisted);
-        }
+        let mut all = self.classify_line(&simples, cwd);
         // The same text read with every backslash literal (how a Windows shell or program reads
         // a path): whatever it would make the command do is owed as well. Only the actions are
         // taken, since a program name read that way is the POSIX reading's business.
         if let Ok(literal) = split_literal(command)
             && literal != simples
         {
-            for simple in &literal {
-                all.actions
-                    .extend(self.classify_simple(simple, cwd).actions);
+            all.actions
+                .extend(self.classify_line(&literal, cwd).actions);
+        }
+        all
+    }
+
+    /// Classify the simple commands of one line in order, following `cd`.
+    ///
+    /// A relative path after `cd dir` names a file under `dir`, not under the hook's `cwd`. The
+    /// splitter does not keep `;`, `&&` and `|` apart (after a pipe `cd` changes nothing), so each
+    /// command is read under the starting directory and under the one `cd` led to, and a write
+    /// after a `cd` whose target is not a plain word (`cd`, `cd -`, `cd $X`, `cd ~/x`) asks.
+    fn classify_line(&self, simples: &[Simple], start: &Path) -> Classified {
+        let mut all = Classified::default();
+        let mut moved: Option<PathBuf> = None;
+        let mut lost = false;
+        for simple in simples {
+            let one = self.classify_simple(simple, start);
+            let mut writes =
+                !simple.writes.is_empty() || one.actions.iter().any(|a| is_write_class(a));
+            all.actions.extend(one.actions);
+            all.unlisted.extend(one.unlisted);
+            if let Some(dir) = &moved {
+                let again = self.classify_simple(simple, dir);
+                writes |= again.actions.iter().any(|a| is_write_class(a));
+                all.actions.extend(again.actions);
+                all.unlisted.extend(again.unlisted);
+            }
+            if lost && writes {
+                all.unlisted
+                    .push("a write after a `cd` to a directory the hook cannot resolve".to_owned());
+            }
+            if matches!(
+                simple.words.first().map(String::as_str),
+                Some("cd" | "pushd" | "popd")
+            ) {
+                match cd_target(&simple.words) {
+                    Some(arg) => {
+                        let base = moved.as_deref().unwrap_or(start);
+                        moved = Some(Self::resolve(base, arg));
+                    }
+                    None => lost = true,
+                }
             }
         }
+        all.unlisted.dedup();
         all
     }
 

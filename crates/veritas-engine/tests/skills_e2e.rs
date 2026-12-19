@@ -263,3 +263,189 @@ fn the_skill_library_is_protected_from_the_agent_like_the_constitution() {
         "{answer}"
     );
 }
+
+// ---- measured routing quality ------------------------------------------------------------------------------
+
+/// What a reasonable reader would want for each request, written before looking at the keyword
+/// lists. `want` are the skills that must be present; anything else selected counts against
+/// precision unless it is a prerequisite or an approved risk requirement of something wanted.
+const LABELED: &[(&str, &[&str])] = &[
+    ("fix the typo in the README", &[]),
+    (
+        "rename this variable to something clearer",
+        &["refactoring"],
+    ),
+    ("what does this function return when the list is empty", &[]),
+    ("add a retry with backoff to the HTTP client", &[]),
+    (
+        "investigate how RFC 9110 defines idempotent methods before changing the client",
+        &["research_before_implement"],
+    ),
+    (
+        "the page fails WCAG contrast, fix the colors",
+        &["ui_accessibility"],
+    ),
+    (
+        "make the settings interface usable with a screen reader",
+        &["ui_accessibility"],
+    ),
+    (
+        "we need a faster lookup, would a hashmap or a btree fit better here",
+        &["data_structures_algorithms"],
+    ),
+    (
+        "this algorithm is quadratic, lower its complexity",
+        &["algorithmic_lowering"],
+    ),
+    (
+        "why does the scheduler starve this thread",
+        &["os_internals"],
+    ),
+    (
+        "memory mapped file is corrupted after a crash, check the syscall sequence",
+        &["os_internals"],
+    ),
+    (
+        "apply the observer pattern to decouple the notifications",
+        &["design_patterns"],
+    ),
+    (
+        "reduce coupling between the layers and respect the boundaries",
+        &["clean_architecture"],
+    ),
+    (
+        "the claims in this blog post look unsupported, check the sources",
+        &["skeptical_research"],
+    ),
+    (
+        "verify the invariant holds after every transaction",
+        &["verification"],
+    ),
+    (
+        "refactor the module to remove duplication",
+        &["refactoring"],
+    ),
+    ("write tests for the parser", &["testing"]),
+    (
+        "pesquise as fontes e verifique a hipótese do artigo",
+        &["skeptical_research"],
+    ),
+    (
+        "melhore a acessibilidade e o contraste da interface",
+        &["ui_accessibility"],
+    ),
+    (
+        "reduza o acoplamento entre as camadas",
+        &["clean_architecture"],
+    ),
+    (
+        "qual padrão de projeto serve para criar objetos de vários tipos",
+        &["design_patterns"],
+    ),
+    (
+        "explique a complexidade desse algoritmo",
+        &["algorithmic_lowering"],
+    ),
+    ("bump the version number in Cargo.toml", &[]),
+    ("update the changelog for the release", &[]),
+    (
+        "implement a priority queue and prove it keeps the heap invariant",
+        &["data_structures_algorithms", "verification"],
+    ),
+    (
+        "read the spec for the file format, then implement the parser and test it",
+        &["research_before_implement", "testing"],
+    ),
+    ("deploy to production", &["verification"]),
+    ("the build is slow", &[]),
+    ("make it faster", &[]),
+    ("clean up the code", &[]),
+];
+
+/// Prerequisites in the reference constitution (`requires/2` and `skill_required_at_risk/2`),
+/// restated here so the measurement does not trust the thing it measures.
+fn allowed_extras(wanted: &[&str]) -> Vec<String> {
+    let requires = [
+        ("research_before_implement", "skeptical_research"),
+        ("algorithmic_lowering", "data_structures_algorithms"),
+        ("refactoring", "testing"),
+        ("clean_architecture", "design_patterns"),
+    ];
+    let mut all: Vec<String> = wanted.iter().map(|s| (*s).to_owned()).collect();
+    loop {
+        let before = all.len();
+        for (a, b) in requires {
+            if all.iter().any(|s| s == a) && !all.iter().any(|s| s == b) {
+                all.push(b.to_owned());
+            }
+        }
+        if all.len() == before {
+            return all;
+        }
+    }
+}
+
+#[test]
+fn routing_quality_on_labeled_requests_is_measured_and_its_misses_are_listed() {
+    let every: Vec<&str> = SKILLS
+        .iter()
+        .copied()
+        .chain([
+            "os_internals",
+            "design_patterns",
+            "clean_architecture",
+            "ui_accessibility",
+        ])
+        .collect();
+    let site = Site::new(&every);
+    // The fixture project carries `index.html`, a project marker for `ui_accessibility`; a first
+    // run of this measurement left it in and every request got that skill. The marker works as
+    // designed, so the measurement uses a project without it.
+    std::fs::remove_file(site.project.path().join("index.html")).unwrap();
+    let mut server = site.server(true);
+    let (mut tp, mut fnn, mut fp) = (0usize, 0usize, 0usize);
+    let mut misses = Vec::new();
+    let mut exact = 0usize;
+    for (text, want) in LABELED {
+        let got = selected(&route(&mut server, json!({"text": text})));
+        let ok_set = allowed_extras(want);
+        let missing: Vec<&&str> = want
+            .iter()
+            .filter(|w| !got.iter().any(|g| g == **w))
+            .collect();
+        let extra: Vec<&String> = got
+            .iter()
+            .filter(|g| !ok_set.contains(g) && *g != "verification")
+            .collect();
+        // `verification` rides along at high risk by rule; it is wrong only for a low-risk request.
+        let verification_ok = !got.iter().any(|g| g == "verification")
+            || want.contains(&"verification")
+            || text.contains("deploy");
+        tp += want.len() - missing.len();
+        fnn += missing.len();
+        fp += extra.len() + usize::from(!verification_ok);
+        if missing.is_empty() && extra.is_empty() && verification_ok {
+            exact += 1;
+        } else {
+            misses.push(format!("{text:?}: want {want:?} got {got:?}"));
+        }
+    }
+    let precision = tp as f64 / (tp + fp) as f64;
+    let recall = tp as f64 / (tp + fnn) as f64;
+    eprintln!(
+        "routing: {} requests, exact {exact}, recall {recall:.2}, precision {precision:.2} (tp {tp}, fn {fnn}, fp {fp})",
+        LABELED.len()
+    );
+    for miss in &misses {
+        eprintln!("  miss: {miss}");
+    }
+    // Regression floor, set after the first measurement (see docs/design/evaluation.md); it
+    // guards against getting worse, it is not an acceptance criterion the router was tuned to.
+    assert!(
+        recall >= RECALL_FLOOR && precision >= PRECISION_FLOOR,
+        "{recall} {precision}"
+    );
+}
+
+const RECALL_FLOOR: f64 = 0.9;
+const PRECISION_FLOOR: f64 = 0.85;

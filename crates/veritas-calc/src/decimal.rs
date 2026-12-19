@@ -17,10 +17,14 @@ pub enum Rounding {
     HalfEven,
     /// Toward zero (truncate).
     Down,
+    /// Toward negative infinity.
+    Floor,
+    /// Toward positive infinity.
+    Ceil,
 }
 
 impl Rounding {
-    /// Parse `half_up`, `half_even` or `down`.
+    /// Parse `half_up`, `half_even`, `down`, `floor` or `ceil`.
     ///
     /// # Errors
     /// [`CalcError::Parse`] for anything else.
@@ -29,8 +33,10 @@ impl Rounding {
             "half_up" => Ok(Self::HalfUp),
             "half_even" => Ok(Self::HalfEven),
             "down" => Ok(Self::Down),
+            "floor" => Ok(Self::Floor),
+            "ceil" => Ok(Self::Ceil),
             _ => Err(CalcError::Parse {
-                what: "rounding mode (half_up, half_even, down)",
+                what: "rounding mode (half_up, half_even, down, floor, ceil)",
                 text: text.to_owned(),
             }),
         }
@@ -50,12 +56,30 @@ fn pow10(n: u32) -> Result<i128, CalcError> {
 }
 
 /// `n / d` rounded by `mode`; `d` must be non-zero.
-fn div_round(n: i128, d: i128, mode: Rounding) -> Result<i128, CalcError> {
+pub(crate) fn div_round(n: i128, d: i128, mode: Rounding) -> Result<i128, CalcError> {
     let (q, r) = (n.checked_div(d).ok_or(CalcError::Overflow)?, n % d);
     if r == 0 || mode == Rounding::Down {
         return Ok(q);
     }
     let sign = if (n < 0) != (d < 0) { -1 } else { 1 };
+    // `q` is truncated toward zero, so the remainder is on the side of `sign`.
+    match mode {
+        Rounding::Floor => {
+            return if sign < 0 {
+                q.checked_sub(1).ok_or(CalcError::Overflow)
+            } else {
+                Ok(q)
+            };
+        }
+        Rounding::Ceil => {
+            return if sign > 0 {
+                q.checked_add(1).ok_or(CalcError::Overflow)
+            } else {
+                Ok(q)
+            };
+        }
+        _ => {}
+    }
     // |r| < |d| <= 2^127, so doubling stays inside u128.
     let twice = r.unsigned_abs() * 2;
     let divisor = d.unsigned_abs();

@@ -10,12 +10,16 @@ routing) and `veritas-engine` (stdio MCP server: `decide`, inference, `route` an
 
 ```bash
 veritas-knowledge --constitution <dir> --manifest <file> [--library <dir> [--author <name>]]
-veritas-engine    --constitution <dir> --manifest <file> [--eval <examples.jsonl>]
+veritas-engine    --constitution <dir> --manifest <file> [--library <dir> [--author <name>]] [--eval <examples.jsonl>]
 ```
 
+`veritas-engine` is the one server to register: `decide`, `route`, `infer`, `infer_explain`,
+`calc`, `knowledge`, plus `constitution_get` and, with `--library`, `library_query`, `skill_get`
+and `library_write`. `veritas-knowledge` is the same constitution and library tools alone.
+
 The manifest (`sha256sum` format) must live where the agent cannot write it. The committed
-`.mcp.json` registers the server for Claude Code and reads the two paths from `VERITAS_CONSTITUTION`
-and `VERITAS_MANIFEST` (build first with `cargo build -p veritas-knowledge`). See [`docs/design/architecture.md`](docs/design/architecture.md).
+`.mcp.json` registers `veritas-engine` for Claude Code and reads the two paths from `VERITAS_CONSTITUTION`
+and `VERITAS_MANIFEST` (build first with `cargo build -p veritas-engine`). See [`docs/design/architecture.md`](docs/design/architecture.md).
 
 ## Reference constitution
 
@@ -41,6 +45,21 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## Connecting to Claude Code
+
+With the manifest in place (see above), the binary prints or installs its own configuration:
+
+```bash
+veritas-engine --constitution <dir> --manifest <file> --print-config          # hooks + .mcp.json entry
+veritas-engine --constitution <dir> --manifest <file> --apply ~/.claude/settings.json
+```
+
+`--apply` merges the four hooks into the named settings file, leaves other hooks (ai-memory's, for
+example) and settings as they are, replaces only its own earlier entries (running it twice changes
+nothing) and keeps the previous file as `settings.json.bak`. Nothing is written unless you pass
+`--apply`; the constitution must load first. Use `.claude/settings.local.json` in one project to
+try it before applying it to every project. The MCP entry is printed, not written.
 
 ## Hooks for Claude Code
 
@@ -113,9 +132,9 @@ rows) and enumerates every action with every subset of the evidence it owes. Run
 regenerating the manifest.
 
 Limits: paths inside a shell command are compared as written (after following a plain `cd dir`; a
-write to a `~`, `$VAR` path, or after a `cd` the hook cannot resolve, asks), so on Windows Git Bash (`/c/Users/...`
-against `C:\Users\...`) the protection of the constitution tree through Bash is not verified; the
-Edit and Write tools are checked. The lists are a starting point and do not make a shell safe (an allowed program can run
+write to a `~`, `$VAR` path, or after a `cd` the hook cannot resolve, asks). On Windows a Git Bash
+(`/c/Users/...`) or Cygwin path is translated to the drive path before the comparison; that
+translation is unit-tested but has not been run on a Windows machine. The lists are a starting point and do not make a shell safe (an allowed program can run
 anything: a build script, a test). The state directory should sit outside the project.
 
 ## Classifier examples

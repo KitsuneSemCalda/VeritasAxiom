@@ -58,11 +58,15 @@ fn handshake_and_tool_list() {
         server.tool_names(),
         [
             "calc",
+            "constitution_get",
             "decide",
             "infer",
             "infer_explain",
             "knowledge",
-            "route"
+            "library_query",
+            "library_write",
+            "route",
+            "skill_get"
         ]
     );
 }
@@ -699,4 +703,164 @@ fn decide_over_the_protocol_uses_the_reference_constitution() {
         .tool("decide", json!({"actions": ["deploy"], "facts": [{"fact": "text_risk(low)", "source": "classifier"}]}))
         .is_ok());
     assert!(server.alive());
+}
+
+// ---- connecting to Claude Code ---------------------------------------------------------
+
+#[test]
+fn print_config_and_apply_install_the_hooks_without_touching_other_entries() {
+    let fx = fixture();
+    let mut args = fx.args();
+    args.push("--print-config".into());
+    let (exit, out, err) = run_to_exit(EXE, &args);
+    assert_eq!(exit, Some(0), "{out}{err}");
+    for flag in [
+        "pre-tool-use",
+        "post-tool-use",
+        "user-prompt-submit",
+        "stop",
+    ] {
+        assert!(out.contains(&format!("--hook {flag}")), "{out}");
+    }
+    assert!(
+        out.contains("mcpServers") && out.contains("veritas-engine"),
+        "{out}"
+    );
+
+    let settings = fx.temp.path().join("settings.json");
+    let other = r#"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"other.sh"}]}]}}"#;
+    std::fs::write(&settings, other).unwrap();
+    let mut args = fx.args();
+    args.extend(["--apply".into(), settings.clone().into()]);
+    let (exit, out, err) = run_to_exit(EXE, &args);
+    assert_eq!(exit, Some(0), "{out}{err}");
+    let merged: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(merged["theme"], "dark");
+    assert_eq!(merged["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    assert_eq!(merged["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(fx.temp.path().join("settings.json.bak")).unwrap(),
+        other
+    );
+    // A second run changes nothing.
+    let (exit, _, _) = run_to_exit(EXE, &args);
+    assert_eq!(exit, Some(0));
+    let again: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(again, merged);
+}
+
+#[test]
+fn nothing_is_installed_for_a_constitution_that_does_not_load() {
+    let fx = fixture();
+    std::fs::write(fx.constitution.join("RULES.md"), "# tampered\n").unwrap();
+    let settings = fx.temp.path().join("settings.json");
+    let mut args = fx.args();
+    args.extend(["--apply".into(), settings.clone().into()]);
+    let (exit, _, err) = run_to_exit(EXE, &args);
+    assert_eq!(exit, Some(1), "{err}");
+    assert!(err.contains("does not match its manifest"), "{err}");
+    assert!(!settings.exists());
+    // The two modes cannot be combined.
+    let mut args = fixture().args();
+    args.extend(["--print-config".into(), "--check".into()]);
+    assert_eq!(run_to_exit(EXE, &args).0, Some(2));
+}
+
+#[test]
+fn doctor_reports_installed_missing_and_unreadable_settings() {
+    let fx = fixture();
+    let settings = fx.temp.path().join("settings.json");
+    let doctor = |fx: &Fixture| {
+        let mut args = fx.args();
+        args.extend(["--doctor".into(), settings.clone().into()]);
+        run_to_exit(EXE, &args)
+    };
+    let (exit, out, _) = doctor(&fx);
+    assert_eq!(exit, Some(1), "{out}");
+    assert!(
+        out.contains("MISSING PreToolUse") && out.contains("--apply"),
+        "{out}"
+    );
+
+    let mut args = fx.args();
+    args.extend(["--apply".into(), settings.clone().into()]);
+    assert_eq!(run_to_exit(EXE, &args).0, Some(0));
+    let (exit, out, _) = doctor(&fx);
+    assert_eq!(exit, Some(0), "{out}");
+    assert_eq!(out.matches("  ok ").count(), 4, "{out}");
+
+    // The manifest moved: the installed commands point at the old one.
+    let moved = fx.temp.path().join("moved.sha256");
+    std::fs::copy(&fx.manifest, &moved).unwrap();
+    let mut args = fx.args();
+    args[3] = moved.into();
+    args.extend(["--doctor".into(), settings.clone().into()]);
+    let (exit, out, _) = run_to_exit(EXE, &args);
+    assert_eq!(exit, Some(1), "{out}");
+    assert!(out.contains("STALE"), "{out}");
+
+    std::fs::write(&settings, "{ nope").unwrap();
+    assert_eq!(doctor(&fx).0, Some(2));
+}
+
+#[test]
+fn one_server_serves_the_constitution_text_and_the_quarantined_library() {
+    let fx = fixture();
+    // Without --library the text is served and the library tools say how to enable them.
+    let mut plain = Server::start(EXE, &fx.args());
+    assert_eq!(plain.tool("constitution_get", json!({})).text(), "RULES.md");
+    assert!(
+        plain
+            .tool("constitution_get", json!({"path": "RULES.md"}))
+            .text()
+            .contains("action_risk(read_logs, low)")
+    );
+    for (tool, args) in [
+        ("library_query", json!({"query": "anything"})),
+        ("skill_get", json!({"name": "x"})),
+    ] {
+        let out = plain.tool(tool, args);
+        assert!(!out.is_ok(), "{tool}: {out:?}");
+        assert!(format!("{out:?}").contains("--library"), "{tool}: {out:?}");
+    }
+    assert!(
+        !plain
+            .tool("constitution_get", json!({"path": "../x"}))
+            .is_ok()
+    );
+    drop(plain);
+
+    // With --library a proposal is queued, and neither searchable nor readable until approved.
+    let mut server = Server::start(EXE, &fx.args_with_library());
+    let written = server.tool(
+        "library_write",
+        json!({"name": "note-one", "title": "T", "kind": "note", "body": "alpha beta"}),
+    );
+    assert_eq!(written.json()["status"], "pending review");
+    assert!(fx.library.join("pending").join("note-one.md").exists());
+    assert_eq!(
+        server
+            .tool("library_query", json!({"query": "alpha"}))
+            .json()["count"],
+        0
+    );
+    assert!(
+        !server
+            .tool("skill_get", json!({"name": "note-one"}))
+            .is_ok()
+    );
+    // The decision tools still work on the same process.
+    assert!(
+        server
+            .tool("route", json!({"text": "refactor the module"}))
+            .is_ok()
+    );
+    drop(server);
+
+    // --author without --library is a usage error.
+    let (exit, _, err) = run_to_exit(
+        EXE,
+        &[fx.args(), vec!["--author".into(), "x".into()]].concat(),
+    );
+    assert_eq!(exit, Some(2), "{err}");
 }

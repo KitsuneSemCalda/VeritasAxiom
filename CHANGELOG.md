@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+- `veritas-engine` is now the one MCP server: it also serves `constitution_get` and, with
+  `--library <dir> [--author <name>]`, `library_query`, `skill_get` and `library_write` (the library
+  tools answer "start the server with --library" without it). `veritas-knowledge` still works alone.
+  The committed `.mcp.json` registers only `veritas-engine`. `--print-config` includes `--library`.
+- `veritas-engine --print-config` prints the Claude Code hooks (`settings.json`) and the MCP entry
+  (`.mcp.json`) for a constitution that loads; `--apply <settings.json>` merges the four hooks into
+  that file, keeping other tools' hooks and settings, replacing only its own earlier entries, and
+  leaving the previous file as `<file>.bak`.
+- `sqlite3` is read-only for the hook when it opens with `-readonly` and runs one `SELECT` of listed
+  words and functions or a schema dot-command (`.tables`, `.schema`, ...). `writefile()`,
+  `.shell`, `.output`, `ATTACH`, `PRAGMA` and a second statement still ask. Checked against the real
+  `sqlite3` (an accepted line leaves no file) and by a seeded-defect run that allows `writefile`.
+- `eval/classifier-examples.jsonl`: 60 labeled requests for `--eval`. The keyword classifier does
+  not pass it (see `docs/design/evaluation.md`).
+
+### Changed
+- Hook, Windows: a Git Bash (`/c/Users/x`) or Cygwin (`/cygdrive/c/x`) path is read as the drive
+  path it names before it is compared with the constitution and manifest. Unit-tested for the
+  translation; not run on Windows.
+
 ### Fixed
 - Hook: a write reached through `cd dir && ...` (a relative path under the new directory), a
   `$VAR`/`$PWD`/`~` path, or a write after a `cd` the hook cannot resolve (`cd`, `cd -`, `cd $X`)

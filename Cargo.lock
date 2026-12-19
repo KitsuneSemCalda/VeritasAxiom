@@ -1192,6 +1192,8 @@ dependencies = [
  "veritas-classify",
  "veritas-constitution",
  "veritas-infer",
+ "veritas-knowledge",
+ "veritas-library",
  "veritas-proof",
 ]
 

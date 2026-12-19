@@ -29,11 +29,16 @@ struct Args {
     epistemic: Option<PathBuf>,
     check: bool,
     attest: bool,
+    print_config: bool,
+    apply: Option<PathBuf>,
+    doctor: Option<PathBuf>,
+    library: Option<PathBuf>,
+    author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
-[--state <dir> | --no-state] [--skills <dir>]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
+[--epistemic <dir> [--attest]] [--check | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -45,6 +50,11 @@ fn parse_args() -> Result<Args, String> {
     let mut epistemic = None;
     let mut check = false;
     let mut attest = false;
+    let mut print_config = false;
+    let mut apply = None;
+    let mut doctor = None;
+    let mut library = None;
+    let mut author = None;
     let mut no_state = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -54,6 +64,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--attest" {
             attest = true;
+            continue;
+        }
+        if flag == "--print-config" {
+            print_config = true;
             continue;
         }
         if flag == "--no-state" {
@@ -67,6 +81,10 @@ fn parse_args() -> Result<Args, String> {
             "--constitution" => constitution = Some(PathBuf::from(value)),
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
+            "--apply" => apply = Some(PathBuf::from(value)),
+            "--doctor" => doctor = Some(PathBuf::from(value)),
+            "--library" => library = Some(PathBuf::from(value)),
+            "--author" => author = Some(value),
             "--state" => state = Some(PathBuf::from(value)),
             "--skills" => skills = Some(PathBuf::from(value)),
             "--epistemic" => epistemic = Some(PathBuf::from(value)),
@@ -76,13 +94,27 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [eval.is_some(), hook.is_some(), check, attest]
-        .iter()
-        .filter(|on| **on)
-        .count()
+    if [
+        eval.is_some(),
+        hook.is_some(),
+        check,
+        attest,
+        print_config,
+        apply.is_some(),
+        doctor.is_some(),
+    ]
+    .iter()
+    .filter(|on| **on)
+    .count()
         > 1
     {
-        return Err("`--check`, `--eval`, `--hook` and `--attest` cannot be combined".to_owned());
+        return Err(
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply` and `--doctor` cannot be combined"
+                .to_owned(),
+        );
+    }
+    if author.is_some() && library.is_none() {
+        return Err("`--author` needs `--library <dir>`".to_owned());
     }
     if no_state && state.is_some() {
         return Err("`--state` and `--no-state` contradict each other".to_owned());
@@ -104,6 +136,11 @@ fn parse_args() -> Result<Args, String> {
             epistemic,
             check,
             attest,
+            print_config,
+            apply,
+            doctor,
+            library,
+            author: author.unwrap_or_else(|| "agent".to_owned()),
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -187,6 +224,103 @@ fn run_hook(
     ExitCode::SUCCESS
 }
 
+/// Print the Claude Code configuration for this constitution, or merge the hooks into a settings
+/// file. The constitution has already loaded, so the paths named here are known to work.
+fn run_install(args: &Args) -> ExitCode {
+    let absolute = |path: &PathBuf| {
+        path.canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let setup = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|binary| {
+            Ok(veritas_engine::Setup {
+                binary,
+                constitution: absolute(&args.constitution)?,
+                manifest: absolute(&args.manifest)?,
+                state: args.state.clone(),
+                library: match &args.library {
+                    Some(dir) => Some(absolute(dir)?),
+                    None => None,
+                },
+            })
+        });
+    if let Some(path) = &args.doctor {
+        return run_doctor(path, setup);
+    }
+    let result = setup.and_then(|setup| match &args.apply {
+        Some(path) => veritas_engine::apply_hooks(path, &setup).map(|()| {
+            format!(
+                "hooks installed in {} (previous file kept as .bak)",
+                path.display()
+            )
+        }),
+        None => setup.hooks().map(|hooks| {
+            format!(
+                "# settings.json (merge, or use --apply <file>):\n{}\n# .mcp.json:\n{}",
+                serde_json::to_string_pretty(&hooks).unwrap_or_default(),
+                serde_json::to_string_pretty(&setup.mcp()).unwrap_or_default()
+            )
+        }),
+    });
+    match result {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Report, event by event, whether the settings file holds this program's hooks. Exit 1 when
+/// any is missing or stale. The constitution has already loaded.
+fn run_doctor(path: &std::path::Path, setup: Result<veritas_engine::Setup, String>) -> ExitCode {
+    let setup = match setup {
+        Ok(setup) => setup,
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let settings = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("not valid JSON: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(e.to_string()),
+    };
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("veritas-engine: {}: {error}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    println!("constitution and manifest load; matrix checked at start");
+    println!("hooks in {}:", path.display());
+    let mut healthy = true;
+    for (event, state) in veritas_engine::diagnose(&settings, &setup) {
+        match state {
+            veritas_engine::HookState::Installed => println!("  ok      {event}"),
+            veritas_engine::HookState::Missing => {
+                healthy = false;
+                println!("  MISSING {event}");
+            }
+            veritas_engine::HookState::Stale(command) => {
+                healthy = false;
+                println!("  STALE   {event}: {command}");
+            }
+        }
+    }
+    if healthy {
+        ExitCode::SUCCESS
+    } else {
+        println!("fix with: veritas-engine ... --apply {}", path.display());
+        ExitCode::FAILURE
+    }
+}
+
 /// The operator's channel for an origin an agent cannot claim: one request as JSON on stdin, the
 /// record on stdout. The server must not be running on the same store (the lock says so).
 fn run_attest(server: &EngineServer) -> ExitCode {
@@ -235,6 +369,9 @@ async fn main() -> ExitCode {
             return refuse(&args, &error.to_string());
         }
     };
+    if args.print_config || args.apply.is_some() || args.doctor.is_some() {
+        return run_install(&args);
+    }
     let server = match EngineServer::new(model) {
         Ok(server) => server,
         Err(error) => {
@@ -248,6 +385,14 @@ async fn main() -> ExitCode {
         Ok(server) => server,
         Err(error) => return refuse(&args, &format!("epistemic state: {error}")),
     };
+    let mut docs = veritas_knowledge::KnowledgeServer::new(constitution.clone());
+    if let Some(dir) = &args.library {
+        match veritas_library::Library::open(dir, &args.author) {
+            Ok(library) => docs = docs.with_library(library),
+            Err(error) => return refuse(&args, &format!("library: {error}")),
+        }
+    }
+    let server = server.with_docs(docs);
     if args.attest {
         return run_attest(&server);
     }

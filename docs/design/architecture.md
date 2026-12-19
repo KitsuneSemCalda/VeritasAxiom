@@ -11,13 +11,20 @@ packs, not Rust code.
 
 ## Servers
 
-Two MCP servers. The engine server loads and verifies the constitution itself; querying the
-knowledge server over MCP instead is deferred.
+One MCP server for everything: `veritas-engine`. It loads and verifies the constitution itself and
+carries the knowledge server's four tools, delegating to the `veritas-knowledge` library crate
+(started with `--library <dir>`, the library tools say so when it is missing). The standalone
+`veritas-knowledge` binary still works for a client that wants only the constitution text and the
+library, with no decisions. This reverses the earlier two-server decision: the reason for it was
+that the process that decides should not also hold the one agent-reachable write path. The write
+path is unchanged (`library_write` only creates `pending/<name>.md`, never searchable until the
+operator approves it), and the hook still asks for any tool it does not know, so the trade is a
+single registration for a library write that now sits in the same process as `decide`.
 
-| Binary | Serves | Tools (draft) |
+| Binary | Serves | Tools |
 |---|---|---|
-| `veritas-knowledge` | constitution (read-only) and knowledge library (writable, with attribution) | `constitution_get`, `library_query`, `library_write`, `skill_get` |
-| `veritas-engine` | the engines | `decide`, `route`, `infer`, `infer_explain`, `calc` |
+| `veritas-engine` | the engines, the constitution text and the library | `decide`, `route`, `infer`, `infer_explain`, `calc`, `knowledge`, `constitution_get`, `library_query`, `skill_get`, `library_write` |
+| `veritas-knowledge` | constitution (read-only) and knowledge library (writable, with attribution), alone | `constitution_get`, `library_query`, `library_write`, `skill_get` |
 
 Target clients: Claude Code, Codex, and any generic MCP client. Only stdio is implemented and only
 Claude Code has been exercised; streamable HTTP is not built.
@@ -231,7 +238,7 @@ reused and add the `veritas-*` crates. Git history keeps the removed code.
 - Library trust: agent writes are quarantined in `pending/` until the operator approves; `--library <dir>` with the index in `<dir>/.index/`; author stamped by the server, agent label unverified.
 - Platforms: Linux, macOS and Windows. Git is optional for the constitution tree.
 - Constitution integrity: operator-kept SHA-256 manifest verified at load.
-- Two servers: `veritas-knowledge` and `veritas-engine`.
+- One server, `veritas-engine`, carrying the constitution and library tools too; `veritas-knowledge` remains as the standalone subset.
 - Inference: Datalog-style forward chaining; backward chaining deferred until a concrete rule needs it.
 - Calc: pure function library first, expression language layered on top. Own `i128` decimal with
   scale at most 18 (no float, no dependency); called by name with text arguments. The step budget

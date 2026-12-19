@@ -92,7 +92,7 @@ fn every_action_gets_exactly_the_outcome_its_risk_promises() {
             _ if absolute.contains(&action) => "deny",
             ("critical", _) => "ask_human",
             ("high", true) => "ask_owner",
-            ("high", false) if preconditions.contains(&action) => "blocked_pending",
+            ("high" | "medium", false) if preconditions.contains(&action) => "blocked_pending",
             ("high" | "medium", false) => "allow_with_checks",
             ("low", _) => "allow",
             other => panic!("unexpected {other:?}"),
@@ -280,6 +280,8 @@ fn the_policy_table_is_the_one_that_was_approved() {
         ("read_files", "low"),
         ("run_tests", "low"),
         ("edit_source", "medium"),
+        // Planned new behavior owes recorded research first (RESEARCH.md); a plain edit does not.
+        ("implement_feature", "medium"),
         ("push", "high"),
         ("open_pull_request", "high"),
         ("modify_ci", "high"),

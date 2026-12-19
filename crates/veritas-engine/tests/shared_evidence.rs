@@ -701,3 +701,173 @@ fn a_calculation_the_server_reproduced_supports_a_claim_and_a_wrong_one_records_
     let kept = knowledge(&mut again, json!({"op": "state", "entity": calc}));
     assert_eq!(kept["verification"], "verified", "{kept}");
 }
+
+// ---- research before implementing ------------------------------------------------------------
+
+fn decide_for(server: &mut Server, action: &str) -> Value {
+    let out = server.tool("decide", json!({"actions": [action]}));
+    assert!(out.is_ok(), "{}", out.text());
+    out.json()
+}
+
+fn record_source(server: &mut Server, name: &str, where_from: &str) {
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": name, "kind": "evidence"}),
+    );
+    for (to, evidence) in [("unverified", vec![]), ("supported", vec!["the-document"])] {
+        knowledge(
+            server,
+            json!({"op": "step", "entity": name, "kind": "evidence", "axis": "verification",
+                   "to": to, "rule": "research", "evidence": evidence,
+                   "justification": where_from}),
+        );
+    }
+}
+
+#[test]
+fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spec_reopens_it() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "r1", store.path());
+
+    // 1. Planning new behavior with no research: blocked, with the way out. A trivial edit is not.
+    let plan = decide_for(&mut server, "implement_feature");
+    assert_eq!(plan["decision"], "blocked_pending", "{plan}");
+    assert!(
+        plan["required_checks"]["missing"]
+            .to_string()
+            .contains("research_recorded")
+    );
+    assert_eq!(plan["evidence_context"]["research"]["satisfied"], false);
+    assert!(
+        plan["evidence_context"]["research"]["what_to_do"]
+            .as_str()
+            .unwrap()
+            .contains("src:")
+    );
+    let trivial = decide_for(&mut server, "edit_source");
+    assert!(
+        !trivial["required_checks"]["missing"]
+            .to_string()
+            .contains("research_recorded"),
+        "{trivial}"
+    );
+    // An alias gets the same gate, and the agent cannot assert the witness itself.
+    assert_eq!(
+        decide_for(&mut server, "new_feature")["decision"],
+        "blocked_pending"
+    );
+    let forged = server.tool(
+        "decide",
+        json!({"actions": ["implement_feature"], "facts": ["observed_evidence(research_recorded)"]}),
+    );
+    assert!(
+        !forged.is_ok(),
+        "an agent cannot assert the research witness"
+    );
+
+    // 2. Research is recorded as versioned sources; one is not enough, two disagreeing are not
+    //    settled, and a source that is only declared does not count.
+    record_source(
+        &mut server,
+        "src:rfc-9110-s9",
+        "RFC 9110 (June 2022), section 9.2.1: GET is safe",
+    );
+    knowledge(
+        &mut server,
+        json!({"op": "declare", "entity": "src:blog", "kind": "evidence"}),
+    );
+    let one = decide_for(&mut server, "implement_feature");
+    assert_eq!(one["decision"], "blocked_pending", "{one}");
+    assert_eq!(
+        one["evidence_context"]["research"]["recorded_sources"],
+        json!(["src:rfc-9110-s9"])
+    );
+    record_source(
+        &mut server,
+        "src:mdn-methods",
+        "MDN, HTTP request methods, retrieved 2026-12-18",
+    );
+    knowledge(
+        &mut server,
+        json!({"op": "conflict", "id": "c1", "a": "src:rfc-9110-s9", "b": "src:mdn-methods"}),
+    );
+    let clash = decide_for(&mut server, "implement_feature");
+    assert_eq!(clash["decision"], "blocked_pending", "{clash}");
+    assert_eq!(
+        clash["evidence_context"]["research"]["open_conflicts"],
+        json!(["c1"])
+    );
+
+    // 3. Settling it: the weaker source is refuted (naming what refutes it), a third is recorded.
+    knowledge(
+        &mut server,
+        json!({"op": "step", "entity": "src:mdn-methods", "kind": "evidence", "axis": "standing",
+               "to": "refuted", "rule": "research", "evidence": ["src:rfc-9110-s9"],
+               "justification": "the specification text is the primary source and says otherwise"}),
+    );
+    knowledge(&mut server, json!({"op": "maintain"}));
+    record_source(&mut server, "src:rfc-9110-s9.3", "RFC 9110 section 9.3.1");
+    let ready = decide_for(&mut server, "implement_feature");
+    assert_eq!(ready["decision"], "allow_with_checks", "{ready}");
+    assert_eq!(ready["evidence_context"]["research"]["satisfied"], true);
+    assert!(
+        ready["evidence_context"]["research"]["meaning"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read the sources")
+    );
+
+    // 4. An independent oracle before the implementation: the calc engine, not the code under test.
+    declare_claim(&mut server, "latency-budget");
+    knowledge(
+        &mut server,
+        json!({"op": "calculate", "entity": "latency-budget", "function": "decimal.mul",
+               "calc_args": ["0.25", "40"], "expect": ["10.00"]}),
+    );
+    // 5. Implement, run the whole suite under the hooks, and record what was observed.
+    std::fs::write(project.join("lib.rs"), "fn a() { /* implemented */ }").unwrap();
+    site.edited("r1", &project);
+    site.ran("r1", &project, "cargo test");
+    declare_claim(&mut server, "feature-works");
+    knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "feature-works", "check": "tests_passed"}),
+    );
+    assert_ne!(
+        decide_for(&mut server, "push")["decision"],
+        "blocked_pending"
+    );
+
+    // 6. The specification changes: the source goes stale and the research is owed again.
+    knowledge(
+        &mut server,
+        json!({"op": "step", "entity": "src:rfc-9110-s9", "kind": "evidence", "axis": "freshness",
+               "to": "stale", "rule": "research", "evidence": ["rfc-9110-errata"],
+               "justification": "an erratum changed section 9.2.1"}),
+    );
+    let reopened = decide_for(&mut server, "implement_feature");
+    assert_eq!(reopened["decision"], "blocked_pending", "{reopened}");
+    let why = reopened["evidence_context"]["research"]["not_counted"].to_string();
+    assert!(
+        why.contains("src:rfc-9110-s9") && why.contains("stale"),
+        "{why}"
+    );
+
+    // And it all survives a restart.
+    drop(server);
+    let mut again = site.server_with_store(&project, "r1", store.path());
+    assert_eq!(
+        decide_for(&mut again, "implement_feature")["decision"],
+        "blocked_pending"
+    );
+    assert_eq!(
+        knowledge(
+            &mut again,
+            json!({"op": "state", "entity": "latency-budget"})
+        )["verification"],
+        "supported"
+    );
+}

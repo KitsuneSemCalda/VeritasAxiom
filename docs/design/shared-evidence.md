@@ -104,6 +104,34 @@ wrote `human`. Two server-side operations close that without letting the agent n
   asks; `decide` and `owed` do not yet compare it with the tree. A calculation's id includes the
   engine's crate version, not a hash of the calc code.
 
+## Research before implementing (`constitution/RESEARCH.md`)
+
+The nine steps, and what carries each. The model researches and implements; the server records,
+constrains, calculates and verifies what can be checked deterministically.
+
+| Step | Carried by |
+|---|---|
+| 1. uncertainties and applicable requirements | `route` (skills incl. `skeptical_research`, `research_before_implement`), the constitution |
+| 2-3. independent, preferably primary sources, recorded with provenance and version | `knowledge declare/step` of `src:` evidence, the where-from in the justification; kept in the history |
+| 4. conflicting or unsupported conclusions | `conflict`, standing `refuted`, `owed`; an open conflict between recorded sources blocks |
+| 5. requirements and invariants | claims in the store; `derive` over declared inputs |
+| 6. independent test oracles before implementing | `knowledge calculate` (the pure calc engine, not the code under test) |
+| 7. implement under constitutional constraints | `decide`, the hooks |
+| 8. verify actual results | the hooks' observation, `knowledge observe` |
+| 9. update the epistemic state | `step` (a changed source goes stale), truth maintenance |
+
+The gate: planning `implement_feature` (aliases `new_feature`, `build_feature`, `add_feature`) owes
+`research_recorded` before execution, satisfied only by a fact the server builds from its store:
+at least `research_min_sources` (2) `src:` sources that are supported, current and not refuted, and
+no open conflict among them. A trivial change is `edit_source` and owes none of it.
+
+What this does not do, stated plainly: the server cannot read a source or tell a primary one from a
+blog; a recorded source is the agent's word (`agent_declared`) and can reach `supported` at most.
+The gate checks that research was recorded in a settled, current shape. Whether it is true is for
+the reviewer, who has the history. The hook sees commands, not intent, so this binds an agent that
+plans through `decide`; it does not by itself stop an edit made without planning. Calling new
+behavior a trivial `edit_source` is not caught here.
+
 ## `decide` output
 
 `evidence_context` on every `decide`: `shared`, `standing` (kind and the command that proved it),

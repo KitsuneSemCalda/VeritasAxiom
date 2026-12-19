@@ -50,6 +50,7 @@ domain(stage, before_execution).
 domain(stage, completion).
 
 domain(check, tests_passed).
+domain(check, research_recorded).
 domain(check, diff_reviewed).
 domain(check, workflow_reviewed).
 domain(check, backup_or_scope_confirmed).

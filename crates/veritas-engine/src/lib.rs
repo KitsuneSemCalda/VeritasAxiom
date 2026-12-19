@@ -16,6 +16,7 @@ mod hook;
 mod knowledge;
 mod matrix;
 mod options;
+mod research;
 mod shell;
 mod skills;
 mod store;
@@ -677,6 +678,14 @@ impl EngineServer {
                 (seen.facts, seen.report)
             }
         };
+        // The knowledge store is the witness for research: the server counts what was recorded.
+        let (mut observed, mut report) = (observed, report);
+        if let Ok(store) = self.store.lock()
+            && let Some(research) = research::assess(&self.model, &store)
+        {
+            report["research"] = research.report();
+            observed.extend(research.fact());
+        }
         let input = DecideInput {
             text: args.text.as_deref(),
             actions: args.actions,

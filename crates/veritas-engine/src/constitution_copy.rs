@@ -98,13 +98,18 @@ pub fn install_constitution(
     Constitution::load(source, manifest)
         .map_err(|e| format!("{} does not load: {e}", source.display()))?;
     let installed = data_dir.join("constitution");
+    // The path goes into the hooks and is compared with canonical paths later, so it is canonical.
+    let canonical = |path: &Path| {
+        path.canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
     if let (Ok(a), Ok(b)) = (source.canonicalize(), installed.canonicalize())
         && a == b
     {
-        return Ok((installed, Applied::Unchanged));
+        return Ok((b, Applied::Unchanged));
     }
     if installed.is_dir() && same_tree(source, &installed)? {
-        return Ok((installed, Applied::Unchanged));
+        return Ok((canonical(&installed)?, Applied::Unchanged));
     }
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     let staging = data_dir.join(format!("constitution.new-{}", std::process::id()));
@@ -143,7 +148,10 @@ pub fn install_constitution(
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("{}: {e}", installed.display()));
     }
-    Ok((installed, Applied::Written { backup: previous }))
+    Ok((
+        canonical(&installed)?,
+        Applied::Written { backup: previous },
+    ))
 }
 
 #[cfg(test)]

@@ -932,6 +932,7 @@ impl Bench {
         )
     }
 
+    #[cfg(unix)]
     fn ran(&self, name: &str) -> Option<String> {
         std::fs::read_to_string(self.bin.join(format!("{name}.ran"))).ok()
     }

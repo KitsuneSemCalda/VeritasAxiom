@@ -129,3 +129,27 @@ fn a_link_in_the_source_is_refused_and_nothing_is_left_behind() {
     assert!(install_constitution(&source, &manifest, &data).is_err());
     assert!(names(&data).is_empty() && !data.join("constitution").exists());
 }
+
+/// The path handed back goes into the hooks, and everything that later compares against it
+/// (`doctor`, the manifest path) is canonical. On macOS `/var` is a link to `/private/var`, so a
+/// path that is not canonical made `doctor` call a fresh install stale.
+#[cfg(unix)]
+#[test]
+fn the_path_handed_back_is_canonical_even_when_the_data_directory_is_behind_a_link() {
+    let (dir, source, manifest, _) = site();
+    let real = dir.path().join("real-share");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.path().join("link-share");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (copy, _) = install_constitution(&source, &manifest, &link.join("veritas-axiom")).unwrap();
+    assert_eq!(copy, copy.canonicalize().unwrap(), "{}", copy.display());
+    assert!(
+        copy.starts_with(real.canonicalize().unwrap()),
+        "{}",
+        copy.display()
+    );
+    // The no-change path answers the same way.
+    let (again, change) =
+        install_constitution(&source, &manifest, &link.join("veritas-axiom")).unwrap();
+    assert_eq!((again, change), (copy, crate::install::Applied::Unchanged));
+}

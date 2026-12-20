@@ -1,6 +1,7 @@
 # Closed matrices (design and status)
 
-Status: all seven increments are on `feat/closed-matrix`; 7 is a small pilot, not a validation (see its section).
+Status: all seven increments are implemented and in `main` (they were built on a branch named
+`feat/closed-matrix`, which no longer exists); 7 is a small pilot, not a validation (see its section).
 Source: the "Closed Matrix Architecture" mission. This file records what was decided and why; the policy itself lives in the
 constitution, never here.
 

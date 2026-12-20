@@ -1,6 +1,7 @@
 # Security Policy
 
-VeritasAxiom is early-stage and has no released version yet.
+VeritasAxiom is early-stage and before 1.0. The latest release is 0.1.2 (tags `v0.1.1` and `v0.1.2`);
+no support window for older releases is defined, so report against the latest.
 
 Report vulnerabilities through a private GitHub security advisory on this repository, not a public
 issue.

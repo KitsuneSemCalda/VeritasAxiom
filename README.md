@@ -4,7 +4,7 @@ A rule-driven system that decides and verifies deterministically: a constitution
 library served over MCP, a Datalog-style inference engine, a pure calculation engine, and a lexical
 classifier that routes skills and risk levels.
 
-Status: early design. Eight crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
+Status: early, before 1.0 (latest release 0.1.2). Nine crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
 `veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine with per-task facts and proof graphs) `veritas-proof` (independent proof checker) `veritas-calc` (exact decimals, money, dates, rationals and timebases, fixed-width integers), `veritas-classify` (keyword skill and risk
 routing) and `veritas-engine` (stdio MCP server: `decide`, inference, `route` and `calc`).
 

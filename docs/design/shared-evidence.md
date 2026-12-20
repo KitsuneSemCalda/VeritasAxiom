@@ -32,9 +32,9 @@ Claude Code puts `CLAUDE_CODE_SESSION_ID` in the environment of stdio MCP server
 its environment-variable reference; reported to differ from the hooks' id after `--resume` on
 versions before 2.1.163, in which case nothing is shared and `decide` says so). Where the harness
 gives the server no session id, the server shares nothing: it answers `blocked_pending` and
-`evidence_context.why_not` / `what_to_do` say why. **Codex has not been verified**: I found no
-source for a session id in a Codex MCP server's environment, so that case takes the same
-conservative path until it is measured.
+`evidence_context.why_not` / `what_to_do` say why. **Codex was measured** (`docs/maturity/codex-check.md`,
+0.175.0): its MCP server's environment has no session id, so that case takes the same conservative
+path, and the hooks' `session_id` cannot be tied to it.
 
 ## What a record proves, and when it stops
 

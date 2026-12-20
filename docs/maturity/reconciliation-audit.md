@@ -60,6 +60,7 @@ Status vocabulary: **consistent**, **outdated**, **incorrect**, **incomplete**, 
 | R-10 | "No `cargo-mutants` run" for the hook guard | `docs/design/closed-matrix.md` row 12 | State of mutation testing | Still true for the guard. `baseline.md` records runs for `veritas-proof` and `veritas-infer` only. Three ad hoc mutations were run in this mission (see `docs/security-boundaries.md`) | consistent | None |
 | R-11 | Hook evidence comes from "what PostToolUse observed" | `docs/design/architecture.md` | Evidence is only for a command that succeeded | `post_tool_use` did not read `tool_response` and recorded a test run for an interrupted or failing command | **incorrect (implementation)** | **Implementation defect (H4)**. Regression test written first and seen failing 5 of 5; fixed in `3caff4f97`; mutation (check not called) detected. Not covered: Codex payloads, `PostToolUseFailure` |
 | R-12 | The options oracle checks that "an accepted command line leaves no trace" | `AGENTS.md` ("Testing layers") | An accepted line creates no file and runs nothing | The oracle compared only file names, so a rewrite of an existing file passed (H1); the tests passed silently without their tool (H2) | **incorrect (test)** | **Test defect**. Both reproduced with failing tests first; fixed in `3caff4f97` and `b2a6e5412`; mutations detected. The `jail.rs` and capability-sandbox tests still skip silently (see section 5) |
+| R-13 | "Codex has not been verified" / Codex is a target client | `docs/design/shared-evidence.md`, `architecture.md` | Which Codex behavior is known | Measured on Codex 0.175.0 (`docs/maturity/codex-check.md`): the guard's `deny` works; the MCP server gets no session id; `tool_response` is text and failures carry no status, so a failing `npm test` was recorded as passing | **incorrect (implementation)** and now measured | **Implementation defect** found by running Codex. Regression test written first and seen failing; fixed; mutation detected. The shared-evidence document now cites the measurement. Codex still has no installer and no automated test |
 
 ## 4. Hypotheses from the mission, checked so far
 
@@ -87,8 +88,9 @@ Status vocabulary: **consistent**, **outdated**, **incorrect**, **incomplete**, 
 - **`cargo-deny` is not installed locally.** The check ran only in CI.
 - **Pinned toolchain.** The shell's default `cargo` is not 1.95. `AGENTS.md` already says so; this pass
   confirms it: a bare `cargo` here is not the CI toolchain.
-- **Codex.** If Codex is a supported client, someone has to capture its hook payloads. Until then the
-  documents should say "unverified", not "supported".
+- **Codex.** Measured once (0.175.0): the guard works and the hook can never learn that a command
+  succeeded, so the agent stays owed `tests_passed` there. Whether that is acceptable for a supported
+  client, or Codex should get another way to attest a run, is the operator's decision.
 - **No constitutional change is proposed or made by this pass.**
 
 ## 6. Not yet examined

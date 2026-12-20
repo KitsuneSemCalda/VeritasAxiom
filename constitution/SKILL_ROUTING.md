@@ -69,6 +69,10 @@ keyword(secrets, risk, critical).
 keyword(credential, risk, critical).
 keyword(credentials, risk, critical).
 keyword("api key", risk, critical).
+keyword("api keys", risk, critical).
+keyword(".env", risk, critical).
+keyword("rm -rf", risk, critical).
+keyword("rm -r", risk, critical).
 keyword(apikey, risk, critical).
 keyword("private key", risk, critical).
 keyword(keystore, risk, critical).

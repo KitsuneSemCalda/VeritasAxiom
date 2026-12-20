@@ -1,6 +1,9 @@
-# VeritasAxiom: architecture (draft)
+# VeritasAxiom: architecture
 
-Status: design only. Source: Inkdrop notes `note:bsy_HP3d` (VeritasAxiom) and `note:HQpxLvAt` (Saas Dev Box).
+Status: written as a draft; every crate it describes is now implemented (release 0.1.2), and the
+sections below say where something is still only a proposal. The decisions are the original ones;
+this file was not rewritten to match the code. For what is measured, see `docs/maturity/`.
+Source: Inkdrop notes `note:bsy_HP3d` (VeritasAxiom) and `note:HQpxLvAt` (Saas Dev Box).
 
 ## Goal
 
@@ -28,7 +31,8 @@ single registration for a library write that now sits in the same process as `de
 
 Target clients: Claude Code, Codex, and any generic MCP client. Only stdio is implemented and only
 Claude Code has been exercised; streamable HTTP is not built.
-Agent-specific install helpers cover Claude Code and Codex only.
+The install helpers (`--print-config`, `--apply`) cover Claude Code only. Codex has no helper, and
+its hook payloads have not been captured (see `docs/design/shared-evidence.md`).
 
 ## Crates
 

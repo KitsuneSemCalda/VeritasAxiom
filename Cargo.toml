@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -21,14 +21,14 @@ repository = "https://github.com/KitsuneSemCalda/VeritasAxiom"
 authors = ["KitsuneSemCalda"]
 
 [workspace.dependencies]
-veritas-calc = { path = "crates/veritas-calc", version = "0.1.2" }
-veritas-classify = { path = "crates/veritas-classify", version = "0.1.2" }
-veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.2" }
-veritas-infer = { path = "crates/veritas-infer", version = "0.1.2" }
-veritas-docs = { path = "crates/veritas-docs", version = "0.1.2" }
-veritas-library = { path = "crates/veritas-library", version = "0.1.2" }
-veritas-knowledge = { path = "crates/veritas-knowledge", version = "0.1.2" }
-veritas-proof = { path = "crates/veritas-proof", version = "0.1.2" }
+veritas-calc = { path = "crates/veritas-calc", version = "0.1.3" }
+veritas-classify = { path = "crates/veritas-classify", version = "0.1.3" }
+veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.3" }
+veritas-infer = { path = "crates/veritas-infer", version = "0.1.3" }
+veritas-docs = { path = "crates/veritas-docs", version = "0.1.3" }
+veritas-library = { path = "crates/veritas-library", version = "0.1.3" }
+veritas-knowledge = { path = "crates/veritas-knowledge", version = "0.1.3" }
+veritas-proof = { path = "crates/veritas-proof", version = "0.1.3" }
 sha2 = "0.10"
 getrandom = "0.4"
 thiserror = "2"

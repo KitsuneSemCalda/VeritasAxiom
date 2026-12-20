@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+## 0.1.3
+
+**Versioning.** The pre-1.0 policy under 0.1.1 applies: a patch. By a SemVer reading the hook change
+under Changed behavior would be a minor.
+
+### Changed behavior
+- The hook records a test run as evidence only when the harness's response is an object with no sign
+  of failure (`interrupted`, `is_error`, a non-zero `exit_code` or `exitCode`, an `error`). A response
+  that is not an object states no status and is not evidence. Found by running Codex 0.175.0, which
+  sends the output as text and delivers a command that exited 1 as an ordinary `PostToolUse`: a failing
+  `npm test` was recorded as `tests_passed`. On Codex the agent now stays owed `tests_passed` until a
+  person provides it. Claude Code is unchanged. See `docs/maturity/codex-check.md`.
+
+### Fixed
+- The options oracle (`sort`, `uniq`, `sed`, `rg`, `sqlite3` against the real programs) compared only
+  file names, so a command that rewrote an existing file left no trace for it; it compares bytes now
+  (`sed -i`, which the hook asks about as `edit_source`, is the exception).
+- Tests that need an external program passed without checking anything when it was missing. With
+  `VERITAS_REQUIRE_TOOLS` set they fail, and otherwise print `SKIPPED`. Linux CI installs `ripgrep` and
+  `sqlite3` and sets it. `tests/jail.rs` and the sandboxed capability tests still skip silently.
+
+### Added
+- `docs/security-boundaries.md` (61 boundaries, none yet STRONG), `docs/maturity/codex-check.md` and
+  `docs/maturity/reconciliation-audit.md` (first pass, incomplete).
+- `AGENTS.md` asks for the boundary inventory to change with the code that enforces a boundary.
+
+### Documentation corrected
+- `README.md` (nine crates, not eight; not "early design"), `SECURITY.md` (releases exist),
+  `docs/design/architecture.md` (no Codex installer), `docs/design/closed-matrix.md` (the branch is
+  gone), `docs/design/shared-evidence.md` (Codex measured).
+
 ## 0.1.2
 
 **Versioning.** The pre-1.0 policy under 0.1.1 applies: this is numbered as a patch. By a SemVer

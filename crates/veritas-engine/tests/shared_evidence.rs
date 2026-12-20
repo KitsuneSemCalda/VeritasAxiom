@@ -354,6 +354,83 @@ fn a_hook_record_cut_short_by_an_interruption_is_not_evidence() {
     assert!(!blocked(&decide(&mut server, json!({}))));
 }
 
+/// H4 (`docs/security-boundaries.md`): a command that did not succeed is not evidence, whatever
+/// event the harness delivered it in. Claude Code reports failures as `PostToolUseFailure`, but the
+/// hook must not depend on that: a `PostToolUse` whose response says the command was interrupted,
+/// exited non-zero or errored records nothing. The control is the ordinary successful response,
+/// which `a_test_run_the_hook_saw_satisfies_the_precondition_for_decide_over_mcp` already covers.
+#[test]
+fn a_test_run_that_failed_is_not_evidence_even_when_reported_as_a_post_tool_use() {
+    let failures = [
+        (
+            "interrupted",
+            json!({"stdout": "", "stderr": "", "interrupted": true}),
+        ),
+        (
+            "exit_code 101",
+            json!({"stdout": "", "stderr": "test failed", "exit_code": 101}),
+        ),
+        (
+            "exitCode 1",
+            json!({"stdout": "", "stderr": "", "exitCode": 1}),
+        ),
+        (
+            "is_error",
+            json!({"stdout": "", "stderr": "boom", "is_error": true}),
+        ),
+        ("error", json!({"error": "Exit code 1\nerror: test failed"})),
+    ];
+    let mut recorded = Vec::new();
+    for (what, response) in failures {
+        let site = site();
+        let (_keep, project) = project();
+        let mut server = site.server(&project, Some("s1"));
+        assert!(
+            blocked(&decide(&mut server, json!({}))),
+            "{what}: precondition"
+        );
+        site.hook(
+            "post-tool-use",
+            &json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": project,
+                    "tool_name": "Bash", "tool_input": {"command": "cargo test"},
+                    "tool_response": response}),
+        );
+        if !blocked(&decide(&mut server, json!({}))) {
+            recorded.push(what);
+        }
+    }
+    assert!(
+        recorded.is_empty(),
+        "recorded as a passing test run: {recorded:?}"
+    );
+}
+
+/// What Codex 0.175.0 really sends (captured from a real session, `docs/maturity/codex-check.md`):
+/// `tool_response` is the command's output as plain text, and a command that exited 1 arrives as an
+/// ordinary `PostToolUse` with no exit code, no flag and no separate failure event. The hook cannot
+/// tell that this run passed, so it must not record a passing test run; an agent on such a harness
+/// stays owed `tests_passed` until a person or a harness that reports status provides it.
+#[test]
+fn a_response_that_carries_no_status_is_not_evidence_of_a_passing_run() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    assert!(blocked(&decide(&mut server, json!({}))), "precondition");
+    site.hook(
+        "post-tool-use",
+        &json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": project,
+                "turn_id": "t1", "model": "gpt-6.3-astra", "permission_mode": "default",
+                "tool_name": "Bash", "tool_input": {"command": "npm test"},
+                "tool_response": "> echo FAILING TEST; exit 1\nFAILING TEST\n",
+                "tool_use_id": "exec-1"}),
+    );
+    let after = decide(&mut server, json!({}));
+    assert!(
+        blocked(&after),
+        "a run whose success the harness did not report was recorded as passing: {after}"
+    );
+}
+
 /// A long session: the file reaches its cap, and the next test run is still recorded and
 /// accepted. The old behavior (stop recording, say "full") left an agent unable to ever satisfy a
 /// precondition again; compaction keeps the record and says how much it dropped.

@@ -703,6 +703,36 @@ fn deny(reason: &str) -> Json {
     }})
 }
 
+/// Whether the harness told us the command succeeded. Claude Code sends a `PostToolUse` only for a
+/// run that completed (failures are `PostToolUseFailure`) and its response is an object, so an
+/// object with no sign of failure counts. Codex 0.175.0 sends the output as plain text for a run
+/// that exited 1 as well as one that exited 0, with no status anywhere; a response that is not an
+/// object states no status, so it is not evidence (see `docs/maturity/codex-check.md`).
+fn run_is_known_to_have_succeeded(response: &Json) -> bool {
+    response.is_object() && !response_says_it_failed(response)
+}
+
+/// Whether the harness's own response says the command did not succeed. Claude Code delivers a
+/// failure as `PostToolUseFailure`, which the hook does not handle, but another harness (or an
+/// older version) may send it as `PostToolUse` with one of these signs; a run that did not succeed
+/// is not evidence. A response with none of them is taken as it always was: a run that completed.
+fn response_says_it_failed(response: &Json) -> bool {
+    let nonzero = |key: &str| match response.get(key) {
+        Some(Json::Number(n)) => n.as_i64() != Some(0),
+        Some(Json::String(text)) => text.trim().parse::<i64>() != Ok(0),
+        _ => false,
+    };
+    response.get("interrupted").and_then(Json::as_bool) == Some(true)
+        || response.get("is_error").and_then(Json::as_bool) == Some(true)
+        || nonzero("exit_code")
+        || nonzero("exitCode")
+        || match response.get("error") {
+            None | Some(Json::Null) | Some(Json::Bool(false)) => false,
+            Some(Json::String(text)) => !text.is_empty(),
+            Some(_) => true,
+        }
+}
+
 impl Hook<'_> {
     /// Handle one event; `None` means "say nothing".
     #[must_use]
@@ -1015,6 +1045,7 @@ impl Hook<'_> {
             Self::record(state, session, &json!({"k": "action", "c": class}));
         }
         if payload.get("tool_name").and_then(Json::as_str) == Some("Bash")
+            && run_is_known_to_have_succeeded(&payload["tool_response"])
             && let Some(command) = payload["tool_input"]["command"].as_str()
             && let Some((kind, shown, whole)) = self.observed_evidence(command)
         {

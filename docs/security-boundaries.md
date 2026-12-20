@@ -42,14 +42,14 @@ A row with Basis `name` is never above PARTIAL in this pass, whatever the test i
 
 ## Summary (before any change by this mission)
 
-| Class | Count |
-|---|---|
-| STRONG | 0 |
-| COVERED | 10 |
-| PARTIAL | 47 |
-| UNTESTED | 2 (EV-5, HI-3) |
-| FUTURE | 2 (HI-4, HI-5) |
-| **Total** | **61** |
+| Class | Before | After H1, H2, H4 |
+|---|---|---|
+| STRONG | 0 | 0 |
+| COVERED | 10 | 11 (EV-5) |
+| PARTIAL | 47 | 47 |
+| UNTESTED | 2 (EV-5, HI-3) | 1 (HI-3) |
+| FUTURE | 2 (HI-4, HI-5) | 2 |
+| **Total** | **61** | **61** |
 
 The counts are computed from the tables below (`Coverage` column), not estimated.
 
@@ -78,7 +78,7 @@ The counts are computed from the tables below (`Coverage` column), not estimated
 |---|---|---|---|---|---|---|---|
 | HK-1 | When the hook cannot check, it asks; it never answers "allow" by failing. | `Hook::fail_closed`; `main.rs` hook entry (never exits 1) | `hook_attack.rs::garbage_on_stdin_is_a_question_not_a_crash`, `a_missing_or_broken_manifest_makes_the_hook_ask`, `files_that_no_longer_match_the_manifest_make_the_hook_ask_about_everything` | `hooks.rs` ordinary calls pass | Planned: return `None` from `fail_closed` | read (`fail_closed`) / name | COVERED |
 | HK-2 | A write reached through `cd`, `$VAR`, `$PWD`, `~`, a symlink or another spelling is compared with the protected paths. | `hook.rs` `cd_target`, `is_expanded_path`, `real_path`, `windows_spelling`, `msys_drive` | `hook_attack.rs::writes_reached_through_cd_or_shell_expansion_stop`, `a_symlink_in_the_project_does_not_hide_the_rules`; `hook_props.rs` | `reading_them_and_writing_next_to_them_does_not_ask` | By hand; Planned: resolve `cd` against the wrong directory | name | PARTIAL |
-| HK-3 | An option of a "read-only" program that writes or runs code (`sort -o`, `sed w`, `sed e`, `rg --pre`) is refused, including abbreviations. | `options.rs` allowlists | `options/tests.rs` property tests, and an oracle that runs the real `sort`, `uniq`, `sed`, `rg` | `everyday_read_only_uses_pass` | Planned: accept one prefix of `--output` | read (the oracle) | PARTIAL: see [H1 and H2](#4-hypotheses-from-the-mission) |
+| HK-3 | An option of a "read-only" program that writes or runs code (`sort -o`, `sed w`, `sed e`, `rg --pre`) is refused, including abbreviations. | `options.rs` allowlists | `options/tests.rs` property tests, and an oracle that runs the real `sort`, `uniq`, `sed`, `rg`; the oracle now compares bytes (H1 fixed) and fails when a tool is missing and `VERITAS_REQUIRE_TOOLS` is set (H2 fixed) | `everyday_read_only_uses_pass` | **Run once, ad hoc** for the oracle itself (H1, H2). The allowlist's own mutations are not run. | read (the oracle) | PARTIAL: Linux CI requires the tools; macOS and Windows may still skip (printed `SKIPPED`) |
 | HK-4 | `sqlite3` passes only read-only, one `SELECT` or a schema command; `writefile`, `.shell`, `ATTACH`, `PRAGMA` and a second statement ask. | `options.rs`/`shell.rs` sqlite rules | `options/tests.rs::sqlite3_is_read_only_only_for_one_select_or_a_schema_command` | same test, passing forms | "Seeded-defect run that allows `writefile`" (`CHANGELOG`) | read (test header) | COVERED |
 | HK-5 | Shell parsing that cannot be followed asks. | `shell.rs` `split` | `shell::tests::what_it_cannot_follow_is_an_error`; `hook_props.rs` | passing simple forms | Planned: treat a parse error as "no writes" | name | PARTIAL |
 
@@ -90,7 +90,7 @@ The counts are computed from the tables below (`Coverage` column), not estimated
 | EV-2 | Evidence does not cross projects, sessions or a missing identity. | `evidence.rs` keying by session and directory | `shared_evidence.rs::evidence_does_not_cross_projects_sessions_or_a_missing_identity` | `without_a_state_flag_hook_and_server_share_through_the_default_directory` | Planned: drop the session from the key | name | PARTIAL |
 | EV-3 | Evidence goes stale when the tree changes, including edits the hooks never saw. | `hook.rs` `tree_fingerprint`; `evidence.rs` | `an_edit_the_hooks_never_saw_makes_the_run_stale`, `an_edit_through_a_tool_the_hook_saw_also_clears_it` | same file, fresh case | Planned: ignore the fingerprint | name | PARTIAL |
 | EV-4 | A partial test run does not satisfy a whole-suite obligation, and a passing run does not certify a broader property. | `hook.rs` `runs_whole_suite`, `observed_evidence` | `a_partial_run_is_kept_but_does_not_satisfy_a_whole_suite_obligation`, `a_passing_test_run_does_not_certify_a_broader_property` | whole-suite run satisfies | Planned: treat every run as full | name | PARTIAL |
-| EV-5 | Evidence is recorded only for a command that **succeeded**. | `hook.rs` `post_tool_use` | none found. `tool_response` is never read by the hook; tests send `{"stdout":"ok"}` | — | Planned: n/a until a test exists | read (`post_tool_use`) | UNTESTED: see H4 |
+| EV-5 | Evidence is recorded only for a command that **succeeded**. | `hook.rs` `response_says_it_failed`, `post_tool_use` | `shared_evidence.rs::a_test_run_that_failed_is_not_evidence_even_when_reported_as_a_post_tool_use` (5 failure signs; red before the fix, 5 of 5 recorded) | the ordinary successful runs of the same file | **Run once, ad hoc** (commit `3caff4f97`): removing the call makes the test fail on its own assertion, baseline green before and after. Not yet a tracked runner. | read | COVERED: Codex payloads are still unverified (HI-3), and the five signs are the ones the test sends |
 | EV-6 | A record cut short, or a store past its cap, is not evidence and says what was compacted. | `evidence.rs` | `a_hook_record_cut_short_by_an_interruption_is_not_evidence`, `a_long_session_keeps_recording_past_the_cap_and_says_what_was_compacted` | same file | Planned: count a truncated record | name | PARTIAL |
 
 ## 5. Epistemic authority and state transitions
@@ -190,10 +190,10 @@ Status after reading the code. None is yet a *confirmed defect* until a failing 
 
 | # | Hypothesis | Status | Evidence so far |
 |---|---|---|---|
-| H1 | The external-command oracle misses a modified existing file | **Supported, narrower than stated.** The oracle's `snapshot` stores each file's bytes but the assertion compares only the **names** (`names(&before)` against `names(&after)`). Contents are captured and never compared, and a directory is read as empty. `sort -o in.txt in.txt` or `sed -i` rewriting `in.txt` passes the oracle. `sed -i` is intentionally classed `edit_source`, but nothing says `sort -o in.txt` is meant to be allowed. | `options/tests.rs` lines around `accepted_commands_leave_no_trace`. Needs a failing test: run the oracle on a line that rewrites `in.txt` and see it pass. |
-| H2 | Tests pass silently when an optional tool is missing | **Confirmed by reading.** `accepted_{sort,uniq,sed,rg}_commands_leave_no_trace` and `the_oracle_detects_the_traces...` are wrapped in `if installed(..) { .. }` and return `ok`; `jail.rs` returns early; the sandboxed capability tests print "skipped" and pass. A CI runner without the tool reports green. | The same module asserts `accepted >= 30` *inside* the helper, which does not run when skipped. |
+| H1 | The external-command oracle misses a modified existing file | **Confirmed and fixed** in `3caff4f97`. The oracle now compares bytes; `sed -i` is the documented exception. 400 cases per program found no accepted line that rewrites a file. Test `the_oracle_detects_an_existing_file_rewritten_in_place`; mutation (names only again) is detected. | `options/tests.rs` lines around `accepted_commands_leave_no_trace`. Needs a failing test: run the oracle on a line that rewrites `in.txt` and see it pass. |
+| H2 | Tests pass silently when an optional tool is missing | **Confirmed and fixed for the options oracle** in `3caff4f97`; Linux CI installs the tools and sets `VERITAS_REQUIRE_TOOLS=1`. **Not fixed**: `tests/jail.rs` and the sandboxed capability tests still pass silently without their tool. | The same module asserts `accepted >= 30` *inside* the helper, which does not run when skipped. |
 | H3 | Agent-declared evidence can sustain a claim beyond its scope | **Open.** SC-1 to SC-5 close the specific routes tested. No test states the general rule, and `knowledge.rs` has no single admissibility function to test. | Needs an exploratory pass over `climb` and `justify_once`. |
-| H4 | Harness events do not establish successful execution consistently | **Supported by reading.** `post_tool_use` never reads `tool_response`; it records evidence for any `PostToolUse` Bash command it recognises as a test run. `architecture.md` says failures arrive as `PostToolUseFailure`, "not handled, so no evidence". A harness that sends a failed command as `PostToolUse` (Codex is unverified) would record a passing run. | No test sends a failing `tool_response`. |
+| H4 | Harness events do not establish successful execution consistently | **Confirmed and fixed** in `3caff4f97`: all five signs were recorded as a passing run before. Test `a_test_run_that_failed_is_not_evidence_...`; mutation (check not called) is detected. Not covered: Codex payloads, `PostToolUseFailure`. | No test sends a failing `tool_response`. |
 | H5 | The Observatory lacks a real-browser verification | **Confirmed.** The only page test is a static scan of the source for `innerHTML`, `eval` and inline script, plus a CSP header check. CSP is enforced by a browser; no test runs one. | `observatory.rs` line around `"innerHTML"`. |
 | H6 | Guards are incompletely exercised through alternate entry points | **Open.** The hook is tested in process and through the binary; the guard's classification is reached by `--explain`, `decide` and the hook. No test asserts they agree for the same input. | Needs a differential test. |
 | H7 | Surviving inference mutations expose unverified behaviour | **Known.** 21 survivors recorded in `baseline.md` (join bound, `lib.rs` 904 and 951, `parse.rs` 25 and 75-85). | Not yet re-run. |

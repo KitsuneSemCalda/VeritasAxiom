@@ -29,6 +29,11 @@
   `decide`, as the shape of the command, the action classes, the outcome of each and the checks
   owed. Arguments, values, paths, request text, the working directory and the session id are never
   kept. It is read by nobody that decides. See `docs/design/observatory.md`.
+- `--observatory [--port <n>]`: a read-only local page over the ledger, the record of decisions, the
+  program profiles and the promotion candidates. Loopback only, a random token in the address,
+  `Host`/`Origin`/`Sec-Fetch-Site` checks, `GET` only, no inline script, bounded connections and
+  lists. It reads the ledger without its lock and changes nothing. Adds `getrandom` as a direct
+  dependency (already in the lockfile).
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

@@ -668,7 +668,7 @@ impl EngineServer {
     }
 }
 
-fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Json {
+pub(crate) fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Json {
     let support = match store.graph.support(model, &store.ledger, entity) {
         Support::Unknown => "unknown",
         Support::Valid => "valid",

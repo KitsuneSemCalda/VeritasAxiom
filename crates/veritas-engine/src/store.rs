@@ -86,10 +86,36 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
+        store.load(model, &text)?;
+        Ok(store)
+    }
+
+    /// Read the store in `dir` without owning it: no lock, nothing created, nothing written. For a
+    /// viewer that must work while a server holds the store. A last line that has no newline yet
+    /// is a write in progress and is not read. The file is replayed through the same checks as
+    /// [`Store::open`], so a chain that does not hold, or a step today's rules do not allow, is an
+    /// error here too.
+    ///
+    /// # Errors
+    /// A message when the file cannot be read or does not replay.
+    pub fn open_read_only(model: &Model, version: String, dir: &Path) -> Result<Self, String> {
+        let file = dir.join("epistemic.jsonl");
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        let complete = text.rfind('\n').map_or("", |end| &text[..=end]);
+        let mut store = Self::ephemeral(version);
+        store.load(model, complete)?;
+        Ok(store)
+    }
+
+    fn load(&mut self, model: &Model, text: &str) -> Result<(), String> {
         let mut steps = String::new();
         for (n, line) in text.lines().enumerate() {
             match serde_json::from_str::<Line>(line).map_err(|e| format!("line {}: {e}", n + 1))? {
-                Line::Graph(event) => store
+                Line::Graph(event) => self
                     .replay(event)
                     .map_err(|e| format!("line {}: {e}", n + 1))?,
                 Line::Step(record) => {
@@ -99,8 +125,8 @@ impl Store {
                 }
             }
         }
-        store.ledger = Ledger::from_jsonl(model, &steps).map_err(|e| e.to_string())?;
-        Ok(store)
+        self.ledger = Ledger::from_jsonl(model, &steps).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn replay(&mut self, event: Event) -> Result<(), Refusal> {

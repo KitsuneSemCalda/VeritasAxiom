@@ -37,13 +37,15 @@ struct Args {
     promotions: bool,
     explain: Option<String>,
     refresh: bool,
+    observatory: bool,
+    port: u16,
     inspect: Option<String>,
     library: Option<PathBuf>,
     author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -62,6 +64,8 @@ fn parse_args() -> Result<Args, String> {
     let mut scan = false;
     let mut promotions = false;
     let mut refresh = false;
+    let mut observatory = false;
+    let mut port: Option<u16> = None;
     let mut explain: Option<String> = None;
     let mut capabilities = false;
     let mut inspect = None;
@@ -90,6 +94,18 @@ fn parse_args() -> Result<Args, String> {
             explain = Some(
                 args.next()
                     .ok_or_else(|| "`--explain` needs a command line".to_owned())?,
+            );
+            continue;
+        }
+        if flag == "--observatory" {
+            observatory = true;
+            continue;
+        }
+        if flag == "--port" {
+            port = Some(
+                args.next()
+                    .and_then(|n| n.parse::<u16>().ok())
+                    .ok_or_else(|| "`--port` needs a number from 0 to 65535".to_owned())?,
             );
             continue;
         }
@@ -143,6 +159,7 @@ fn parse_args() -> Result<Args, String> {
         promotions,
         explain.is_some(),
         refresh,
+        observatory,
         inspect.is_some(),
     ]
     .iter()
@@ -151,9 +168,12 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
+    }
+    if port.is_some() && !observatory {
+        return Err("`--port` needs `--observatory`".to_owned());
     }
     if author.is_some() && library.is_none() {
         return Err("`--author` needs `--library <dir>`".to_owned());
@@ -186,6 +206,8 @@ fn parse_args() -> Result<Args, String> {
             promotions,
             explain,
             refresh,
+            observatory,
+            port: port.unwrap_or(0),
             inspect,
             library,
             author: author.unwrap_or_else(|| "agent".to_owned()),
@@ -296,6 +318,48 @@ fn record_in_ledger(
             "not updated: {why}. A running server takes the profiles with the `profiles` operation of its knowledge tool"
         )),
     }
+}
+
+/// `--observatory`: a read-only page about what the system knows and decided, on this machine only.
+/// The address has a secret in it and is printed here, to the operator, and nowhere else.
+fn run_observatory(args: &Args, model: &veritas_infer::Model, version: &str) -> ExitCode {
+    use veritas_engine::observatory::{Observatory, new_token, serve};
+    let token = match new_token() {
+        Ok(token) => token,
+        Err(why) => {
+            eprintln!("veritas-engine: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Loopback only: the page is for the person at this machine.
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", args.port)) {
+        Ok(listener) => listener,
+        Err(why) => {
+            eprintln!(
+                "veritas-engine: cannot listen on 127.0.0.1:{}: {why}",
+                args.port
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let Ok(address) = listener.local_addr() else {
+        return ExitCode::FAILURE;
+    };
+    let observatory = Observatory {
+        model,
+        version: version.to_owned(),
+        state: args.state.clone(),
+        epistemic: args.epistemic.clone(),
+    };
+    // Not `println!`: that panics when the reader of the pipe has gone (`... | head -1`), and the
+    // server should go on serving.
+    use std::io::Write as _;
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "Observatory (read-only): http://{address}/t/{token}/");
+    let _ = writeln!(out, "Keep this address to yourself; stop with Ctrl-C.");
+    let _ = out.flush();
+    serve(&listener, &observatory, &token);
+    ExitCode::SUCCESS
 }
 
 /// `--scan`, `--capabilities` and `--inspect`: what programs are on this machine and what they say
@@ -552,6 +616,13 @@ async fn main() -> ExitCode {
     };
     if args.print_config || args.apply.is_some() || args.doctor.is_some() {
         return run_install(&args);
+    }
+    if args.observatory {
+        return run_observatory(
+            &args,
+            &model,
+            &veritas_engine::constitution_version(&constitution),
+        );
     }
     if args.scan || args.capabilities || args.promotions || args.refresh || args.inspect.is_some() {
         return run_capabilities(

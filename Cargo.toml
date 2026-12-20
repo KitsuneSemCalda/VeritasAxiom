@@ -30,6 +30,7 @@ veritas-library = { path = "crates/veritas-library", version = "0.1.1" }
 veritas-knowledge = { path = "crates/veritas-knowledge", version = "0.1.1" }
 veritas-proof = { path = "crates/veritas-proof", version = "0.1.1" }
 sha2 = "0.10"
+getrandom = "0.4"
 thiserror = "2"
 serde_json = { version = "1", features = ["preserve_order"] }
 # Frontmatter YAML. Each crate opts into the half it uses.

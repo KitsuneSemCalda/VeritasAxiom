@@ -32,10 +32,18 @@ fn the_four_events_run_the_binary_with_the_same_paths_and_state() {
         ("Stop", "stop"),
     ] {
         let [command] = commands(&hooks, event).try_into().unwrap();
+        // The command is quoted for the shell it runs in: double quotes on Windows.
+        let q = if cfg!(windows) { '"' } else { '\'' };
         assert!(
-            command.starts_with("'/opt/v/veritas-engine' --constitution '/home/u/c' --manifest ")
+            command.starts_with(&format!(
+                "{q}/opt/v/veritas-engine{q} --constitution {q}/home/u/c{q} --manifest "
+            )),
+            "{command}"
         );
-        assert!(command.contains("--state '/home/u/.local/state/veritas'"));
+        assert!(
+            command.contains(&format!("--state {q}/home/u/.local/state/veritas{q}")),
+            "{command}"
+        );
         assert!(command.ends_with(&format!(" --hook {flag}")), "{command}");
     }
     let mcp = setup().mcp();

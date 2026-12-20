@@ -69,7 +69,17 @@ fn concurrent_writers_never_produce_a_torn_file() {
             let root = Arc::clone(&root);
             std::thread::spawn(move || {
                 for _ in 0..25 {
-                    write_confined(&root, Path::new("shared.bin"), &payload).unwrap();
+                    match write_confined(&root, Path::new("shared.bin"), &payload) {
+                        Ok(()) => {}
+                        // Windows refuses to replace a file another writer is replacing at the
+                        // same moment (ERROR_ACCESS_DENIED, deliberately not retried: see
+                        // atomic.rs). The write fails whole; what must never happen is a torn
+                        // file, and the checks below hold that either way.
+                        Err(veritas_docs::DocsError::Persist(e))
+                            if cfg!(windows)
+                                && e.error.kind() == std::io::ErrorKind::PermissionDenied => {}
+                        Err(e) => panic!("{e:?}"),
+                    }
                 }
             })
         })

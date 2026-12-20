@@ -154,6 +154,8 @@ pub(crate) struct Classified {
     /// The words of each command whose program is not in the lists, in memory only: the shape of
     /// an invocation is counted from them and nothing else of them is kept.
     pub invocations: Vec<Vec<String>>,
+    /// The list entries (`git push`, `ls`) the commands matched, for the record of decisions.
+    pub commands: Vec<String>,
 }
 
 impl Classified {
@@ -163,6 +165,7 @@ impl Classified {
             unlisted: vec![what.into()],
             programs: Vec::new(),
             invocations: Vec::new(),
+            commands: Vec::new(),
         }
     }
 }
@@ -440,6 +443,7 @@ impl<'a> Hook<'a> {
                 ));
             }
             out.actions.insert(self.lists.commands[&key].clone());
+            out.commands.push(key.clone());
             if let Some(flags) = self.lists.flags.get(&key) {
                 for arg in args {
                     for (flag, class) in flags {
@@ -526,6 +530,7 @@ impl<'a> Hook<'a> {
             all.unlisted.extend(one.unlisted);
             all.programs.extend(one.programs);
             all.invocations.extend(one.invocations);
+            all.commands.extend(one.commands);
             if let Some(dir) = &moved {
                 let again = self.classify_simple(simple, dir);
                 writes |= again.actions.iter().any(|a| is_write_class(a));
@@ -656,6 +661,33 @@ impl Hook<'_> {
         Some(self.classify_tool(name, input, &Self::cwd(payload)))
     }
 
+    /// Keep what was decided, without the arguments: the tool, the shape of each command, the
+    /// action classes and the outcomes. Best effort; the answer does not depend on it.
+    fn record_decision(&self, payload: &Json, classified: &Classified, body: &Json) {
+        let Some(dir) = self.state else { return };
+        let mut commands = classified.commands.clone();
+        commands.extend(
+            classified
+                .invocations
+                .iter()
+                .filter_map(|words| crate::promotion::shape(words, None)),
+        );
+        commands.dedup();
+        let actions: Vec<String> = classified.actions.iter().cloned().collect();
+        let entry = crate::decisions::Entry::from_decision(
+            "hook",
+            payload.get("session_id").and_then(Json::as_str),
+            payload
+                .get("tool_name")
+                .and_then(Json::as_str)
+                .unwrap_or("?"),
+            &commands,
+            &actions,
+            body,
+        );
+        let _ = crate::decisions::record(dir, &entry);
+    }
+
     /// Count the shape of each invocation of a program the lists do not cover, for the report of
     /// promotion candidates. Best effort, and nothing the hook answers depends on it.
     fn count_questions(&self, invocations: &[Vec<String>]) {
@@ -756,6 +788,9 @@ impl Hook<'_> {
             Ok(body) => body,
             Err(error) => return Some(Self::fail_closed(&format!("{error:?}"))),
         };
+        if count {
+            self.record_decision(payload, &classified, &body);
+        }
         // Only these two go ahead in silence. Every other outcome, including one this code has
         // never heard of, stops: a new outcome in the constitution must not open a door here.
         let decision = body["decision"].as_str().unwrap_or("ask_human");

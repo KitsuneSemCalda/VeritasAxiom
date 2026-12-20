@@ -10,6 +10,7 @@
 
 pub mod capability;
 mod decide;
+pub mod decisions;
 mod derive;
 mod epistemic;
 mod evidence;
@@ -735,6 +736,7 @@ impl EngineServer {
             report["research"] = research.report();
             observed.extend(research.fact());
         }
+        let asked = args.actions.clone();
         let input = DecideInput {
             text: args.text.as_deref(),
             actions: args.actions,
@@ -744,6 +746,19 @@ impl EngineServer {
         };
         match decide(&self.model, &self.classifier, input) {
             Ok(mut body) => {
+                // A record for the operator; failing to write it changes nothing here.
+                if let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) {
+                    let session = self.evidence.as_deref().and_then(|c| c.session.as_deref());
+                    let entry = decisions::Entry::from_decision(
+                        "decide",
+                        session,
+                        "decide",
+                        &[],
+                        &asked,
+                        &body,
+                    );
+                    let _ = decisions::record(dir, &entry);
+                }
                 body["evidence_context"] = report;
                 json_result(&body)
             }

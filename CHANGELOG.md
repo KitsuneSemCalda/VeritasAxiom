@@ -25,6 +25,10 @@
   above `supported`). Both go stale when the file changes. Recorded by `--inspect` and `--refresh`
   with `--epistemic`, or by the `profiles` operation of the `knowledge` tool when a server holds the
   ledger; an agent cannot declare those names.
+- A record of decisions (`decisions.jsonl` in the state directory): every hook decision and every
+  `decide`, as the shape of the command, the action classes, the outcome of each and the checks
+  owed. Arguments, values, paths, request text, the working directory and the session id are never
+  kept. It is read by nobody that decides. See `docs/design/observatory.md`.
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

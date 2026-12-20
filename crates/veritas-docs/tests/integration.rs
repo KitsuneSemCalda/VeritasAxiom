@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use veritas_docs::{DocsError, validate_tree, write_confined};
+#[cfg(unix)]
+use veritas_docs::DocsError;
+use veritas_docs::{validate_tree, write_confined};
 
 #[cfg(unix)]
 fn link(target: &Path, at: &Path) {

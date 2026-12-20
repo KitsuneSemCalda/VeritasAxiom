@@ -5,6 +5,7 @@ use super::*;
 /// Run a program written a moment ago. Another test thread that forks while this file is open for
 /// writing hands the descriptor to its child until that child execs, and executing the file then
 /// fails with "Text file busy"; waiting a little and trying again is the fix, not a skipped check.
+#[cfg(target_os = "linux")]
 fn run_fresh(program: &Path, arg: &str) -> std::process::Output {
     for _ in 0..50 {
         match Command::new(program).arg(arg).output() {
@@ -27,6 +28,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[cfg(target_os = "linux")]
 fn found(path: &Path) -> Found {
     Found {
         name: path.file_name().unwrap().to_str().unwrap().to_owned(),
@@ -38,6 +40,7 @@ fn found(path: &Path) -> Found {
 /// A sandbox, or `None` only where this machine cannot have one: bubblewrap is not installed, or
 /// the system refuses unprivileged namespaces. Any other failure of a sandbox that is there is a
 /// failure of the test, so that a broken sandbox cannot make these tests pass by skipping.
+#[cfg(target_os = "linux")]
 fn sandbox(home: Option<PathBuf>) -> Option<Sandbox> {
     match Sandbox::detect(home) {
         Ok(s) => Some(s),

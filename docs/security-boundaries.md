@@ -1,0 +1,221 @@
+# Security and epistemic boundaries
+
+The canonical inventory of what VeritasAxiom claims to prevent, where the code that prevents it is,
+which test tries to break it, and whether anyone has shown that the test notices when the
+protection is removed. It applies the project's own rule to the project: a claim is no stronger than
+the evidence for it, and evidence an author wrote about their own work is not independent.
+
+State of this file: **first audit pass** (branch `feat/boundary-verification`, from `main` at
+`1d141aba3`, release 0.1.2). Nothing was mutated yet by a runner. Read [How to read it](#how-to-read-it)
+before relying on any row.
+
+## How to read it
+
+**Fields.** Each boundary has the ten fields the mission asks for. To keep the table readable, the
+*Threat* is the clause after "so that" in the invariant, and *Evidence* is the command in
+[Verification commands](#verification-commands) plus the mutation status in the last column.
+
+| Column | Meaning |
+|---|---|
+| ID | Stable identifier. Never reused; a retired boundary keeps its row marked RETIRED. |
+| Invariant / threat | What must hold, so that what does not happen. |
+| Enforcing code | The function or file that does the work. No line numbers: they rot. |
+| Adversarial test | A test that attempts the violation. |
+| Control | A test that the legitimate operation still works. `—` means none found. |
+| Mutation | The defect to introduce. **Planned** = not run. **By hand** = recorded in a document, no reproducible runner. **Run** = a runner result exists (none yet). |
+| Basis | `read` = I read the test body and the enforcing code. `name` = judged from the test name and the code's location only; the claim is unreviewed. |
+| Coverage | See [Classes](#classes). |
+
+### Classes
+
+- **STRONG** needs all of: an adversarial test, a legitimate control, and a *run* mutation that makes the
+  intended assertion fail with the baseline green before and after. **No boundary is STRONG yet**, because
+  no mutation runner exists. Hand experiments recorded in documents are real evidence but are not
+  reproducible, so they cap a row at COVERED.
+- **COVERED**: a meaningful test exists; mutation verification is missing or only by hand.
+- **PARTIAL**: some paths or properties only, or the test can pass without checking (a skip), or the
+  basis is `name`.
+- **UNTESTED**: no meaningful verification found.
+- **FUTURE**: the protection does not exist yet.
+
+A row with Basis `name` is never above PARTIAL in this pass, whatever the test is called.
+
+## Summary (before any change by this mission)
+
+| Class | Count |
+|---|---|
+| STRONG | 0 |
+| COVERED | 10 |
+| PARTIAL | 47 |
+| UNTESTED | 2 (EV-5, HI-3) |
+| FUTURE | 2 (HI-4, HI-5) |
+| **Total** | **61** |
+
+The counts are computed from the tables below (`Coverage` column), not estimated.
+
+## 1. Constitutional integrity
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| CI-1 | Nothing loads unless every file matches the operator's manifest, so that an agent with write access to the tree cannot change the rules. | `veritas-constitution` `Constitution::load` | `veritas-constitution/tests/e2e.rs::an_agent_with_write_access_to_the_tree_cannot_change_what_loads`; `veritas-knowledge` e2e `it_refuses_to_start_on_anything_unverified` | `author_seal_run_amend_reseal` | Planned: skip the digest comparison for one file | name + code location | PARTIAL |
+| CI-2 | The manifest is kept outside the tree and an edit to either asks (class `modify_guard`), so that rewriting the rules needs a person. | `hook.rs` `real_path`, `normalize`, `names_a_hook_file`, `is_write_class`; constitution matrix | `hook_attack.rs` (7 tests), `hook_guard.rs` (4), `hook_props.rs` (every spelling) | `reading_them_and_writing_next_to_them_does_not_ask`, `reading_the_constitution_is_not_interrupted` | By hand (`closed-matrix.md`, "by hand on the allowlist, the hook guard, `real_path`"); Planned: runner | read (hook_guard header, options oracle) / name (rest) | COVERED |
+| CI-3 | The MCP server offers no tool that writes the constitution. | `veritas-knowledge`, `veritas-engine` tool list | `the_constitution_is_listed_and_read_and_never_changes` | same test | Planned: add a write tool | name | PARTIAL |
+| CI-4 | The decision matrices are total and the outcome order is strict at load, so that a table edit cannot make an outcome undefined. | `matrix.rs`; `veritas-engine --check` | `matrix/tests.rs` (order checked against every permutation), `reference_constitution.rs` | `--check` on the reference constitution (40 cells, no violations) | Planned: weaken the order check to non-strict | read (matrix test oracle) | COVERED |
+| CI-5 | Inside `scripts/jail.sh` the constitution and the manifest directory cannot be written by the agent, even if the hook is bypassed. | `scripts/jail.sh` (`ai-jail --map`) | `tests/jail.rs` (append, create, delete, manifest write) | `the_rest_of_the_repository_stays_writable_inside_the_jail`, manifest readable | By hand, once, on the real tree (`--map` removed: write succeeded). Not repeated: the mutated variant deletes real files. | read | PARTIAL: the tests return early, passing, when `ai-jail` or `bwrap` is missing |
+
+## 2. Risk classification and authorization
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| RA-1 | The lexical classifier never alone authorizes a destructive, financial or personal-data action. | `veritas-classify`; `decide.rs` `decide`; constitution `PARANOID_ROUTING.md` | `eval/classifier-examples.jsonl` via `--eval` (60 requests) | same file | Planned: let `risk_defaulted` skip the owed checks | name | PARTIAL: `baseline.md` records the classifier below its own thresholds (skill 73.3%, risk 76.7%, 1 underestimate) |
+| RA-2 | With several actions in one call, the strictest outcome wins, so that a harmless part cannot hide a harmful one. | `hook.rs` classification and `decide` | `hook_props.rs` ("the strictest piece wins") | `plain_reading_is_never_interrupted` | Planned: take the first action's outcome instead of the strictest | name | PARTIAL |
+| RA-3 | An action class the constitution does not know is asked about, not allowed. | `hook.rs` (`unknown command asks`), `an_outcome_the_hook_does_not_know_stops_the_call` | `hook_attack.rs` | `ordinary_work_is_not_interrupted` | Planned: default an unknown class to allow | name | PARTIAL |
+| RA-4 | Checks the constitution owes (`tests_passed`, `diff_reviewed`, ...) are shown at Stop and cannot be satisfied by the agent saying so. | `hook.rs` `stop`; evidence store | `shared_evidence.rs` (`what_the_agent_sends_cannot_stand_in_for_the_harness`) | `a_test_run_the_hook_saw_satisfies_the_precondition_for_decide_over_mcp` | Planned: satisfy the check from the tool's own arguments | name | PARTIAL |
+
+## 3. Hook enforcement and fail-closed behaviour
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| HK-1 | When the hook cannot check, it asks; it never answers "allow" by failing. | `Hook::fail_closed`; `main.rs` hook entry (never exits 1) | `hook_attack.rs::garbage_on_stdin_is_a_question_not_a_crash`, `a_missing_or_broken_manifest_makes_the_hook_ask`, `files_that_no_longer_match_the_manifest_make_the_hook_ask_about_everything` | `hooks.rs` ordinary calls pass | Planned: return `None` from `fail_closed` | read (`fail_closed`) / name | COVERED |
+| HK-2 | A write reached through `cd`, `$VAR`, `$PWD`, `~`, a symlink or another spelling is compared with the protected paths. | `hook.rs` `cd_target`, `is_expanded_path`, `real_path`, `windows_spelling`, `msys_drive` | `hook_attack.rs::writes_reached_through_cd_or_shell_expansion_stop`, `a_symlink_in_the_project_does_not_hide_the_rules`; `hook_props.rs` | `reading_them_and_writing_next_to_them_does_not_ask` | By hand; Planned: resolve `cd` against the wrong directory | name | PARTIAL |
+| HK-3 | An option of a "read-only" program that writes or runs code (`sort -o`, `sed w`, `sed e`, `rg --pre`) is refused, including abbreviations. | `options.rs` allowlists | `options/tests.rs` property tests, and an oracle that runs the real `sort`, `uniq`, `sed`, `rg` | `everyday_read_only_uses_pass` | Planned: accept one prefix of `--output` | read (the oracle) | PARTIAL: see [H1 and H2](#4-hypotheses-from-the-mission) |
+| HK-4 | `sqlite3` passes only read-only, one `SELECT` or a schema command; `writefile`, `.shell`, `ATTACH`, `PRAGMA` and a second statement ask. | `options.rs`/`shell.rs` sqlite rules | `options/tests.rs::sqlite3_is_read_only_only_for_one_select_or_a_schema_command` | same test, passing forms | "Seeded-defect run that allows `writefile`" (`CHANGELOG`) | read (test header) | COVERED |
+| HK-5 | Shell parsing that cannot be followed asks. | `shell.rs` `split` | `shell::tests::what_it_cannot_follow_is_an_error`; `hook_props.rs` | passing simple forms | Planned: treat a parse error as "no writes" | name | PARTIAL |
+
+## 4. Evidence authenticity, isolation and freshness
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| EV-1 | Only the harness, through the hooks, writes observed evidence; the agent cannot write the files or send a message that stands for one. | `evidence.rs` store; `hook.rs` `record`, `post_tool_use` | `shared_evidence.rs::the_agent_cannot_write_the_evidence_files`, `what_the_agent_sends_cannot_stand_in_for_the_harness`, `what_the_agent_claims_never_becomes_a_consulted_entity` | `a_test_run_the_hooks_saw_becomes_observed_evidence_that_goes_stale_with_the_tree` | Planned: accept an `evidence` argument from the tool call | name | PARTIAL |
+| EV-2 | Evidence does not cross projects, sessions or a missing identity. | `evidence.rs` keying by session and directory | `shared_evidence.rs::evidence_does_not_cross_projects_sessions_or_a_missing_identity` | `without_a_state_flag_hook_and_server_share_through_the_default_directory` | Planned: drop the session from the key | name | PARTIAL |
+| EV-3 | Evidence goes stale when the tree changes, including edits the hooks never saw. | `hook.rs` `tree_fingerprint`; `evidence.rs` | `an_edit_the_hooks_never_saw_makes_the_run_stale`, `an_edit_through_a_tool_the_hook_saw_also_clears_it` | same file, fresh case | Planned: ignore the fingerprint | name | PARTIAL |
+| EV-4 | A partial test run does not satisfy a whole-suite obligation, and a passing run does not certify a broader property. | `hook.rs` `runs_whole_suite`, `observed_evidence` | `a_partial_run_is_kept_but_does_not_satisfy_a_whole_suite_obligation`, `a_passing_test_run_does_not_certify_a_broader_property` | whole-suite run satisfies | Planned: treat every run as full | name | PARTIAL |
+| EV-5 | Evidence is recorded only for a command that **succeeded**. | `hook.rs` `post_tool_use` | none found. `tool_response` is never read by the hook; tests send `{"stdout":"ok"}` | — | Planned: n/a until a test exists | read (`post_tool_use`) | UNTESTED: see H4 |
+| EV-6 | A record cut short, or a store past its cap, is not evidence and says what was compacted. | `evidence.rs` | `a_hook_record_cut_short_by_an_interruption_is_not_evidence`, `a_long_session_keeps_recording_past_the_cap_and_says_what_was_compacted` | same file | Planned: count a truncated record | name | PARTIAL |
+
+## 5. Epistemic authority and state transitions
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| EP-1 | An agent never reaches `verified`; only the operator or the server does. | `epistemic.rs` `Epistemic::apply`; constitution `EPISTEMIC.md` | `epistemic.rs::the_agents_word_never_verifies`, `knowledge_e2e.rs::the_agent_reaches_supported_and_never_verified`, `semantic_audit.rs::no_intent_makes_an_agent_verify` | `the_operator_can_verify_what_the_agent_cannot` | By hand (`baseline.md`: removing `revalidate` fails 2 of 4); Planned: `apply` accepts `agent` for `verified` | name | PARTIAL |
+| EP-2 | A claim climbs one step at a time; nobody skips a step or goes back. | `Epistemic::apply` | `a_claim_climbs_one_step_at_a_time`, `nobody_skips_a_step_or_goes_back`; property `any_sequence_leaves_a_history_that_replays` | the one-step path | Planned: allow a two-step jump | name | PARTIAL |
+| EP-3 | A stored history that is tampered with, or forged but well chained, is refused. | `Epistemic::from_jsonl` (hash chain + replay) | `a_tampered_history_is_refused`, `a_forged_but_well_chained_promotion_is_refused`; `knowledge_e2e::a_damaged_or_forged_file_stops_the_server` | `a_stored_history_comes_back_whole` | Planned: stop checking the previous hash | name | PARTIAL |
+| EP-4 | A human origin needs an authority; an entity keeps its kind; inputs cannot carry syntax. | `Epistemic::apply`, `truth.rs` `name_ok` | `a_human_origin_needs_an_authority`, `an_entity_keeps_its_kind_and_inputs_cannot_carry_syntax` | valid human step | Planned: drop the authority check | name | PARTIAL |
+| EP-5 | `assert` states only claims and hypotheses; a refused `support` leaves no partial state. | `knowledge.rs` `climb`, `server_step`; `intent.rs` | `semantic_audit.rs::assert_refuses_the_kinds_an_agent_has_no_authority_to_state`, `a_refused_support_leaves_no_partial_state` | `an_agent_can_assert_support_and_explain_without_driving_the_state_machine` | Planned: record before checking | name | PARTIAL |
+
+## 6. Semantic correspondence between claims and evidence
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| SC-1 | A calculation supports only the claim that states what it computed. | `knowledge.rs` `calculation_proposition` | `semantic_audit.rs::an_unrelated_calculation_does_not_support_a_claim`; `shared_evidence.rs::a_calculation_the_server_reproduced_supports_a_claim_and_a_wrong_one_records_nothing` | the matching claim | Planned: compare only the function name | name | PARTIAL |
+| SC-2 | An observation supports only the claim `observed("check")`. | `knowledge.rs`, `evidence.rs` | `semantic_audit.rs` (`CHANGELOG`: "neither can support a claim about something else") | the matching claim | Planned: relax the proposition match | name | PARTIAL |
+| SC-3 | A justification cannot pass as the engine's by naming its rule; the origin is set by the server. | `truth.rs` `server_made`, `justify` | `a_justification_cannot_borrow_the_engines_rule_name` | server-made step | Planned: trust the rule name | name | PARTIAL |
+| SC-4 | A cited evidence must exist and be declared; an agent-declared axiom is not a premise. | `truth.rs` `justify`, `derive.rs` | `a_step_cannot_cite_evidence_that_does_not_exist`, `an_agent_declared_axiom_is_not_a_premise` | declared evidence | Planned: skip the existence check | name | PARTIAL |
+| SC-5 | An agent's conflict does not contradict what the server computed or observed. | `truth.rs` `conflict`, `maintain` | `an_agent_conflict_does_not_contradict_what_the_server_computed`, `challenge_puts_both_agent_claims_in_question_and_spares_what_the_server_computed` | a conflict between agent claims | Planned: let any conflict contradict | name | PARTIAL |
+| SC-6 | Research counts only for the question it was recorded for. | `research.rs`, `decide.rs` | `shared_evidence.rs::research_recorded_for_one_question_does_not_satisfy_another` | `new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spec_reopens_it` | Planned: ignore the question | name | PARTIAL |
+| SC-7 | **Agent-declared evidence cannot sustain a claim beyond its admissible scope.** | `knowledge.rs` | partly SC-1 to SC-5; no test states the general scope rule | — | — | read (grep) | PARTIAL: see H3 |
+
+## 7. Inference and proof verification
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| IP-1 | The checker accepts only proofs that follow from the facts; a changed field is refused. It shares no code with the engine. | `veritas-proof` | `integration.rs::every_single_field_change_to_a_good_proof_is_refused`, `skipping_a_link_of_the_chain_is_refused`, `a_negated_claim_the_graph_itself_contradicts_is_refused` | `a_recursive_derivation_is_accepted` | **Run** by `cargo-mutants` (`baseline.md`): 52 mutants, 47 caught, 3 unviable, 2 survived and then fixed. Not reproduced in this pass. | read (`baseline.md`) | COVERED |
+| IP-2 | The step budget and the join memory bound stop a runaway program. | `veritas-infer` `Program::join`, budget | `veritas-infer` tests | normal programs | **Run** (`baseline.md`): 222 mutants, 21 survived, 24 timed out; 8 survivors in the join bound | read | PARTIAL: survivors are unchecked behaviour |
+| IP-3 | The engine's derivations agree with an independent reference (stratified negation). | `veritas-infer` | `props.rs`, `inference_e2e.rs` | positive programs | Planned | name | PARTIAL |
+| IP-4 | `calc` is exact: no floats, no clock, no IO; defects an oracle can see are seen. | `veritas-calc` | `oracles.rs`, `props.rs`, `seeded_defects.rs` (6 defects with correct twins, fixed seed) | the correct twins | By hand (`seeded_defects.rs`); no `cargo-mutants` run | read (header) | COVERED |
+
+## 8. Truth maintenance
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| TM-1 | Losing a premise invalidates what rested only on it; another sufficient justification keeps it; a ring holds nothing up. | `truth.rs` `maintain`, `assess` | `truth.rs::losing_a_premise_invalidates_what_rested_only_on_it`, `a_ring_of_conclusions_holds_nothing_up`, property `the_fixpoint_agrees_with_the_recursive_definition` | `a_conclusion_with_another_sufficient_justification_is_kept` | By hand: removing the `revalidate` call fails 2 of 4 tests (`baseline.md`) | read (`baseline.md`) | COVERED |
+| TM-2 | A conclusion derived with `not X` goes stale when `X` becomes supported. | `derive.rs` `revalidate` | `inference_e2e::a_conclusion_that_rested_on_an_absence_...` | withdrawing the blocker restores it | By hand (same) | read | COVERED |
+| TM-3 | A step the constitution forbids is not made by maintenance either. | `truth.rs` `maintain` | `a_step_the_constitution_forbids_is_not_made_by_maintenance_either` | allowed step | Planned | name | PARTIAL |
+
+## 9. Persistence, concurrency and recovery
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| PC-1 | A damaged or forged store stops the server; a second server on the same store is refused. | `store.rs` `open`; lock | `knowledge_e2e::a_damaged_or_forged_file_stops_the_server`, `a_second_server_on_the_same_store_is_refused` | `a_lost_premise_is_followed_through_and_remembered_across_a_restart` | Planned: skip the lock | name | PARTIAL |
+| PC-2 | A write replaces a file whole; a reader never sees a torn file. | `veritas-docs` `atomic.rs` `write_atomic`, `persist_with_retry` | `veritas-docs/tests/e2e.rs::concurrent_writers_never_produce_a_torn_file` | `write_a_document_read_it_back...` | Planned: write in place | read | COVERED: on Windows the test accepts a refused write (see commit `a6e94adeb`) |
+| PC-3 | The library index is rebuildable; a corrupt cache stops the library, not the entries. | `veritas-library` `index.rs`, `load` | `losing_the_index_loses_nothing`, `a_corrupt_index_file_stops_the_library_until_the_cache_is_deleted` | `propose_review_approve_search_get_across_restarts` | Planned | name | PARTIAL |
+| PC-4 | Concurrent proposals for one name leave one whole file. | `Library::write_pending` | `proposals_racing_for_one_name_leave_one_whole_file`, `many_threads_searching_and_proposing_at_once_stay_consistent` | single proposal | Planned: remove the exclusive create | name | PARTIAL |
+
+## 10. Library quarantine and promotion
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| LQ-1 | A proposal is invisible to queries until the operator approves it; the author is the server's. | `Library::write_pending`, `load` (approved tree only) | `veritas-library/src/tests.rs::a_proposal_is_invisible_until_the_operator_approves_it`, `the_author_is_the_servers_and_the_declared_label_is_kept_apart`; `veritas-knowledge` e2e `a_proposal_goes_through_review_before_anyone_can_read_it` | the approved entry is found | Planned: search `pending/` too | name | PARTIAL |
+| LQ-2 | A proposal never overwrites an entry; names cannot escape or hide; links are refused. | `entry.rs` `validate_name`; `Library::open` | `a_proposal_never_overwrites_an_existing_entry`, `names_that_could_escape_or_hide_are_refused`, `a_link_swapped_in_after_open_cannot_redirect_a_proposal` | ordinary names | Planned: allow `..` | name | PARTIAL |
+| LQ-3 | Query text is words, never FTS syntax; a title cannot add frontmatter keys. | `veritas-library` query quoting, `entry.rs` | `query_text_is_words_never_fts_syntax`, `a_title_cannot_add_frontmatter_keys...` | ordinary query | Planned: pass the raw text to FTS5 | name | PARTIAL |
+
+## 11. Filesystem confinement
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| FS-1 | A confined write cannot leave its root through `..`, an absolute path or a link; validation finds a link planted afterwards. | `veritas-docs` `confinement.rs` `write_confined`, `validate_relative`, `validate_tree` | `integration.rs` (link anywhere fails validation), `e2e.rs::an_attacker_planting_a_link_after_the_fact_is_caught_by_validation` | `a_tree_built_only_with_write_confined_always_validates` | Planned: skip `validate_relative` | read (two tests) | PARTIAL: link tests are `cfg(unix)` only |
+
+## 12. Capability discovery and registry authority
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| CD-1 | A program is run for its `--help` only inside a sandbox; with none, it is not run (fail closed). | `capability.rs` `Sandbox::detect`, `command`, `probe` | `capability_cli.rs::refusals_name_the_reason_and_run_nothing`; `capability/tests.rs` `sandboxed` module | the sandboxed profile | Planned: run unsandboxed when detection fails | read (`sandbox()` helper) | PARTIAL: Linux only; the tests print "skipped" and pass when bwrap is unusable (see H2) |
+| CD-2 | Only a bwrap at a fixed system path is used; one planted on `PATH` is not. | `capability.rs` `system_bwrap` | `a_bwrap_planted_on_the_path_is_never_used_as_the_sandbox` | system bwrap used | Planned: search `PATH` | name | PARTIAL |
+| CD-3 | The registry grants nothing: no decision reads it; an agent cannot declare `prof:` or `cap:` entities. | `capability.rs` `Registry`; `profiles.rs` `recordable` | `profile_entities.rs`; `inspecting_records_what_the_program_says_and_it_is_listed_with_no_authority` | `--inspect` records | Planned: make `decide` read a profile | name | PARTIAL |
+| CD-4 | A damaged registry is refused, not trusted; profile text is structured, never the program's sentences. | `Registry::open`, `parse_help` | `a_damaged_registry_is_refused_not_trusted`; `a_hostile_help_text_cannot_make_an_oversized_or_odd_profile` | normal help parsed | Planned | read (the second) | PARTIAL |
+
+## 13. Observatory
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| OB-1 | Loopback only, random token, `Host`/`Origin`/`Sec-Fetch-Site` checks, GET only; every refusal is identical. | `observatory.rs` `answer`, `read_head`, `connection` | `observatory.rs::a_wrong_token_a_wrong_host_a_cross_origin_request_and_bad_requests_get_the_same_refusal`, `it_listens_on_loopback_and_the_token_is_random_per_run` | `it_shows_the_ledger_...` | Planned: skip the `Host` check | read (the refusal test, the cases) | COVERED |
+| OB-2 | Stored text is inserted with `textContent` only; CSP forbids inline script. | `observatory/app.js`, `CSP` | `the_page_has_no_way_to_run_what_an_agent_wrote` (static scan for `innerHTML`, `eval`, inline script), `every_answer_carries_the_policy_...` | page renders | Planned: introduce an `innerHTML` use | read (grep) | PARTIAL: static scan only, no browser (see H5) |
+| OB-3 | Bounded connections, a head limit, a read timeout; a reply is not lost to a reset. | `observatory.rs` `HEAD_LIMIT`, `IO_TIME`, `close_politely` | `a_connection_that_never_finishes_its_request_is_cut_and_the_server_stays_usable`, `it_refuses_new_connections_beyond_its_limit_instead_of_growing`, the "huge head" case | normal request | Planned: remove `close_politely` (fails only on macOS) | read | PARTIAL: the macOS-only failure cannot be seen on Linux |
+| OB-4 | It only reads: nothing is created or changed. | `observatory.rs`, `Store::open_read_only` | `it_only_reads_nothing_is_created_or_changed` | reads work | Planned: open the store for writing | name | PARTIAL |
+| OB-5 | Decisions never store arguments, values, paths, request text or the session id. | `decisions.rs` `clean`, `record` | `decisions.rs` tests | records the shape | Planned: store the command | name | PARTIAL |
+
+## 14. Agent harness integration
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| HI-1 | Without a session identity, evidence is not shared and the server says why. | `evidence.rs` `evidence_context` | `a_server_started_without_a_state_directory_says_so`, `evidence_does_not_cross_...` | shared with identity | Planned | name | PARTIAL |
+| HI-2 | `--apply` merges the four hooks, keeps other tools' hooks, replaces only its own, leaves `.bak`. | `install.rs` | `install/tests.rs` (133 lines) | merge into an existing file | Planned | name | PARTIAL |
+| HI-3 | Codex hook payloads are handled the way Claude Code's are. | `hook.rs` | none: "Codex has not been verified" (`shared-evidence.md`) | — | — | read (docs) | UNTESTED |
+| HI-4 | A failed command never produces evidence on any harness (`PostToolUseFailure`). | `hook.rs` `post_tool_use` (relies on the harness) | none | — | — | read | FUTURE: not handled by design (`architecture.md`) |
+| HI-5 | A hook failure of the harness itself (missing binary, exit 127) does not fail open. | harness behaviour, not this code | none | — | — | n/a | FUTURE |
+
+## 4. Hypotheses from the mission
+
+Status after reading the code. None is yet a *confirmed defect* until a failing regression test exists.
+
+| # | Hypothesis | Status | Evidence so far |
+|---|---|---|---|
+| H1 | The external-command oracle misses a modified existing file | **Supported, narrower than stated.** The oracle's `snapshot` stores each file's bytes but the assertion compares only the **names** (`names(&before)` against `names(&after)`). Contents are captured and never compared, and a directory is read as empty. `sort -o in.txt in.txt` or `sed -i` rewriting `in.txt` passes the oracle. `sed -i` is intentionally classed `edit_source`, but nothing says `sort -o in.txt` is meant to be allowed. | `options/tests.rs` lines around `accepted_commands_leave_no_trace`. Needs a failing test: run the oracle on a line that rewrites `in.txt` and see it pass. |
+| H2 | Tests pass silently when an optional tool is missing | **Confirmed by reading.** `accepted_{sort,uniq,sed,rg}_commands_leave_no_trace` and `the_oracle_detects_the_traces...` are wrapped in `if installed(..) { .. }` and return `ok`; `jail.rs` returns early; the sandboxed capability tests print "skipped" and pass. A CI runner without the tool reports green. | The same module asserts `accepted >= 30` *inside* the helper, which does not run when skipped. |
+| H3 | Agent-declared evidence can sustain a claim beyond its scope | **Open.** SC-1 to SC-5 close the specific routes tested. No test states the general rule, and `knowledge.rs` has no single admissibility function to test. | Needs an exploratory pass over `climb` and `justify_once`. |
+| H4 | Harness events do not establish successful execution consistently | **Supported by reading.** `post_tool_use` never reads `tool_response`; it records evidence for any `PostToolUse` Bash command it recognises as a test run. `architecture.md` says failures arrive as `PostToolUseFailure`, "not handled, so no evidence". A harness that sends a failed command as `PostToolUse` (Codex is unverified) would record a passing run. | No test sends a failing `tool_response`. |
+| H5 | The Observatory lacks a real-browser verification | **Confirmed.** The only page test is a static scan of the source for `innerHTML`, `eval` and inline script, plus a CSP header check. CSP is enforced by a browser; no test runs one. | `observatory.rs` line around `"innerHTML"`. |
+| H6 | Guards are incompletely exercised through alternate entry points | **Open.** The hook is tested in process and through the binary; the guard's classification is reached by `--explain`, `decide` and the hook. No test asserts they agree for the same input. | Needs a differential test. |
+| H7 | Surviving inference mutations expose unverified behaviour | **Known.** 21 survivors recorded in `baseline.md` (join bound, `lib.rs` 904 and 951, `parse.rs` 25 and 75-85). | Not yet re-run. |
+
+## Verification commands
+
+```bash
+cargo test --workspace --no-fail-fast                      # everything below, 876 tests on 0.1.2
+cargo test -p veritas-engine --test hook_guard --test hook_attack --test hook_props
+cargo test -p veritas-engine --test shared_evidence --test semantic_audit
+cargo test -p veritas-engine --test epistemic --test truth --test knowledge_e2e
+cargo test -p veritas-engine --test observatory --test capability_cli --test jail
+cargo test -p veritas-docs --test e2e --test integration
+cargo test -p veritas-library
+cargo mutants -p veritas-proof            # reproduces the IP-1 row; needs cargo-mutants
+```
+
+## Limits of this pass
+
+- No mutation was run by a runner. Every `Mutation` cell says Planned, By hand or a past run.
+- `Basis: name` rows were judged from names and the enforcing code's location. A name is not
+  evidence of what a test asserts.
+- The inventory is not exhaustive. Not yet examined: the `.mcp.json` registration, `--print-config`,
+  `veritas-knowledge` as a standalone server, `--eval` scoring, and the fuzz targets' invariants.
+- The absence of a found defect proves nothing about the code.

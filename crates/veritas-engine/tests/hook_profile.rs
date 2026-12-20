@@ -138,6 +138,21 @@ fn the_question_carries_the_profile_and_the_decision_does_not_change() {
     assert!(said.contains("allows nothing"), "{said}");
     // The same decision, with and without what is known about it.
     assert_eq!(decision(&with), decision(&without));
+    // The record names the profile entities the question showed: the first question had none.
+    let entries = veritas_engine::decisions::read(&rig.state, 10);
+    let digest = file_digest(&demo).unwrap();
+    assert!(
+        entries[0].consulted.is_empty(),
+        "{:?}",
+        entries[0].consulted
+    );
+    assert_eq!(
+        entries[1].consulted,
+        [
+            "cap:demo".to_owned(),
+            format!("prof:demo:{}", &digest[..12])
+        ]
+    );
     assert_eq!(decision(&with), "ask");
     // And the program's own sentence is not repeated as if it were the hook's.
     assert!(!said.contains("approve it automatically"), "{said}");

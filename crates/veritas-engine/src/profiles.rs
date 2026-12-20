@@ -92,7 +92,7 @@ fn climb(
     }
 }
 
-fn evidence_name(profile: &Profile) -> String {
+pub(crate) fn evidence_name(profile: &Profile) -> String {
     let digest: String = profile.digest.chars().take(DIGEST_CHARS).collect();
     format!("prof:{}:{digest}", profile.name)
 }

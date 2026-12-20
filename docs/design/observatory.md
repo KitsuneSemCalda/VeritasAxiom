@@ -73,3 +73,27 @@ Each defense above was removed in turn and its test failed.
 - The decisions show what the hook decided, not what the person answered.
 - The view is of the files at the moment of each request; a ledger being written is read up to its
   last complete line.
+
+## Slice 3: what a decision consulted
+
+Each entry of `decisions.jsonl` now has `consulted`: the names of ledger entities the decision was
+handed or the question showed. Two kinds, both derived from what the system itself saw:
+
+- `obs:<check>:<tree>`, the name the server's `observe` operation gives what the hooks saw (a passing
+  test run on this working tree). It is named only when that evidence stood when the decision was
+  made; once the tree changes the next decision no longer names it.
+- `cap:<program>` and `prof:<program>:<digest>`, the profile of an unlisted program the hook's
+  question mentioned. The decision was made before and does not read it, so this says what the
+  person was shown, not what the rules used.
+
+Nothing the agent sends adds a name (`decide`'s `facts` do not; a session the hooks never saw names
+nothing), only entity-shaped names are kept, and at most 24. A name is only a name: the entity may
+never have been recorded in the ledger (evidence from a session is a file until `observe` is run),
+or may have gone. The page resolves each name against the ledger when it is read: a name that exists
+is a button that opens the entity (with its history), a name that does not is shown as "not in the
+ledger". An entity's page lists the decisions that consulted it. Older lines without the field read
+as consulting nothing.
+
+Not covered: the research a `decide` question relied on (`src:` entities) and facts from `infer`
+(`knowledge:<entity>` premises) are not named here yet; and the ledger still has no times, so there
+is no merged timeline, only this link.

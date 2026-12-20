@@ -34,6 +34,14 @@
   `Host`/`Origin`/`Sec-Fetch-Site` checks, `GET` only, no inline script, bounded connections and
   lists. It reads the ledger without its lock and changes nothing. Adds `getrandom` as a direct
   dependency (already in the lockfile).
+- Decisions record the ledger entities they consulted (`consulted`: `obs:` evidence the hooks saw,
+  `cap:`/`prof:` profiles of the programs asked about), and the Observatory links each decision to
+  the entities that still exist and lists, on an entity, the decisions that consulted it.
+- The hook asks before a write to what decides whether it runs: the settings files that name hooks
+  (`.claude/settings*.json`, `.codex/hooks.json`) in any project and the user's, the ai-memory hook
+  scripts, the installed engine, and the manifest's directory (class `modify_guard`, unknown to the
+  constitution, so a person decides). Found by testing the hooks next to ai-memory's, where they
+  could be rewritten without a question. See `docs/maturity/ai-memory-compatibility.md`.
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

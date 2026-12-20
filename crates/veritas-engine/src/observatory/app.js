@@ -129,12 +129,14 @@ const views = {
     filters.appendChild(outcome); filters.appendChild(session); view.appendChild(filters);
     view.appendChild(el('p', 'What the hook and decide decided, newest first. Command words are never recorded, only their shape.', 'muted'));
     const holder = el('div'); view.appendChild(holder);
+    const detail = el('div'); view.appendChild(detail);
     const draw = () => {
       const rows = d.decisions.slice().reverse()
         .filter((x) => (outcome.value === 'all' || x.decision === outcome.value) && (session.value === 'all sessions' || x.session === session.value))
         .map((x) => ({ cells: [when(x.at), x.source, x.session, x.tool, x.commands.join(' ; '), x.actions.join(', '), badge(x.decision),
-          x.per_action.map((p) => p[0] + ':' + p[1]).join(', '), x.owed.map((o) => o[0] + ' (' + o[1] + ')').join(', ')] }));
-      clear(holder).appendChild(table(['when', 'by', 'session', 'tool', 'command', 'actions', 'decision', 'per action', 'owed'], rows));
+          x.per_action.map((p) => p[0] + ':' + p[1]).join(', '), x.owed.map((o) => o[0] + ' (' + o[1] + ')').join(', '),
+          consultedCell(d.entities, x.consulted || [], detail)] }));
+      clear(holder).appendChild(table(['when', 'by', 'session', 'tool', 'command', 'actions', 'decision', 'per action', 'owed', 'consulted'], rows));
     };
     outcome.addEventListener('change', draw); session.addEventListener('change', draw); draw();
   },
@@ -155,6 +157,24 @@ const views = {
   },
 };
 
+// The entities a decision consulted: a button for each one the ledger still holds, plain text for a
+// name whose entity is gone.
+function consultedCell(entities, names, detail) {
+  const cell = el('span');
+  names.forEach((name, i) => {
+    if (i) cell.appendChild(document.createTextNode(' '));
+    const info = (entities || {})[name];
+    if (info && info.found) {
+      const b = el('button', name + ' · ' + (info.label || info.kind));
+      b.addEventListener('click', () => showEntity(detail, name));
+      cell.appendChild(b);
+    } else {
+      cell.appendChild(el('span', name + ' (not in the ledger)', 'muted'));
+    }
+  });
+  return cell;
+}
+
 async function showEntity(target, name) {
   clear(target);
   const e = await api('entity?name=' + encodeURIComponent(name));
@@ -171,6 +191,13 @@ async function showEntity(target, name) {
   if (e.evidence_links.length) {
     target.appendChild(el('h2', 'Evidence'));
     target.appendChild(table(['evidence', 'origin', 'relevance'], e.evidence_links.map((x) => ({ cells: [x.evidence, badge(x.origin, x.origin === 'agent_declared' ? 'agent' : 'verified'), x.relevance] }))));
+  }
+  const by = await api('decisions?limit=1000');
+  const used = by.decisions ? by.decisions.filter((x) => (x.consulted || []).includes(name)) : [];
+  if (used.length) {
+    target.appendChild(el('h2', 'Decisions that consulted this (' + used.length + ')'));
+    target.appendChild(table(['when', 'by', 'tool', 'command', 'decision'],
+      used.slice(-30).reverse().map((x) => ({ cells: [when(x.at), x.source, x.tool, x.commands.join(' ; '), badge(x.decision)] }))));
   }
   target.appendChild(el('h2', 'History'));
   target.appendChild(table(['#', 'axis', 'step', 'rule', 'origin', 'why'],

@@ -260,6 +260,56 @@ fn protected_paths(args: &Args) -> Vec<PathBuf> {
     protected
 }
 
+/// Paths whose writing asks, for the hook and for `--explain`: what names this hook in a settings
+/// file is a file the agent could use to turn it off, and so are the engine that runs, the
+/// directory its manifest lives in and the hook scripts of the memory tool installed beside it.
+fn guarded_paths(args: &Args) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut guarded: Vec<PathBuf> = Vec::new();
+    if let Some(home) = &home {
+        guarded.push(home.join(".claude").join("settings.json"));
+        guarded.push(home.join(".claude").join("settings.local.json"));
+        guarded.push(home.join(".claude").join("hooks"));
+        guarded.push(home.join(".codex").join("hooks.json"));
+        // Where the engine is installed, whichever copy is running this hook.
+        guarded.push(home.join(".local").join("bin").join("veritas-engine"));
+        guarded.push(home.join(".cargo").join("bin").join("veritas-engine"));
+    }
+    // Where ai-memory keeps its hook scripts, by its own rules for the data directory.
+    let memory = std::env::var_os("AI_MEMORY_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(|d| PathBuf::from(d).join("ai-memory"))
+                .or_else(|| home.as_ref().map(|h| h.join(".local/share/ai-memory")))
+        });
+    guarded.extend(memory.map(|dir| dir.join("hooks")));
+    guarded.extend(std::env::current_exe().ok());
+    guarded.extend(
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.canonicalize().ok()),
+    );
+    guarded.retain(|p| p.is_absolute());
+    guarded.sort();
+    guarded.dedup();
+    // The manifest has to stay where it is: moving it, or the directory it is in, leaves the next
+    // start with nothing to check the constitution against.
+    let mut kept: Vec<PathBuf> = [
+        Some(args.manifest.clone()),
+        args.manifest.canonicalize().ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.is_absolute())
+    .collect();
+    kept.sort();
+    kept.dedup();
+    (guarded, kept)
+}
+
 /// Run one hook event: payload on stdin, answer on stdout. Always exits 0 with an answer a
 /// permission system can use; a failure of the hook itself becomes a question (pre-tool-use) or
 /// silence (the other events, which cannot approve anything).
@@ -282,12 +332,14 @@ fn run_hook(
     };
     let answer = match parsed {
         Ok(payload) => {
+            let guarded = guarded_paths(args);
             let hook = Hook::new(
                 server.model(),
                 server.classifier(),
                 args.state.as_deref(),
                 protected_paths(args),
             )
+            .with_guarded(guarded.0, guarded.1)
             .for_constitution(&veritas_engine::constitution_version(constitution));
             hook.handle(event, &payload)
         }
@@ -656,12 +708,14 @@ async fn main() -> ExitCode {
         return run_attest(&server);
     }
     if let Some(command) = &args.explain {
+        let guarded = guarded_paths(&args);
         let hook = Hook::new(
             server.model(),
             server.classifier(),
             args.state.as_deref(),
             protected_paths(&args),
         )
+        .with_guarded(guarded.0, guarded.1)
         .for_constitution(&veritas_engine::constitution_version(&constitution));
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         println!(

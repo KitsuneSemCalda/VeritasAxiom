@@ -26,6 +26,10 @@ use crate::shell::{Simple, split, split_literal};
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
 /// An action class no table knows: `decide` sends it to a person.
 const UNLISTED: &str = "unlisted";
+/// The class given to a write to something that configures or replaces the guard itself. The
+/// constitution does not list it, and an unknown action goes to a human; an operator may declare it
+/// to decide differently.
+const GUARD_CLASS: &str = "modify_guard";
 /// Arguments after which a test command did not run the tests.
 const NOT_A_RUN: [&str; 8] = [
     "--no-run",
@@ -180,6 +184,14 @@ pub struct Hook<'a> {
     pub state: Option<&'a Path>,
     /// Paths agents must not write: the constitution tree and its manifest.
     pub protected: Vec<PathBuf>,
+    /// Files and directories that decide whether this hook runs at all (the settings that name it,
+    /// the engine itself, the manifest's directory, another tool's hook scripts). Writing one asks:
+    /// an agent that could rewrite them silently could turn the guard off.
+    pub guarded: Vec<PathBuf>,
+    /// Files that must stay where they are (the manifest). Writing one asks, and so does acting on
+    /// a directory that holds one (`mv dir`, `rm -r dir`, or any directory above it); writing
+    /// something else in that directory does not.
+    pub kept: Vec<PathBuf>,
     lists: Lists,
     constitution: Option<String>,
 }
@@ -270,6 +282,23 @@ fn expanded_reason(word: &str) -> String {
     format!("a write to `{word}`, a path the shell expands")
 }
 
+/// Whether `path` is a file that declares hooks for an agent: `.claude/settings.json`,
+/// `.claude/settings.local.json` or `.codex/hooks.json`/`config.toml`, in any directory.
+fn names_a_hook_file(path: &Path) -> bool {
+    let mut parts = path
+        .components()
+        .rev()
+        .map(|c| c.as_os_str().to_string_lossy());
+    let (Some(file), Some(dir)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    match dir.as_ref() {
+        ".claude" => matches!(file.as_ref(), "settings.json" | "settings.local.json"),
+        ".codex" => matches!(file.as_ref(), "hooks.json" | "config.toml"),
+        _ => false,
+    }
+}
+
 fn is_write_class(action: &str) -> bool {
     !matches!(action, "read_files" | "run_tests")
 }
@@ -288,6 +317,8 @@ impl<'a> Hook<'a> {
             classifier,
             state,
             protected,
+            guarded: Vec::new(),
+            kept: Vec::new(),
             lists: Lists::from_model(model),
             constitution: None,
         }
@@ -316,6 +347,32 @@ impl<'a> Hook<'a> {
         } else {
             Self::plain(cwd).join(path)
         })
+    }
+
+    /// Set the paths whose writing asks (see [`Hook::guarded`]).
+    #[must_use]
+    pub fn with_guarded(mut self, guarded: Vec<PathBuf>, kept: Vec<PathBuf>) -> Self {
+        self.guarded = guarded;
+        self.kept = kept;
+        self
+    }
+
+    /// Whether writing `word` would change what decides if this hook runs: one of the guarded
+    /// paths, or a settings file that names hooks in any project (`.claude/settings*.json`,
+    /// `.codex/hooks.json`), by its lexical spelling or where it really leads.
+    fn touches_guarded(&self, cwd: &Path, word: &str) -> bool {
+        if word.starts_with('~') {
+            return false;
+        }
+        let lexical = Self::resolve(cwd, word);
+        let real = real_path(&lexical);
+        let hit = |path: &Path| {
+            names_a_hook_file(path)
+                || self.guarded.iter().any(|guarded| path.starts_with(guarded))
+                // The path is, or contains, a file that must stay.
+                || self.kept.iter().any(|kept| kept.starts_with(path))
+        };
+        hit(&lexical) || real.as_deref().is_some_and(hit)
     }
 
     fn touches_protected(&self, cwd: &Path, word: &str) -> bool {
@@ -373,6 +430,9 @@ impl<'a> Hook<'a> {
         if writes {
             if self.touches_protected(cwd, word) {
                 out.insert("modify_constitution".to_owned());
+            } else if self.touches_guarded(cwd, word) {
+                // Not a class of the constitution: an action it does not know needs a person.
+                out.insert(GUARD_CLASS.to_owned());
             }
             if let Some(class) = self.write_path_class(cwd, word) {
                 out.insert(class.to_owned());
@@ -663,7 +723,13 @@ impl Hook<'_> {
 
     /// Keep what was decided, without the arguments: the tool, the shape of each command, the
     /// action classes and the outcomes. Best effort; the answer does not depend on it.
-    fn record_decision(&self, payload: &Json, classified: &Classified, body: &Json) {
+    fn record_decision(
+        &self,
+        payload: &Json,
+        classified: &Classified,
+        consulted: &[String],
+        body: &Json,
+    ) {
         let Some(dir) = self.state else { return };
         let mut commands = classified.commands.clone();
         commands.extend(
@@ -683,6 +749,7 @@ impl Hook<'_> {
                 .unwrap_or("?"),
             &commands,
             &actions,
+            consulted,
             body,
         );
         let _ = crate::decisions::record(dir, &entry);
@@ -779,9 +846,11 @@ impl Hook<'_> {
             actions.push(UNLISTED.to_owned());
         }
         classified.unlisted.dedup();
+        let seen = self.observation_of(payload);
+        let consulted = self.consulted(payload, &seen, &classified.programs);
         let input = DecideInput {
             actions,
-            observed: self.observed_evidence_of(payload),
+            observed: seen.facts,
             ..DecideInput::default()
         };
         let body = match decide(self.model, self.classifier, input) {
@@ -789,7 +858,7 @@ impl Hook<'_> {
             Err(error) => return Some(Self::fail_closed(&format!("{error:?}"))),
         };
         if count {
-            self.record_decision(payload, &classified, &body);
+            self.record_decision(payload, &classified, &consulted, &body);
         }
         // Only these two go ahead in silence. Every other outcome, including one this code has
         // never heard of, stops: a new outcome in the constitution must not open a door here.
@@ -869,13 +938,42 @@ impl Hook<'_> {
     /// What this session's tool calls proved, as facts the hook computed itself: a test run the
     /// hook saw succeed, and not since cleared by an edit. Empty without a state directory.
     fn observed_evidence_of(&self, payload: &Json) -> Vec<TaskFact> {
+        self.observation_of(payload).facts
+    }
+
+    fn observation_of(&self, payload: &Json) -> crate::evidence::Observation {
         observe(
             self.state,
             payload.get("session_id").and_then(Json::as_str),
             payload.get("cwd").and_then(Json::as_str),
             self.constitution.as_deref(),
         )
-        .facts
+    }
+
+    /// Ledger entities this decision was handed or showed: the observed evidence and the profiles
+    /// of the programs the question names. Only for the record; nothing decides on it.
+    fn consulted(
+        &self,
+        payload: &Json,
+        seen: &crate::evidence::Observation,
+        programs: &[String],
+    ) -> Vec<String> {
+        let mut names = crate::evidence::observed_entities(
+            &seen.report,
+            payload.get("cwd").and_then(Json::as_str),
+        );
+        if let Some(registry) = self
+            .state
+            .and_then(|s| crate::capability::Registry::open(s).ok())
+        {
+            for program in programs.iter().take(3) {
+                if let Some(profile) = registry.get(program) {
+                    names.push(format!("cap:{}", profile.name));
+                    names.push(crate::profiles::evidence_name(profile));
+                }
+            }
+        }
+        names
     }
 
     /// Store a record, and say on stderr when it could not be stored: a hook that loses

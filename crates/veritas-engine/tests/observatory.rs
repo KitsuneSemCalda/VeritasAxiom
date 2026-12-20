@@ -661,3 +661,52 @@ fn it_cannot_be_combined_and_port_needs_it() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("--observatory"));
 }
+
+#[test]
+fn a_decision_links_to_the_entities_it_consulted_and_says_which_no_longer_exist() {
+    let site = Site::new();
+    let mut server = site.knowledge();
+    populate(&mut server);
+    let entry = |consulted: &[&str]| veritas_engine::decisions::Entry {
+        at: 1,
+        source: "hook".into(),
+        session: "abcd1234".into(),
+        tool: "Bash".into(),
+        commands: vec!["git push".into()],
+        actions: vec!["push".into()],
+        decision: "allow".into(),
+        per_action: vec![],
+        owed: vec![],
+        consulted: consulted.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    veritas_engine::decisions::record(
+        &site.state,
+        &entry(&["c1", "obs:tests_passed:aaaaaaaaaaaa"]),
+    )
+    .unwrap();
+    // A line written by an older engine has no such field at all.
+    let file = site.state.join("decisions.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("{\"at\":2,\"source\":\"hook\",\"session\":\"-\",\"tool\":\"Bash\",\"commands\":[],\"actions\":[],\"decision\":\"allow\",\"per_action\":[],\"owed\":[]}\n");
+    std::fs::write(&file, text).unwrap();
+
+    let page = start(&site, true);
+    let body = get(&page, "api/decisions").json();
+    let first = &body["decisions"][0];
+    assert_eq!(
+        first["consulted"],
+        json!(["c1", "obs:tests_passed:aaaaaaaaaaaa"])
+    );
+    assert_eq!(body["decisions"][1]["consulted"], json!([]), "{body}");
+    assert_eq!(body["entities"]["c1"]["found"], true, "{body}");
+    assert_eq!(body["entities"]["c1"]["kind"], "claim", "{body}");
+    assert_eq!(
+        body["entities"]["obs:tests_passed:aaaaaaaaaaaa"],
+        json!({"found": false}),
+        "a name whose entity is gone is not linked"
+    );
+    // Without the ledger the names stay and nothing is claimed about them.
+    let bare = start(&site, false);
+    let body = get(&bare, "api/decisions").json();
+    assert_eq!(body["entities"]["c1"]["found"], false, "{body}");
+}

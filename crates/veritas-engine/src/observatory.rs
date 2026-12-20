@@ -370,7 +370,20 @@ impl Observatory<'_> {
             return json!({"error": "the Observatory was started without a state directory"});
         };
         let entries = crate::decisions::read(dir, limit);
-        json!({"shown": entries.len(), "decisions": entries})
+        // Each name a decision consulted, with whether the ledger holds that entity now and what
+        // it stands at: a name can outlive its entity, and the page says so instead of linking it.
+        let store = self.store().ok();
+        let mut seen: std::collections::BTreeMap<String, Json> = std::collections::BTreeMap::new();
+        for name in entries.iter().flat_map(|e| e.consulted.iter()) {
+            seen.entry(name.clone()).or_insert_with(|| match &store {
+                Some(store) if store.graph.kind_of(name).is_some() => {
+                    let view = crate::knowledge::entity_view(store, self.model, name);
+                    json!({"found": true, "kind": view["kind"], "label": view["label"]})
+                }
+                _ => json!({"found": false}),
+            });
+        }
+        json!({"shown": entries.len(), "decisions": entries, "entities": seen})
     }
 
     fn registry(&self) -> Result<crate::capability::Registry, String> {

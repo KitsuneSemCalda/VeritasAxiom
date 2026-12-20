@@ -1008,3 +1008,70 @@ fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spe
         "supported"
     );
 }
+
+fn consulted_by(site: &Site, source: &str) -> Vec<Vec<String>> {
+    veritas_engine::decisions::read(&site.state, 100)
+        .into_iter()
+        .filter(|e| e.source == source)
+        .map(|e| e.consulted)
+        .collect()
+}
+
+/// What a decision rested on is written beside it, so the Observatory can link the two. The names
+/// come from what the hooks saw and from nothing the agent says.
+#[test]
+fn a_decision_records_the_observed_evidence_it_was_handed() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+
+    // Nothing observed yet: a decision consults nothing, and says so by recording nothing.
+    assert!(site.pre("s1", &project, "git push origin x").is_some());
+    let _ = decide(&mut server, json!({}));
+    assert!(
+        consulted_by(&site, "hook")
+            .iter()
+            .chain(&consulted_by(&site, "decide"))
+            .all(Vec::is_empty)
+    );
+
+    site.ran("s1", &project, "cargo test");
+    assert!(site.pre("s1", &project, "git push origin x").is_none());
+    let _ = decide(&mut server, json!({}));
+    let named = |list: &Vec<String>| {
+        list.len() == 1
+            && list[0].starts_with("obs:tests_passed:")
+            && list[0].len() == "obs:tests_passed:".len() + 12
+            && list[0]["obs:tests_passed:".len()..]
+                .chars()
+                .all(|c| c.is_ascii_hexdigit())
+    };
+    let hook = consulted_by(&site, "hook");
+    let over_mcp = consulted_by(&site, "decide");
+    assert!(named(hook.last().unwrap()), "{hook:?}");
+    assert!(named(over_mcp.last().unwrap()), "{over_mcp:?}");
+    // The hook and the server name the same observation: it is the tree that makes the entity.
+    assert_eq!(hook.last(), over_mcp.last());
+
+    // The run goes stale with the tree: the next decision is not handed it, so names nothing.
+    std::fs::write(project.join("lib.rs"), "fn b() {}").unwrap();
+    assert!(site.pre("s1", &project, "git push origin x").is_some());
+    assert!(consulted_by(&site, "hook").last().unwrap().is_empty());
+}
+
+#[test]
+fn what_the_agent_claims_never_becomes_a_consulted_entity() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    // A claim of evidence, a made-up observation name and a session the hooks never saw.
+    let _ = decide(
+        &mut server,
+        json!({"facts": [{"fact": "has_evidence(tests_passed)", "source": "obs:tests_passed:deadbeef0000"}]}),
+    );
+    let mut other = site.server(&project, Some("never-seen"));
+    let _ = decide(&mut other, json!({}));
+    for names in consulted_by(&site, "decide") {
+        assert!(names.is_empty(), "{names:?}");
+    }
+}

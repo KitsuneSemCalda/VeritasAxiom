@@ -45,6 +45,11 @@ pub struct Entry {
     pub per_action: Vec<(String, String)>,
     /// Checks owed before running, as (check, action).
     pub owed: Vec<(String, String)>,
+    /// Names of ledger entities the decision was handed or that the question showed: observed
+    /// evidence (`obs:<check>:<tree>`) and the profiles of the programs asked about (`cap:` and
+    /// `prof:`). Names only; the entity may not (or no longer) exist, and the page says which.
+    #[serde(default)]
+    pub consulted: Vec<String>,
 }
 
 fn clean(text: &str) -> String {
@@ -86,6 +91,7 @@ impl Entry {
         tool: &str,
         commands: &[String],
         actions: &[String],
+        consulted: &[String],
         body: &Json,
     ) -> Self {
         let pairs = |list: &Json, a: &str, b: &str| -> Vec<(String, String)> {
@@ -127,8 +133,24 @@ impl Entry {
                 "check",
                 "action",
             ),
+            consulted: consulted
+                .iter()
+                .filter(|name| entity_name(name))
+                .take(LIST_LIMIT)
+                .map(|name| clean(name))
+                .collect(),
         }
     }
+}
+
+/// Only what looks like an entity name is kept: a decision record is shown, so free text does not
+/// belong in this field.
+fn entity_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= TEXT_LIMIT
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.' | '+'))
 }
 
 /// Append one entry. The file is bounded: at 2 MiB the oldest lines are dropped, down to 1 MiB.

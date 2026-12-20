@@ -228,6 +228,7 @@ fn the_record_is_bounded_and_keeps_the_newest() {
         decision: "allow".into(),
         per_action: vec![],
         owed: vec![],
+        consulted: vec![],
     };
     for n in 0..16_000 {
         decisions::record(dir.path(), &entry(n)).unwrap();
@@ -256,6 +257,7 @@ fn a_damaged_file_reads_as_far_as_it_can_and_an_oversize_one_as_empty() {
         decision: "allow".into(),
         per_action: vec![],
         owed: vec![],
+        consulted: vec![],
     })
     .unwrap();
     let file = dir.path().join("decisions.jsonl");
@@ -275,8 +277,21 @@ fn a_hostile_value_in_a_decision_cannot_make_a_long_or_multiline_entry() {
         &format!("T\n{long}"),
         std::slice::from_ref(&long),
         std::slice::from_ref(&long),
+        &[
+            long.clone(),
+            "obs:tests_passed:abc\nx".to_owned(),
+            "obs:ok:1".to_owned(),
+        ],
         &body,
     );
+    assert_eq!(
+        entry.consulted,
+        ["obs:ok:1"],
+        "only entity-shaped names are kept"
+    );
+    let many: Vec<String> = (0..500).map(|n| format!("obs:c{n}:aaaaaaaaaaaa")).collect();
+    let capped = Entry::from_decision("hook", None, "T", &[], &[], &many, &body);
+    assert!(capped.consulted.len() <= 24, "{}", capped.consulted.len());
     let line = serde_json::to_string(&entry).unwrap();
     assert!(!line.contains('\n') && line.len() < 2000, "{}", line.len());
     assert!(entry.decision.len() <= 160 && !entry.decision.contains('\n'));

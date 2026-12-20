@@ -750,12 +750,17 @@ impl EngineServer {
                 // A record for the operator; failing to write it changes nothing here.
                 if let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) {
                     let session = self.evidence.as_deref().and_then(|c| c.session.as_deref());
+                    let consulted = evidence::observed_entities(
+                        &report,
+                        self.evidence.as_deref().and_then(|c| c.cwd.to_str()),
+                    );
                     let entry = decisions::Entry::from_decision(
                         "decide",
                         session,
                         "decide",
                         &[],
                         &asked,
+                        &consulted,
                         &body,
                     );
                     let _ = decisions::record(dir, &entry);

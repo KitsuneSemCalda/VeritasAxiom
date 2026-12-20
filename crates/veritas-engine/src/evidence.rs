@@ -581,5 +581,22 @@ pub(crate) fn observe(
     Observation { facts, report }
 }
 
+/// The ledger entities a report of standing evidence stands for: `obs:<check>:<tree>`, the names
+/// the server's `observe` operation gives what the hooks saw. Whether such an entity exists in the
+/// ledger is for the reader to look up; this only names what a decision was handed.
+pub(crate) fn observed_entities(report: &Json, cwd: Option<&str>) -> Vec<String> {
+    let Some(standing) = report["standing"].as_object() else {
+        return Vec::new();
+    };
+    let tree = cwd
+        .and_then(|dir| tree_fingerprint(Path::new(dir)))
+        .map_or_else(|| "untracked".to_owned(), |t| t.chars().take(12).collect());
+    standing
+        .keys()
+        .filter(|check| check.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        .map(|check| format!("obs:{check}:{tree}"))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

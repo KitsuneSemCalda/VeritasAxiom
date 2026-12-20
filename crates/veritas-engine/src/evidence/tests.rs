@@ -549,3 +549,16 @@ fn a_run_from_a_subdirectory_counts_for_the_same_work_tree_and_another_repositor
     );
     assert!(ask(&other_root).evidence.is_empty());
 }
+
+#[test]
+fn only_a_check_named_like_one_becomes_an_observed_entity_name() {
+    let report = json!({"standing": {
+        "tests_passed": "cargo test",
+        "bad:name": "x",
+        "Upper": "x",
+        "a\nb": "x",
+    }});
+    let names = observed_entities(&report, None);
+    assert_eq!(names, ["obs:tests_passed:untracked"]);
+    assert!(observed_entities(&json!({"shared": false}), None).is_empty());
+}

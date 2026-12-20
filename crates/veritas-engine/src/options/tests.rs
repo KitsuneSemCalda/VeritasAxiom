@@ -486,6 +486,17 @@ mod real {
             .collect()
     }
 
+    /// What a command left behind: `None` when the directory holds the same files afterwards.
+    /// Only the names are compared, which is the behavior the oracle has always had.
+    fn trace(
+        before: &BTreeMap<String, Vec<u8>>,
+        after: &BTreeMap<String, Vec<u8>>,
+    ) -> Option<String> {
+        let names = |s: &BTreeMap<String, Vec<u8>>| s.keys().cloned().collect::<Vec<_>>();
+        (names(before) != names(after))
+            .then(|| format!("files {:?} became {:?}", names(before), names(after)))
+    }
+
     /// Run `program args` in `dir` with no stdin; kill it after five seconds.
     fn run(dir: &Path, program: &str, args: &[String]) {
         let mut child = Command::new(program)
@@ -607,8 +618,13 @@ mod real {
                 let args: Vec<String> = words.iter().map(ToString::to_string).collect();
                 run(dir.path(), program, &args);
                 let after = snapshot(dir.path());
-                let names = |s: &BTreeMap<String, Vec<u8>>| s.keys().cloned().collect::<Vec<_>>();
-                prop_assert_eq!(names(&before), names(&after), "{} {:?}", program, args);
+                prop_assert!(
+                    trace(&before, &after).is_none(),
+                    "{} {:?}: {:?}",
+                    program,
+                    args,
+                    trace(&before, &after)
+                );
                 Ok(())
             })
             .unwrap();
@@ -670,6 +686,66 @@ mod real {
                 "{program} {args:?} left no trace"
             );
         }
+    }
+
+    /// H1 (`docs/security-boundaries.md`): the oracle must notice a command that rewrites a file
+    /// that was already there, not only one that creates a file. `sort -o in.txt in.txt` replaces
+    /// the contents of `in.txt` (the input is not sorted), and the comparison of names alone does
+    /// not see it.
+    #[test]
+    fn the_oracle_detects_an_existing_file_rewritten_in_place() {
+        if !installed("sort") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("in.txt"), INPUT).unwrap();
+        let before = snapshot(dir.path());
+        run(
+            dir.path(),
+            "sort",
+            &["-o".into(), "in.txt".into(), "in.txt".into()],
+        );
+        let after = snapshot(dir.path());
+        assert_ne!(
+            before["in.txt"], after["in.txt"],
+            "the command was meant to rewrite in.txt; the experiment is void"
+        );
+        assert!(
+            trace(&before, &after).is_some(),
+            "a rewrite of an existing file left no trace for the oracle"
+        );
+    }
+
+    /// H2 (`docs/security-boundaries.md`): a test that needs an external program must not report
+    /// success when the program is missing and nothing was checked. The contract: with
+    /// `VERITAS_REQUIRE_TOOLS=1` a missing tool fails the test; without it the test may skip, but
+    /// says so. This runs the real oracle test in this same binary with `sort` hidden from `PATH`.
+    #[test]
+    fn a_missing_tool_fails_the_oracle_when_tools_are_required() {
+        if !installed("sort") {
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let name = "options::tests::real::accepted_sort_commands_leave_no_trace";
+        let run_with = |path: &str| {
+            Command::new(&exe)
+                .args(["--exact", name, "--nocapture", "--test-threads=1"])
+                .env("PATH", path)
+                .env("VERITAS_REQUIRE_TOOLS", "1")
+                .output()
+                .unwrap()
+        };
+        let control = run_with(&std::env::var("PATH").unwrap_or_default());
+        assert!(
+            control.status.success(),
+            "control: with sort available the oracle must pass: {}",
+            String::from_utf8_lossy(&control.stdout)
+        );
+        let hidden = run_with("");
+        assert!(
+            !hidden.status.success(),
+            "the oracle passed with sort missing and tools required: it checked nothing"
+        );
     }
 
     /// A second oracle for the scripts, from GNU sed itself: a script the hook accepts is never

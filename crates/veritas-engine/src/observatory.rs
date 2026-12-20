@@ -484,6 +484,25 @@ fn connection(stream: &mut TcpStream, obs: &Observatory<'_>, token: &str, port: 
     write_reply(stream, &reply, false);
 }
 
+/// Close a connection so the client keeps the reply. Dropping a socket that still has unread
+/// request bytes (a head over the limit) makes the system send a reset, and a reset can discard
+/// the reply the client has not read yet (seen on macOS). Stop writing, then discard what the
+/// client is still sending, for a short time and a bounded amount.
+fn close_politely(stream: &mut TcpStream) {
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let started = std::time::Instant::now();
+    let mut sink = [0_u8; 4096];
+    let mut left: usize = 1 << 20;
+    while left > 0 && started.elapsed() < Duration::from_secs(1) {
+        match stream.read(&mut sink) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left = left.saturating_sub(n),
+        }
+    }
+}
+
 /// A random 128-bit token as hex.
 ///
 /// # Errors
@@ -505,12 +524,14 @@ pub fn serve(listener: &TcpListener, obs: &Observatory<'_>, token: &str) {
             let Ok(mut stream) = stream else { continue };
             if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
                 write_reply(&mut stream, &Reply::refuse(503), false);
+                close_politely(&mut stream);
                 continue;
             }
             active.fetch_add(1, Ordering::SeqCst);
             let active = &active;
             scope.spawn(move || {
                 connection(&mut stream, obs, token, port);
+                close_politely(&mut stream);
                 active.fetch_sub(1, Ordering::SeqCst);
             });
         }

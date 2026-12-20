@@ -18,6 +18,7 @@ fn run_fresh(program: &Path, arg: &str) -> std::process::Output {
     panic!("{} stayed busy", program.display());
 }
 
+#[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
@@ -101,6 +102,7 @@ fn a_hostile_help_text_cannot_make_an_oversized_or_odd_profile() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn the_inventory_lists_what_a_shell_would_resolve_and_runs_nothing() {
     let first = tempfile::tempdir().unwrap();

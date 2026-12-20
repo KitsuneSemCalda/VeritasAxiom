@@ -31,6 +31,8 @@ struct Args {
     attest: bool,
     print_config: bool,
     apply: Option<PathBuf>,
+    install: Option<veritas_engine::Agent>,
+    uninstall: Option<veritas_engine::Agent>,
     doctor: Option<PathBuf>,
     scan: bool,
     capabilities: bool,
@@ -44,8 +46,14 @@ struct Args {
     author: String,
 }
 
+const SUBCOMMANDS: &str = "subcommands (paths: a flag, else $VERITAS_CONSTITUTION / $VERITAS_MANIFEST, else \
+~/.config/veritas/MANIFEST.sha256 and the nearest constitution/ above the current directory):\n  \
+veritas-engine run [--yolo] [--no-autowire] [--no-ai-memory] [--new <name> | --workstream <name> | --fresh | --workspace <w> | --project <p> | --data-dir <d> | --config <f> | --executable <x>] <claude|codex> [-- <native args>]\n  \
+veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>\n  \
+veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
+
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -60,6 +68,8 @@ fn parse_args() -> Result<Args, String> {
     let mut attest = false;
     let mut print_config = false;
     let mut apply = None;
+    let mut install = None;
+    let mut uninstall = None;
     let mut doctor = None;
     let mut scan = false;
     let mut promotions = false;
@@ -133,6 +143,8 @@ fn parse_args() -> Result<Args, String> {
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
             "--apply" => apply = Some(PathBuf::from(value)),
+            "--install" => install = Some(veritas_engine::Agent::parse(&value)?),
+            "--uninstall" => uninstall = Some(veritas_engine::Agent::parse(&value)?),
             "--doctor" => doctor = Some(PathBuf::from(value)),
             "--inspect" => inspect = Some(value),
             "--library" => library = Some(PathBuf::from(value)),
@@ -153,6 +165,8 @@ fn parse_args() -> Result<Args, String> {
         attest,
         print_config,
         apply.is_some(),
+        install.is_some(),
+        uninstall.is_some(),
         doctor.is_some(),
         scan,
         capabilities,
@@ -168,7 +182,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -187,6 +201,11 @@ fn parse_args() -> Result<Args, String> {
     if attest && epistemic.is_none() {
         return Err("`--attest` needs `--epistemic <dir>`".to_owned());
     }
+    // Removing the hooks must work when the constitution or manifest is the thing that is broken.
+    let (constitution, manifest) = match (constitution, manifest) {
+        (None, None) if uninstall.is_some() => (Some(PathBuf::new()), Some(PathBuf::new())),
+        other => other,
+    };
     match (constitution, manifest) {
         (Some(constitution), Some(manifest)) => Ok(Args {
             constitution,
@@ -200,6 +219,8 @@ fn parse_args() -> Result<Args, String> {
             attest,
             print_config,
             apply,
+            install,
+            uninstall,
             doctor,
             scan,
             capabilities,
@@ -545,12 +566,43 @@ fn run_install(args: &Args) -> ExitCode {
     if let Some(path) = &args.doctor {
         return run_doctor(path, setup);
     }
-    let result = setup.and_then(|setup| match &args.apply {
-        Some(path) => veritas_engine::apply_hooks(path, &setup).map(|()| {
-            format!(
-                "hooks installed in {} (previous file kept as .bak)",
-                path.display()
+    if let Some(agent) = args.install {
+        let outcome = setup.and_then(|mut setup| {
+            let homes = veritas_engine::Homes::from_env()?;
+            let data_dir = veritas_engine::cli::data_dir(&|n| std::env::var(n).ok(), &homes.home);
+            let (copy, change) = veritas_engine::install_constitution(
+                &setup.constitution,
+                &setup.manifest,
+                &data_dir,
             )
+            .map_err(|e| format!("could not install the constitution: {e}"))?;
+            if let veritas_engine::Applied::Written { .. } = change {
+                eprintln!(
+                    "veritas-engine: constitution installed in {}",
+                    copy.display()
+                );
+            }
+            setup.constitution = copy;
+            veritas_engine::install(agent, &setup, &homes)
+        });
+        return print_reports(agent, "installed", outcome);
+    }
+    let result = setup.and_then(|setup| match &args.apply {
+        Some(path) => veritas_engine::apply_hooks(path, &setup).map(|applied| match applied {
+            veritas_engine::Applied::Unchanged => {
+                format!(
+                    "hooks already installed in {}; nothing written",
+                    path.display()
+                )
+            }
+            veritas_engine::Applied::Written { backup: Some(b) } => format!(
+                "hooks installed in {} (previous file kept as {})",
+                path.display(),
+                b.display()
+            ),
+            veritas_engine::Applied::Written { backup: None } => {
+                format!("hooks installed in {} (new file)", path.display())
+            }
         }),
         None => setup.hooks().map(|hooks| {
             format!(
@@ -570,6 +622,44 @@ fn run_install(args: &Args) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// What an install or uninstall did, file by file. Exit 2 when it could not.
+fn print_reports(
+    agent: veritas_engine::Agent,
+    verb: &str,
+    outcome: Result<Vec<veritas_engine::InstallReport>, String>,
+) -> ExitCode {
+    match outcome {
+        Ok(reports) => {
+            for report in reports {
+                let file = report.file.display();
+                match report.change {
+                    veritas_engine::Applied::Unchanged => println!("unchanged  {file}"),
+                    veritas_engine::Applied::Written { backup: None } => {
+                        println!("{verb:<10} {file} (new file)");
+                    }
+                    veritas_engine::Applied::Written { backup: Some(b) } => {
+                        println!("{verb:<10} {file} (previous content in {})", b.display());
+                    }
+                }
+            }
+            println!("agent: {}; restart it for the change to load", agent.name());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Remove this program's hooks, and for Codex its MCP block, from the agent's own files. Needs
+/// neither the constitution nor the manifest to load: it must work when they are what is broken.
+fn run_uninstall(agent: veritas_engine::Agent) -> ExitCode {
+    let outcome = veritas_engine::Homes::from_env()
+        .and_then(|homes| veritas_engine::uninstall(agent, &homes));
+    print_reports(agent, "removed", outcome)
 }
 
 /// Report, event by event, whether the settings file holds this program's hooks. Exit 1 when
@@ -645,8 +735,244 @@ fn run_attest(server: &EngineServer) -> ExitCode {
     }
 }
 
+/// The program on `PATH`, if any.
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Replace this process with the agent (so the terminal and signals are its own); where that is not
+/// possible, run it and pass its exit code on.
+fn launch(mut command: std::process::Command) -> ExitCode {
+    #[cfg(unix)]
+    {
+        let error = std::os::unix::process::CommandExt::exec(&mut command);
+        eprintln!(
+            "veritas-engine: cannot start {:?}: {error}",
+            command.get_program()
+        );
+        ExitCode::from(127)
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => ExitCode::from(u8::try_from(status.code().unwrap_or(1)).unwrap_or(1)),
+        Err(error) => {
+            eprintln!(
+                "veritas-engine: cannot start {:?}: {error}",
+                command.get_program()
+            );
+            ExitCode::from(127)
+        }
+    }
+}
+
+/// `run`, `install`, `uninstall` and `doctor`. Only `uninstall` works without a constitution that
+/// loads: removing the hooks must not depend on what may be broken.
+fn run_subcommand(cli: veritas_engine::cli::Cli) -> ExitCode {
+    use veritas_engine::cli::Command;
+    let fail = |message: String| {
+        eprintln!("veritas-engine: {message}");
+        ExitCode::from(2)
+    };
+    let homes = match veritas_engine::Homes::from_env() {
+        Ok(homes) => homes,
+        Err(error) => return fail(error),
+    };
+    if let Command::Uninstall(agent) = cli.command {
+        let outcome = veritas_engine::uninstall(agent, &homes);
+        return print_reports(agent, "removed", outcome);
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let env = |name: &str| std::env::var(name).ok();
+    let data_dir = veritas_engine::cli::data_dir(&env, &homes.home);
+    // `install` copies a source; everything else uses the installed copy when there is one.
+    let installed = data_dir.join("constitution");
+    let wants_source = matches!(cli.command, Command::Install(_));
+    let (constitution_dir, manifest) = match veritas_engine::cli::resolve(
+        &cli.paths(),
+        &env,
+        &homes.home,
+        &cwd,
+        (!wants_source).then_some(installed.as_path()),
+    ) {
+        Ok(paths) => paths,
+        Err(error) => return fail(error),
+    };
+    // Refuse before wiring or launching anything: an agent started under a constitution that does
+    // not load would have hooks that ask about everything.
+    let loaded = Constitution::load(&constitution_dir, &manifest)
+        .map_err(|e| e.to_string())
+        .and_then(|c| {
+            build_model(&c, Limits::default())
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+    if let Err(error) = loaded {
+        eprintln!("veritas-engine: the constitution does not load: {error}");
+        return ExitCode::FAILURE;
+    }
+    let absolute = |path: &PathBuf| {
+        path.canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let setup = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|binary| {
+            Ok(veritas_engine::Setup {
+                binary,
+                constitution: absolute(&constitution_dir)?,
+                manifest: absolute(&manifest)?,
+                state: cli
+                    .state
+                    .clone()
+                    .or_else(|| default_state_dir(|name| std::env::var(name).ok())),
+                library: None,
+            })
+        });
+    let mut setup = match setup {
+        Ok(setup) => setup,
+        Err(error) => return fail(error),
+    };
+    // Installing, and `run` when it wires the agent, put the constitution in the data directory
+    // first and point the hooks at that copy, not at a checkout.
+    let copies = matches!(cli.command, Command::Install(_))
+        || matches!(cli.command, Command::Run { autowire: true, .. });
+    if copies {
+        match veritas_engine::install_constitution(&setup.constitution, &setup.manifest, &data_dir)
+        {
+            Ok((copy, change)) => {
+                if let veritas_engine::Applied::Written { backup } = change {
+                    eprintln!(
+                        "veritas-engine: constitution installed in {}",
+                        copy.display()
+                    );
+                    if let Some(previous) = backup {
+                        eprintln!(
+                            "veritas-engine: the previous copy is {}",
+                            previous.display()
+                        );
+                    }
+                }
+                setup.constitution = copy;
+            }
+            Err(error) => return fail(format!("could not install the constitution: {error}")),
+        }
+    }
+    match cli.command {
+        Command::Uninstall(_) => ExitCode::SUCCESS, // handled above
+        Command::Install(agent) => print_reports(
+            agent,
+            "installed",
+            veritas_engine::install(agent, &setup, &homes),
+        ),
+        Command::Doctor(which) => {
+            let agents = which.map_or(
+                vec![
+                    veritas_engine::Agent::ClaudeCode,
+                    veritas_engine::Agent::Codex,
+                ],
+                |a| vec![a],
+            );
+            let mut healthy = true;
+            for agent in agents {
+                println!("{}:", agent.name());
+                match veritas_engine::doctor(agent, &setup, &homes) {
+                    Ok(lines) => {
+                        for (name, state) in lines {
+                            match state {
+                                veritas_engine::HookState::Installed => {
+                                    println!("  ok      {name}")
+                                }
+                                veritas_engine::HookState::Missing => {
+                                    healthy = false;
+                                    println!("  MISSING {name}");
+                                }
+                                veritas_engine::HookState::Stale(why) => {
+                                    healthy = false;
+                                    println!("  STALE   {name}: {why}");
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => return fail(error),
+                }
+            }
+            if healthy {
+                ExitCode::SUCCESS
+            } else {
+                println!("fix with: veritas-engine install <agent>");
+                ExitCode::FAILURE
+            }
+        }
+        Command::Run {
+            agent,
+            yolo,
+            autowire,
+            ai_memory,
+            ai_memory_args,
+            native,
+        } => {
+            if autowire {
+                match veritas_engine::install(agent, &setup, &homes) {
+                    Ok(reports) => {
+                        for report in reports {
+                            if let veritas_engine::Applied::Written { .. } = report.change {
+                                eprintln!("veritas-engine: wired {}", report.file.display());
+                            }
+                        }
+                    }
+                    Err(error) => return fail(format!("could not wire {}: {error}", agent.name())),
+                }
+            }
+            let harness = match agent {
+                veritas_engine::Agent::ClaudeCode => "claude",
+                veritas_engine::Agent::Codex => "codex",
+            };
+            let mut command = match on_path("ai-memory").filter(|_| ai_memory) {
+                Some(program) => {
+                    let mut command = std::process::Command::new(program);
+                    command.arg("run");
+                    command.args(&ai_memory_args);
+                    if yolo {
+                        command.arg("--yolo");
+                    }
+                    command.arg(harness);
+                    command
+                }
+                None => {
+                    let mut command = std::process::Command::new(harness);
+                    if yolo {
+                        command.arg(match agent {
+                            veritas_engine::Agent::ClaudeCode => "--dangerously-skip-permissions",
+                            veritas_engine::Agent::Codex => {
+                                "--dangerously-bypass-approvals-and-sandbox"
+                            }
+                        });
+                    }
+                    command
+                }
+            };
+            command
+                .args(native)
+                .env("VERITAS_CONSTITUTION", &setup.constitution)
+                .env("VERITAS_MANIFEST", &setup.manifest);
+            launch(command)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match veritas_engine::cli::parse(&argv) {
+        Ok(Some(cli)) => return run_subcommand(cli),
+        Ok(None) => {}
+        Err(message) => {
+            eprintln!("veritas-engine: {message}\n{SUBCOMMANDS}");
+            return ExitCode::from(2);
+        }
+    }
     let args = match parse_args() {
         Ok(args) => args,
         Err(message) => {
@@ -654,6 +980,9 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(agent) = args.uninstall {
+        return run_uninstall(agent);
+    }
     let constitution = match Constitution::load(&args.constitution, &args.manifest) {
         Ok(constitution) => constitution,
         Err(error) => {
@@ -666,7 +995,8 @@ async fn main() -> ExitCode {
             return refuse(&args, &error.to_string());
         }
     };
-    if args.print_config || args.apply.is_some() || args.doctor.is_some() {
+    if args.print_config || args.apply.is_some() || args.install.is_some() || args.doctor.is_some()
+    {
         return run_install(&args);
     }
     if args.observatory {

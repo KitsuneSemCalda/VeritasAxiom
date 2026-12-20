@@ -9,6 +9,8 @@
 //! `veritas-knowledge`, rather than asking that server over MCP.
 
 pub mod capability;
+pub mod cli;
+mod constitution_copy;
 mod decide;
 pub mod decisions;
 mod derive;
@@ -31,12 +33,17 @@ mod truth;
 
 use std::sync::Arc;
 
+pub use constitution_copy::install_constitution;
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
 pub use epistemic::{Ledger, Record, Refusal, Request, constitution_version};
 pub use evidence::EvidenceContext;
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
-pub use install::{HookState, Setup, apply as apply_hooks, diagnose, merge_settings};
+pub use install::{
+    Agent, Applied, Homes, HookState, InstallReport, Setup, apply as apply_hooks, diagnose, doctor,
+    install, merge_settings, merge_toml_block, remove_ours, remove_toml_block, uninstall,
+    write_if_changed,
+};
 pub use knowledge::KnowledgeArgs;
 pub use matrix::{CellReport, Violation, check_cells, validate};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -44,7 +51,10 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ContentBlock as Content, Implementation, ServerCapabilities, ServerConfig,
 };
-use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, tool_router};
+use rmcp::service::RequestContext;
+use rmcp::{
+    ErrorData as McpError, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router,
+};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use thiserror::Error;
@@ -270,6 +280,8 @@ pub struct EngineServer {
     skills: Option<Arc<skills::SkillLibrary>>,
     pub(crate) store: Arc<std::sync::Mutex<store::Store>>,
     evidence: Option<Arc<EvidenceContext>>,
+    /// The session the harness named in `_meta`, for harnesses that give the process no id.
+    learned: Arc<std::sync::Mutex<evidence::Learned>>,
     docs: Option<KnowledgeServer>,
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
@@ -435,6 +447,7 @@ impl EngineServer {
                 "none".into(),
             ))),
             evidence: None,
+            learned: Arc::default(),
             docs: None,
             tool_router: Self::tool_router(),
         })
@@ -484,6 +497,40 @@ impl EngineServer {
     pub fn with_evidence(mut self, context: EvidenceContext) -> Self {
         self.evidence = Some(Arc::new(context));
         self
+    }
+
+    /// Take in the session id the harness wrote in this call's `_meta`. Only when the process
+    /// environment gave none: that one is the operator's wiring and is never overridden.
+    fn learn_session(&self, context: &RequestContext<RoleServer>) {
+        if self.evidence.as_deref().is_none_or(|c| c.session.is_some()) {
+            return;
+        }
+        let said = serde_json::to_value(&context.meta)
+            .ok()
+            .and_then(|meta| meta.as_object().and_then(evidence::session_in_meta));
+        if let Ok(mut learned) = self.learned.lock() {
+            learned.see(said);
+        }
+    }
+
+    /// The session this server reads evidence for: the environment's, else the one `_meta` named.
+    fn session(&self) -> Option<String> {
+        let context = self.evidence.as_deref()?;
+        if let Some(session) = &context.session {
+            return Some(session.clone());
+        }
+        match self.learned.lock().as_deref() {
+            Ok(evidence::Learned::Session(session)) => Some(session.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether calls named different sessions, so none is read.
+    fn session_conflict(&self) -> bool {
+        matches!(
+            self.learned.lock().as_deref(),
+            Ok(evidence::Learned::Conflict)
+        )
     }
 
     /// Serve the constitution text (`constitution_get`) and, when `docs` has a library, its
@@ -703,74 +750,10 @@ impl EngineServer {
     async fn decide(
         &self,
         Parameters(args): Parameters<DecideArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
-        let evidence = parse_facts(&args.facts)?;
-        if let Some(question) = args.question.as_deref()
-            && !research::question_ok(question)
-        {
-            return Err(McpError::invalid_params(
-                "`question` is one line of plain text without quotes or backslashes, at most 200 \
-                 characters",
-                None,
-            ));
-        }
-        let (observed, report) = match &self.evidence {
-            Some(context) => {
-                let seen = evidence::observe(
-                    context.state.as_deref(),
-                    context.session.as_deref(),
-                    context.cwd.to_str(),
-                    Some(&context.constitution),
-                );
-                (seen.facts, seen.report)
-            }
-            None => {
-                let seen = evidence::observe(None, None, None, None);
-                (seen.facts, seen.report)
-            }
-        };
-        // The knowledge store is the witness for research: the server counts what was recorded.
-        let (mut observed, mut report) = (observed, report);
-        if let Ok(store) = self.store.lock()
-            && let Some(research) = research::assess(&self.model, &store, args.question.as_deref())
-        {
-            report["research"] = research.report();
-            observed.extend(research.fact());
-        }
-        let asked = args.actions.clone();
-        let input = DecideInput {
-            text: args.text.as_deref(),
-            actions: args.actions,
-            evidence,
-            observed,
-            measurements: &args.measurements,
-        };
-        match decide(&self.model, &self.classifier, input) {
-            Ok(mut body) => {
-                // A record for the operator; failing to write it changes nothing here.
-                if let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) {
-                    let session = self.evidence.as_deref().and_then(|c| c.session.as_deref());
-                    let consulted = evidence::observed_entities(
-                        &report,
-                        self.evidence.as_deref().and_then(|c| c.cwd.to_str()),
-                    );
-                    let entry = decisions::Entry::from_decision(
-                        "decide",
-                        session,
-                        "decide",
-                        &[],
-                        &asked,
-                        &consulted,
-                        &body,
-                    );
-                    let _ = decisions::record(dir, &entry);
-                }
-                body["evidence_context"] = report;
-                json_result(&body)
-            }
-            Err(DecideError::Invalid(message)) => Err(McpError::invalid_params(message, None)),
-            Err(DecideError::Internal(message)) => Err(McpError::internal_error(message, None)),
-        }
+        self.learn_session(&context);
+        self.run_decide(args)
     }
 
     #[tool(
@@ -807,7 +790,9 @@ impl EngineServer {
     async fn knowledge(
         &self,
         Parameters(args): Parameters<KnowledgeArgs>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
+        self.learn_session(&context);
         json_result(&self.run_knowledge(&args)?)
     }
 
@@ -897,6 +882,86 @@ impl EngineServer {
         args: Parameters<LibraryWriteArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.docs()?.library_write(args).await
+    }
+}
+
+impl EngineServer {
+    /// `decide` once the session (if any) has been learned from the call.
+    pub(crate) fn run_decide(&self, args: DecideArgs) -> Result<CallToolResult, McpError> {
+        let session = self.session();
+        let evidence = parse_facts(&args.facts)?;
+        if let Some(question) = args.question.as_deref()
+            && !research::question_ok(question)
+        {
+            return Err(McpError::invalid_params(
+                "`question` is one line of plain text without quotes or backslashes, at most 200 \
+                 characters",
+                None,
+            ));
+        }
+        let (observed, report) = match &self.evidence {
+            Some(context) => {
+                let seen = evidence::observe(
+                    context.state.as_deref(),
+                    session.as_deref(),
+                    context.cwd.to_str(),
+                    Some(&context.constitution),
+                );
+                let mut report = seen.report;
+                if self.session_conflict() {
+                    report["session_conflict"] = Json::from(
+                        "calls to this server named different sessions; it serves one, so it \
+                         reads none of them",
+                    );
+                }
+                (seen.facts, report)
+            }
+            None => {
+                let seen = evidence::observe(None, None, None, None);
+                (seen.facts, seen.report)
+            }
+        };
+        // The knowledge store is the witness for research: the server counts what was recorded.
+        let (mut observed, mut report) = (observed, report);
+        if let Ok(store) = self.store.lock()
+            && let Some(research) = research::assess(&self.model, &store, args.question.as_deref())
+        {
+            report["research"] = research.report();
+            observed.extend(research.fact());
+        }
+        let asked = args.actions.clone();
+        let input = DecideInput {
+            text: args.text.as_deref(),
+            actions: args.actions,
+            evidence,
+            observed,
+            measurements: &args.measurements,
+        };
+        match decide(&self.model, &self.classifier, input) {
+            Ok(mut body) => {
+                // A record for the operator; failing to write it changes nothing here.
+                if let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) {
+                    let consulted = evidence::observed_entities(
+                        &report,
+                        self.evidence.as_deref().and_then(|c| c.cwd.to_str()),
+                    );
+                    let entry = decisions::Entry::from_decision(
+                        "decide",
+                        session.as_deref(),
+                        "decide",
+                        &[],
+                        &asked,
+                        &consulted,
+                        &body,
+                    );
+                    let _ = decisions::record(dir, &entry);
+                }
+                body["evidence_context"] = report;
+                json_result(&body)
+            }
+            Err(DecideError::Invalid(message)) => Err(McpError::invalid_params(message, None)),
+            Err(DecideError::Internal(message)) => Err(McpError::internal_error(message, None)),
+        }
     }
 }
 

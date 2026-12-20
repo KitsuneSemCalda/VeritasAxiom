@@ -399,7 +399,7 @@ impl EngineServer {
         };
         let seen = crate::evidence::observe(
             context.state.as_deref(),
-            context.session.as_deref(),
+            self.session().as_deref(),
             context.cwd.to_str(),
             Some(context.constitution.as_str()),
         );

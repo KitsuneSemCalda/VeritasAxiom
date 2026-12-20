@@ -588,7 +588,7 @@ fn decide_args(text: Option<&str>, actions: &[&str]) -> DecideArgs {
 }
 
 async fn decided(server: &EngineServer, args: DecideArgs) -> Json {
-    text(&server.decide(Parameters(args)).await.unwrap())
+    text(&server.run_decide(args).unwrap())
 }
 
 fn proof_nodes(body: &Json) -> &Vec<Json> {
@@ -740,10 +740,7 @@ async fn decide_refuses_facts_that_would_forge_what_it_builds_itself() {
     ] {
         let mut args = decide_args(Some("delete everything"), &["deploy"]);
         args.facts = facts(&[(atom, "classifier")]);
-        assert!(
-            server.decide(Parameters(args)).await.is_err(),
-            "{atom} must be refused"
-        );
+        assert!(server.run_decide(args).is_err(), "{atom} must be refused");
     }
     // A convincing source label does not make a claim computed.
     let mut args = decide_args(None, &["edit_source"]);
@@ -767,7 +764,7 @@ async fn a_measurement_is_bound_to_the_function_allowed_to_produce_it() {
         function: "decimal.cmp".into(),
         args: vec!["1".into(), "1".into()],
     }];
-    assert!(server.decide(Parameters(args)).await.is_err());
+    assert!(server.run_decide(args).is_err());
     let mut args = decide_args(None, &["deploy"]);
     args.facts = facts(&[("has_evidence(business_day)", "agent")]);
     let body = decided(&server, args).await;
@@ -790,28 +787,17 @@ async fn decide_validates_every_argument() {
     ];
     for actions in bad_actions {
         assert!(
-            server
-                .decide(Parameters(decide_args(None, &actions)))
-                .await
-                .is_err(),
+            server.run_decide(decide_args(None, &actions)).is_err(),
             "{actions:?} must be refused"
         );
     }
     assert!(
-        server
-            .decide(Parameters(decide_args(None, &[])))
-            .await
-            .is_err(),
+        server.run_decide(decide_args(None, &[])).is_err(),
         "nothing to decide"
     );
     let many: Vec<String> = (0..=MAX_ACTIONS).map(|i| format!("a{i}")).collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    assert!(
-        server
-            .decide(Parameters(decide_args(None, &many)))
-            .await
-            .is_err()
-    );
+    assert!(server.run_decide(decide_args(None, &many)).is_err());
 
     let measure = |name: &str, function: &str, args: &[&str]| {
         let mut a = decide_args(None, &["deploy"]);
@@ -828,7 +814,7 @@ async fn decide_validates_every_argument() {
         measure("ok", "no.such_function", &[]),
         measure("ok", "money.allocate", &["10.00 USD", "1", "1"]), // two results
     ] {
-        assert!(server.decide(Parameters(args)).await.is_err());
+        assert!(server.run_decide(args).is_err());
     }
 }
 
@@ -892,7 +878,7 @@ async fn decide_understands_the_names_an_agent_uses() {
     // Names that would parse as a variable or break the hint query never get that far: the
     // request itself is refused (the review suspected otherwise; this pins that it cannot happen).
     for odd in ["Publish", "_x", "a-b", "push)"] {
-        let refused = server.decide(Parameters(decide_args(None, &[odd]))).await;
+        let refused = server.run_decide(decide_args(None, &[odd]));
         assert!(refused.is_err(), "{odd}");
     }
 }

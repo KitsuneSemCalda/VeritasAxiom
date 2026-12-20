@@ -62,13 +62,55 @@ pub(crate) fn runs_whole_suite(after_command: &[&str]) -> bool {
 
 // ---- the session file ------------------------------------------------------------------------
 
-pub(crate) fn session_file(dir: &Path, session: &str) -> Option<PathBuf> {
-    let ok = !session.is_empty()
+/// Whether `session` can be a file name here: plain characters, bounded.
+fn plain_session(session: &str) -> bool {
+    !session.is_empty()
         && session.len() <= 128
         && session
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    ok.then(|| dir.join(format!("{session}.jsonl")))
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub(crate) fn session_file(dir: &Path, session: &str) -> Option<PathBuf> {
+    plain_session(session).then(|| dir.join(format!("{session}.jsonl")))
+}
+
+/// The session id a harness wrote in a request's `_meta`. Codex 0.175.0 sends it in every
+/// `tools/call` as `_meta["x-codex-turn-metadata"].session_id`, the id its hooks get, and gives
+/// stdio servers no environment variable for it. `_meta` is written by the harness, not the model;
+/// a tool argument is never looked at. Anything that is not a plain id is ignored.
+pub(crate) fn session_in_meta(meta: &serde_json::Map<String, Json>) -> Option<String> {
+    let id = meta
+        .get("x-codex-turn-metadata")?
+        .get("session_id")?
+        .as_str()?;
+    plain_session(id).then(|| id.to_owned())
+}
+
+/// The session a server has been told about through `_meta`, kept for its life. A stdio server
+/// belongs to one session, so the first id is kept and a different one later is a conflict that
+/// reads nothing (a call must not be able to point the server at another session's evidence).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum Learned {
+    /// No call has named a session.
+    #[default]
+    Nothing,
+    /// The one session every call so far named.
+    Session(String),
+    /// Calls named different sessions.
+    Conflict,
+}
+
+impl Learned {
+    /// Take in what one call said (`None`: it said nothing usable).
+    pub(crate) fn see(&mut self, said: Option<String>) {
+        let Some(said) = said else { return };
+        *self = match std::mem::take(self) {
+            Self::Nothing => Self::Session(said),
+            Self::Session(kept) if kept == said => Self::Session(kept),
+            Self::Session(_) | Self::Conflict => Self::Conflict,
+        };
+    }
 }
 
 /// Session files older than this are removed when a new session starts recording.
@@ -537,8 +579,9 @@ pub(crate) fn observe(
     };
     let Some(session) = session else {
         return unbound(
-            "the harness gave this server no session id (CLAUDE_CODE_SESSION_ID), so evidence \
-             the hooks observed cannot be tied to this session",
+            "the harness gave this server no session id (CLAUDE_CODE_SESSION_ID in its environment, or \
+             the session in a call's _meta), so evidence the hooks observed cannot be tied to this \
+             session",
             "run the check as a plain command so the hook records it, or have a person approve \
              the call; a session id the agent supplies is not trusted",
         );

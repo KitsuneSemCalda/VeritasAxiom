@@ -1152,3 +1152,102 @@ fn what_the_agent_claims_never_becomes_a_consulted_entity() {
         assert!(names.is_empty(), "{names:?}");
     }
 }
+
+// ---- Codex: the session id arrives in each call's `_meta` ----------------------------------------
+//
+// Measured on Codex 0.175.0 (docs/maturity/codex-check.md): the server's environment has no session
+// id, but every `tools/call` carries `params._meta["x-codex-turn-metadata"].session_id`, the same id
+// the hooks receive. The harness writes `_meta`; a tool argument is still never read.
+
+/// `decide` the way Codex calls it.
+fn decide_as_codex(server: &mut Server, meta_session: Option<Value>) -> Value {
+    let mut params = json!({"name": "decide", "arguments": {"actions": ["push"]}});
+    if let Some(session) = meta_session {
+        params["_meta"] = json!({"x-codex-turn-metadata": {"session_id": session, "turn_id": "t"}});
+    }
+    let reply = server.request("tools/call", params);
+    assert!(reply.get("error").is_none(), "{reply}");
+    serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn the_session_id_codex_puts_in_meta_ties_the_server_to_the_hooks() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, None);
+    let none = decide_as_codex(&mut server, None);
+    assert_eq!(none["evidence_context"]["shared"], false, "{none}");
+
+    site.ran("c1", &project, "cargo test");
+    let seen = decide_as_codex(&mut server, Some(json!("c1")));
+    assert_eq!(seen["evidence_context"]["shared"], true, "{seen}");
+    assert!(!blocked(&seen), "{seen}");
+}
+
+#[test]
+fn a_server_keeps_the_first_session_it_is_told_and_refuses_a_second() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, None);
+    site.ran("c1", &project, "cargo test");
+    site.ran("c2", &project, "cargo test");
+    assert!(!blocked(&decide_as_codex(&mut server, Some(json!("c1")))));
+    // One server serves one session. A call naming another session does not read that session's
+    // evidence, and neither does any later call.
+    for session in ["c2", "c1"] {
+        let body = decide_as_codex(&mut server, Some(json!(session)));
+        assert_eq!(body["evidence_context"]["shared"], false, "{body}");
+        assert!(
+            body["evidence_context"]["session_conflict"].is_string(),
+            "{body}"
+        );
+        assert!(blocked(&body), "{body}");
+    }
+}
+
+#[test]
+fn the_environments_session_id_wins_over_meta() {
+    let site = site();
+    let (_keep, project) = project();
+    site.ran("other", &project, "cargo test");
+    let mut server = site.server(&project, Some("mine"));
+    let body = decide_as_codex(&mut server, Some(json!("other")));
+    assert_eq!(body["evidence_context"]["shared"], true, "{body}");
+    assert!(blocked(&body), "the session `mine` has no evidence: {body}");
+}
+
+#[test]
+fn a_meta_session_that_is_not_a_plain_id_is_ignored() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, None);
+    for bad in [
+        json!("../c1"),
+        json!(""),
+        json!(7),
+        json!(["c1"]),
+        json!("a b"),
+    ] {
+        let body = decide_as_codex(&mut server, Some(bad.clone()));
+        assert_eq!(body["evidence_context"]["shared"], false, "{bad}: {body}");
+    }
+    // Ignoring is not pinning: a later valid id is still accepted.
+    site.ran("c1", &project, "cargo test");
+    let body = decide_as_codex(&mut server, Some(json!("c1")));
+    assert_eq!(body["evidence_context"]["shared"], true, "{body}");
+}
+
+#[test]
+fn a_session_in_the_tool_arguments_is_still_not_read() {
+    let site = site();
+    let (_keep, project) = project();
+    site.ran("c1", &project, "cargo test");
+    let mut server = site.server(&project, None);
+    let reply = server.request(
+        "tools/call",
+        json!({"name": "decide", "arguments": {"actions": ["push"], "session_id": "c1",
+               "_meta": {"x-codex-turn-metadata": {"session_id": "c1"}}}}),
+    );
+    let body = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
+    assert!(!body.contains("\"shared\":true"), "{reply}");
+}

@@ -53,13 +53,52 @@ With the manifest in place (see above), the binary prints or installs its own co
 ```bash
 veritas-engine --constitution <dir> --manifest <file> --print-config          # hooks + .mcp.json entry
 veritas-engine --constitution <dir> --manifest <file> --apply ~/.claude/settings.json
+veritas-engine --constitution <dir> --manifest <file> --install claude-code   # or: codex
+veritas-engine --uninstall claude-code                                        # or: codex
 ```
 
+The same, in the shape of `ai-memory`, with the paths found for you (a flag, else
+`VERITAS_CONSTITUTION` / `VERITAS_MANIFEST`, else `~/.config/veritas/MANIFEST.sha256` and the nearest
+`constitution/` above the current directory):
+
+```bash
+veritas-engine run [--yolo] [--no-autowire] [--no-ai-memory] <claude|codex> [-- <native args>]
+veritas-engine install <claude|codex>      # the same as --install
+veritas-engine uninstall <claude|codex>
+veritas-engine doctor [<claude|codex>]     # what is wired; exit 1 when something is missing or stale
+```
+
+`install` (and `--install`) also copy the constitution to `~/.local/share/veritas-axiom/constitution`
+(`$XDG_DATA_HOME` honored) and point the hooks and the MCP entry at that copy, so they do not depend on
+a checkout. The tree is copied only if it already matches your manifest, the copy is checked against
+the manifest again before it replaces the previous one, and the previous copy is kept beside it as
+`constitution.previous-<time>`. The same tree again changes nothing, and links in the tree are refused.
+The manifest is not copied: it stays where you keep it. After that, `run` and `doctor` use the installed
+copy from any directory (a flag or variable still wins); to publish a new constitution, change the
+manifest, then run `install` again from the checkout. `uninstall` leaves the copy in place.
+
+`run` first checks that the constitution loads (it starts nothing otherwise), then installs what is
+missing, copy included, in the agent's files (`--no-autowire` skips that), then starts `ai-memory run [--yolo] <agent>`
+with `VERITAS_CONSTITUTION` and `VERITAS_MANIFEST` set (`--no-ai-memory`, or no `ai-memory` on `PATH`,
+starts the agent itself and maps `--yolo` to its own flag). Arguments after `--` reach the agent
+unchanged. `ai-memory run`'s own options (`--new <name>`, `--workstream <name>`, `--fresh`, `--workspace`, `--project`, `--data-dir`, `--config`, `--executable`) are accepted before the agent and handed to it in order; `ai-memory` allows one launcher per workstream, so a second session in the same checkout needs `--new <name>`. A path given by flag or variable that does not exist is an error, never replaced by a
+default, and a manifest inside the constitution tree is refused. Installed globally, the hooks apply to
+every project the agent opens, not only this one.
+
 `--apply` merges the four hooks into the named settings file, leaves other hooks (ai-memory's, for
-example) and settings as they are, replaces only its own earlier entries (running it twice changes
-nothing) and keeps the previous file as `settings.json.bak`. Nothing is written unless you pass
-`--apply`; the constitution must load first. Use `.claude/settings.local.json` in one project to
-try it before applying it to every project. The MCP entry is printed, not written.
+example) and settings as they are, and replaces only its own earlier entries. `--install <agent>` does
+the same in the agent's own files, found for you: Claude Code's `~/.claude/settings.json`, and for Codex
+`$CODEX_HOME/hooks.json` (`~/.codex` when unset) plus a marked block in its `config.toml` that registers
+the MCP server. The `config.toml` is never parsed: everything outside the block comes back byte for
+byte, and a hand-written `[mcp_servers.veritas-engine]` table is refused rather than duplicated.
+`--uninstall <agent>` removes exactly those entries and needs neither the constitution nor the manifest
+to load.
+
+A file is written only when its content changes, atomically, keeping its mode (a symbolic link is
+followed), after copying the old one to `<file>.bak-<unix time>` (owner-only; no run overwrites an
+earlier backup). Running the same install again writes nothing. The constitution must load before
+anything is installed. Use `.claude/settings.local.json` in one project to try it before applying it to
+every project. For Claude Code the MCP entry is printed, not written.
 
 ## Hooks for Claude Code
 

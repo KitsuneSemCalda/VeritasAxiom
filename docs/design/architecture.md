@@ -31,8 +31,12 @@ single registration for a library write that now sits in the same process as `de
 
 Target clients: Claude Code, Codex, and any generic MCP client. Only stdio is implemented and only
 Claude Code has been exercised; streamable HTTP is not built.
-The install helpers (`--print-config`, `--apply`) cover Claude Code only. Codex has no helper, and
-its hook payloads have not been captured (see `docs/design/shared-evidence.md`).
+`--print-config` and `--apply` print and merge Claude Code's configuration. `--install` and
+`--uninstall` (`claude-code` or `codex`) write each agent's own files, and the subcommands `run`, `install`, `uninstall` and `doctor` (`cli.rs`) wrap them the way `ai-memory run` and `install-hooks` do, as `ai-memory install-hooks
+--apply` does for its own hooks (the behavior was studied, no code taken): Codex's hooks go in
+`$CODEX_HOME/hooks.json` and its MCP entry in a marked block of `config.toml` that is never parsed.
+Codex's payloads are measured in `docs/maturity/codex-check.md`; the server still receives no session
+id from it (see `docs/design/shared-evidence.md`).
 
 ## Crates
 

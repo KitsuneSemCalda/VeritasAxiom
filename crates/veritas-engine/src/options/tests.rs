@@ -465,6 +465,21 @@ mod real {
             .is_ok()
     }
 
+    /// Whether a test that needs an external program can run. A missing program makes the test
+    /// fail when `VERITAS_REQUIRE_TOOLS` is set (CI sets it where the tools are installed), so
+    /// that "nothing was checked" is never reported as a pass; otherwise it says `SKIPPED`.
+    fn needs(available: bool, what: &str) -> bool {
+        if available {
+            return true;
+        }
+        assert!(
+            std::env::var_os("VERITAS_REQUIRE_TOOLS").is_none(),
+            "{what} is required (VERITAS_REQUIRE_TOOLS is set) and is not available: nothing was checked"
+        );
+        eprintln!("SKIPPED: {what} is not available, so nothing was checked");
+        false
+    }
+
     fn gnu_sed() -> bool {
         Command::new("sed")
             .arg("--version")
@@ -486,15 +501,32 @@ mod real {
             .collect()
     }
 
-    /// What a command left behind: `None` when the directory holds the same files afterwards.
-    /// Only the names are compared, which is the behavior the oracle has always had.
-    fn trace(
-        before: &BTreeMap<String, Vec<u8>>,
-        after: &BTreeMap<String, Vec<u8>>,
-    ) -> Option<String> {
-        let names = |s: &BTreeMap<String, Vec<u8>>| s.keys().cloned().collect::<Vec<_>>();
+    type Files = BTreeMap<String, Vec<u8>>;
+
+    /// Files created or removed: `None` when the same names are there afterwards.
+    fn new_or_missing_files(before: &Files, after: &Files) -> Option<String> {
+        let names = |s: &Files| s.keys().cloned().collect::<Vec<_>>();
         (names(before) != names(after))
             .then(|| format!("files {:?} became {:?}", names(before), names(after)))
+    }
+
+    /// What a command left behind: `None` when the directory holds the same files with the same
+    /// bytes afterwards. A command that rewrites a file that was already there is a trace too
+    /// (`sort -o in.txt in.txt`); comparing only the names missed it.
+    fn trace(before: &Files, after: &Files) -> Option<String> {
+        new_or_missing_files(before, after).or_else(|| {
+            before
+                .iter()
+                .find(|(name, bytes)| after.get(*name) != Some(*bytes))
+                .map(|(name, _)| format!("{name} was rewritten"))
+        })
+    }
+
+    /// `sed -i` edits its operand on purpose. The hook classes it as `edit_source` and asks (see
+    /// `tests/hooks.rs`), so the allowlist is not what stops it; every other accepted line must
+    /// leave the bytes alone too.
+    fn edits_its_operand(program: &str, args: &[String]) -> bool {
+        program == "sed" && args.iter().any(|a| a == "-i" || a == "--in-place")
     }
 
     /// Run `program args` in `dir` with no stdin; kill it after five seconds.
@@ -594,9 +626,9 @@ mod real {
 
     const INPUT: &str = "touch pwned\nabc\nabc\nb\n";
 
-    /// For every accepted command line, the directory afterwards holds the same files: nothing
-    /// created (no output file, no `pwned` from a command that ran), and only `in.txt` may have
-    /// changed (`sed -i` edits its operand, which is a write the hook classes as `edit_source`).
+    /// For every accepted command line, the directory afterwards holds the same files with the same
+    /// bytes: nothing created (no output file, no `pwned` from a command that ran) and nothing
+    /// rewritten. The one exception is `sed -i`, which edits its operand (see `edits_its_operand`).
     fn accepted_commands_leave_no_trace(program: &'static str) {
         let accepted = AtomicUsize::new(0);
         let mut runner = TestRunner::new(Config {
@@ -618,13 +650,12 @@ mod real {
                 let args: Vec<String> = words.iter().map(ToString::to_string).collect();
                 run(dir.path(), program, &args);
                 let after = snapshot(dir.path());
-                prop_assert!(
-                    trace(&before, &after).is_none(),
-                    "{} {:?}: {:?}",
-                    program,
-                    args,
+                let left = if edits_its_operand(program, &args) {
+                    new_or_missing_files(&before, &after)
+                } else {
                     trace(&before, &after)
-                );
+                };
+                prop_assert!(left.is_none(), "{} {:?}: {:?}", program, args, left);
                 Ok(())
             })
             .unwrap();
@@ -638,28 +669,28 @@ mod real {
 
     #[test]
     fn accepted_sort_commands_leave_no_trace() {
-        if installed("sort") {
+        if needs(installed("sort"), "sort") {
             accepted_commands_leave_no_trace("sort");
         }
     }
 
     #[test]
     fn accepted_uniq_commands_leave_no_trace() {
-        if installed("uniq") {
+        if needs(installed("uniq"), "uniq") {
             accepted_commands_leave_no_trace("uniq");
         }
     }
 
     #[test]
     fn accepted_sed_commands_leave_no_trace() {
-        if gnu_sed() {
+        if needs(gnu_sed(), "GNU sed") {
             accepted_commands_leave_no_trace("sed");
         }
     }
 
     #[test]
     fn accepted_rg_commands_leave_no_trace() {
-        if installed("rg") {
+        if needs(installed("rg"), "rg") {
             accepted_commands_leave_no_trace("rg");
         }
     }
@@ -668,7 +699,7 @@ mod real {
     /// If this stops holding, the harness above no longer measures anything.
     #[test]
     fn the_oracle_detects_the_traces_it_is_looking_for() {
-        if !(installed("sort") && gnu_sed()) {
+        if !needs(installed("sort") && gnu_sed(), "sort and GNU sed") {
             return;
         }
         for (program, args) in [
@@ -694,7 +725,7 @@ mod real {
     /// not see it.
     #[test]
     fn the_oracle_detects_an_existing_file_rewritten_in_place() {
-        if !installed("sort") {
+        if !needs(installed("sort"), "sort") {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -722,7 +753,7 @@ mod real {
     /// says so. This runs the real oracle test in this same binary with `sort` hidden from `PATH`.
     #[test]
     fn a_missing_tool_fails_the_oracle_when_tools_are_required() {
-        if !installed("sort") {
+        if !needs(installed("sort"), "sort") {
             return;
         }
         let exe = std::env::current_exe().unwrap();
@@ -752,7 +783,7 @@ mod real {
     /// one that `--sandbox` (which refuses `e`, `r` and `w`) rejects.
     #[test]
     fn gnu_sed_sandbox_accepts_every_accepted_script() {
-        if !gnu_sed() {
+        if !needs(gnu_sed(), "GNU sed") {
             return;
         }
         let mut runner = TestRunner::new(Config {
@@ -833,7 +864,7 @@ mod real {
     /// the database the same rows: no file created by `.output` or `writefile`, no program run.
     #[test]
     fn accepted_sqlite3_commands_leave_no_trace() {
-        if !installed("sqlite3") {
+        if !needs(installed("sqlite3"), "sqlite3") {
             return;
         }
         let accepted = AtomicUsize::new(0);
@@ -888,7 +919,7 @@ mod real {
     /// The oracle can fail: the lines it must never be handed really do leave a trace.
     #[test]
     fn the_sqlite3_oracle_detects_the_traces_it_is_looking_for() {
-        if !installed("sqlite3") {
+        if !needs(installed("sqlite3"), "sqlite3") {
             return;
         }
         for statement in [

@@ -2,8 +2,17 @@
 
 ## Unreleased
 
+## 0.1.2
+
+**Versioning.** The pre-1.0 policy under 0.1.1 applies: this is numbered as a patch. By a SemVer
+reading it would be a minor (many additions) and the join memory cap under Fixed is stricter behavior.
+
 ### Added
 
+- `scripts/jail.sh`: runs an agent in ai-jail with `constitution/` and the manifest's directory
+  read-only, and `*.pem` and `.env*` masked. A second layer under the hook, not part of what
+  decides. A committed `.ai-jail` cannot do this: ai-jail imports it into the user's config, deletes
+  it and drops read-only maps. See `docs/design/ai-jail.md`; `crates/veritas-engine/tests/jail.rs`.
 - `--scan`, `--inspect <program>` and `--capabilities`: discover the programs on the `PATH` and what
   they say about themselves. A program is run, for its `--help`, only in a bubblewrap sandbox with no
   network, no home directory and limits on time and output, and not at all where there is none; the
@@ -73,6 +82,9 @@
 
 ### Fixed
 
+- Observatory: a request head over the limit got its 431 status but could lose the body on macOS,
+  because the socket was closed with unread request bytes and the reset discarded the reply. A reply
+  is now followed by a bounded drain (1 s, 1 MiB) before the connection closes.
 - A calculation supports only the claim that states what it computed (`calc("function", "args",
   "result")`), and an observation only the claim `observed("check")`; neither can support a claim
   about something else.

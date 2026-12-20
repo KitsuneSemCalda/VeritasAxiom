@@ -277,10 +277,31 @@ fn run_hook(
     ExitCode::SUCCESS
 }
 
+/// Take the registry into the epistemic ledger, when `--epistemic` names one. The registry is the
+/// record that matters, and it is already written: a ledger that cannot be opened (another server
+/// holds it) is said, not an error, and the server's own `profiles` operation does the same later.
+fn record_in_ledger(
+    args: &Args,
+    model: &veritas_infer::Model,
+    version: &str,
+    registry: &veritas_engine::capability::Registry,
+) -> serde_json::Value {
+    let Some(dir) = args.epistemic.as_deref() else {
+        return serde_json::json!("not updated: no --epistemic directory was given");
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match veritas_engine::profiles::sync_into(model, version, dir, registry, &path) {
+        Ok(done) => serde_json::to_value(&done).unwrap_or_default(),
+        Err(why) => serde_json::json!(format!(
+            "not updated: {why}. A running server takes the profiles with the `profiles` operation of its knowledge tool"
+        )),
+    }
+}
+
 /// `--scan`, `--capabilities` and `--inspect`: what programs are on this machine and what they say
 /// about themselves. Nothing here changes a decision: the registry is information, and a program
 /// is only run, to read its help, inside a sandbox (and never when there is none).
-fn run_capabilities(args: &Args) -> ExitCode {
+fn run_capabilities(args: &Args, model: &veritas_infer::Model, version: &str) -> ExitCode {
     use veritas_engine::capability::{Registry, Sandbox, inventory, probe};
     let fail = |message: String| {
         eprintln!("veritas-engine: {message}");
@@ -347,7 +368,9 @@ fn run_capabilities(args: &Args) -> ExitCode {
         };
         let path = std::env::var_os("PATH").unwrap_or_default();
         let report = veritas_engine::capability::refresh(&mut registry, &path, &sandbox);
-        return print(serde_json::to_value(&report).unwrap_or_default());
+        let mut value = serde_json::to_value(&report).unwrap_or_default();
+        value["ledger"] = record_in_ledger(args, model, version, &registry);
+        return print(value);
     }
     if let Some(name) = &args.inspect {
         let Some(program) = found.iter().find(|f| &f.name == name) else {
@@ -360,7 +383,11 @@ fn run_capabilities(args: &Args) -> ExitCode {
         };
         return match probe(program, &sandbox) {
             Ok(profile) => match registry.put(profile.clone()) {
-                Ok(()) => print(serde_json::to_value(&profile).unwrap_or_default()),
+                Ok(()) => {
+                    let mut value = serde_json::to_value(&profile).unwrap_or_default();
+                    value["ledger"] = record_in_ledger(args, model, version, &registry);
+                    print(value)
+                }
                 Err(error) => fail(error),
             },
             Err(error) => fail(format!("{name}: {error}")),
@@ -527,7 +554,11 @@ async fn main() -> ExitCode {
         return run_install(&args);
     }
     if args.scan || args.capabilities || args.promotions || args.refresh || args.inspect.is_some() {
-        return run_capabilities(&args);
+        return run_capabilities(
+            &args,
+            &model,
+            &veritas_engine::constitution_version(&constitution),
+        );
     }
     let server = match EngineServer::new(model) {
         Ok(server) => server,

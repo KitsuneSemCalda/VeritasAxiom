@@ -20,6 +20,11 @@
 - `--refresh`: read again, in the sandbox, the profiles whose program changed. It never profiles a
   program that has none, keeps the old profile when a new one cannot be had, and reads at most 25 a
   run.
+- Program profiles as epistemic entities: `prof:<program>:<digest>` evidence (what the file printed,
+  observed by the server, `verified`) and a `cap:<program>` claim (it does what its help says, never
+  above `supported`). Both go stale when the file changes. Recorded by `--inspect` and `--refresh`
+  with `--epistemic`, or by the `profiles` operation of the `knowledge` tool when a server holds the
+  ledger; an agent cannot declare those names.
 
 - `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
   the existing operations and keep every guard of them; each answers with the result, why, the

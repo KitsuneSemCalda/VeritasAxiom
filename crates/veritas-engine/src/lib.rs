@@ -19,6 +19,7 @@ mod intent;
 mod knowledge;
 mod matrix;
 mod options;
+pub mod profiles;
 pub mod promotion;
 mod research;
 mod shell;

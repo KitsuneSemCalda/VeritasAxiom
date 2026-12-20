@@ -226,10 +226,15 @@ impl EngineServer {
                     return Err(refuse(format!("{kind} is not a kind")));
                 }
                 // `obs:` and `calc:` names are the server's own: such evidence is only what it recorded.
-                if entity.starts_with("obs:") || entity.starts_with("calc:") {
+                if entity.starts_with("obs:")
+                    || entity.starts_with("calc:")
+                    || crate::profiles::RESERVED
+                        .iter()
+                        .any(|p| entity.starts_with(p))
+                {
                     return Err(refuse(
-                        "names starting with `obs:` or `calc:` are recorded by `observe` and \
-                         `calculate`, not declared",
+                        "names starting with `obs:`, `calc:`, `prof:` or `cap:` are recorded by \
+                         `observe`, `calculate` and `profiles`, not declared",
                     ));
                 }
                 let statement = args.statement.as_deref();
@@ -290,8 +295,9 @@ impl EngineServer {
             }
             "observe" => self.observe_check(args, &mut store),
             "calculate" => self.calculate_claim(args, &mut store),
+            "profiles" => self.sync_profiles(&mut store),
             other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe, calculate, assert, support, challenge or explain"
+                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe, calculate, profiles, assert, support, challenge or explain"
             ))),
         }
     }
@@ -530,6 +536,27 @@ impl EngineServer {
 }
 
 impl EngineServer {
+    /// `profiles`: take the program profiles the operator stored (`--inspect`, `--refresh`) into the
+    /// ledger. The call carries nothing: the server reads its own state directory and the
+    /// programs on its own `PATH`, so an agent cannot name what is recorded or what it says.
+    fn sync_profiles(&self, store: &mut Store) -> Result<Json, McpError> {
+        let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) else {
+            return Err(refuse(
+                "this server has no state directory, so it has no profiles to read",
+            ));
+        };
+        let registry = crate::capability::Registry::open(dir).map_err(refuse)?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let done = crate::profiles::sync(self.model(), store, &registry, &path).map_err(refuse)?;
+        Ok(json!({
+            "recorded": done.recorded,
+            "stale": done.stale,
+            "skipped": done.skipped,
+            "persisted": store.is_persisted(),
+            "note": "evidence is what the program printed, seen by the server; the claim that it does what it says stays unchecked",
+        }))
+    }
+
     /// `calculate`: a claim that a calculation has a given result. The server runs the (pure,
     /// deterministic) `veritas-calc` function itself; if it gets what the claim says, the
     /// computation is recorded as `calc:<hash>` evidence with origin `computed` and the claim is

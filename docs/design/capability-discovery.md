@@ -111,6 +111,31 @@ with none nothing is run and the command says so.
 - A changed program is not a suspicious one: updates change files. The profile is replaced because
   it described a file that is no longer there, not because the change was judged.
 
+## Profiles in the epistemic ledger
+
+A profile enters the ledger as two entities, because only one of the two things was seen:
+
+| Entity | Kind | What it says | Where it can get |
+|---|---|---|---|
+| `prof:<program>:<digest12>` | evidence | the file with this digest printed this text | `verified`, origin `observed`: the server read it itself |
+| `cap:<program>` | claim | the program does what its help says | `supported` and no higher: nobody checked the behavior |
+
+The help text is a fact about a file, not a statement about what the program does, so the claim
+rests on the evidence and stops at `supported`; an agent's `step` to `verified` is refused like any
+other, and only an operator's attestation could take it further. When the file on the `PATH` is no
+longer the one that was profiled (changed, or gone) both become `stale`; a newer profile of the
+program records new evidence, marks the older evidence stale and makes the claim current again.
+Nothing that decides reads any of this.
+
+Who writes: `--inspect` and `--refresh` take the registry into the ledger when `--epistemic <dir>` is
+given and the ledger is free. A running server holds the ledger exclusively, so the CLI then stores
+the profile in the registry, says `not updated` and why, and the server takes it from there with the
+`profiles` operation of its `knowledge` tool. That operation carries no arguments: the server reads
+its own state directory and its own `PATH`, so an agent cannot name what is recorded or what it
+says. Names starting with `prof:` and `cap:` cannot be declared by an agent, as `obs:` and `calc:`
+cannot. `--scan` still writes nothing. A name too long for an entity (over 30 characters) is
+skipped, and the report says so.
+
 ## Limits
 
 - Linux only, and only where `bwrap` works without privilege. Elsewhere `--inspect` refuses.
@@ -121,5 +146,5 @@ with none nothing is run and the command says so.
 
 ## Not done yet
 
-Profiles as epistemic entities, per-subcommand profiling, and the comparison against the
+Per-subcommand profiling, and the comparison against the
 current behavior that the mission asks for.

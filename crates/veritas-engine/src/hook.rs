@@ -26,6 +26,10 @@ use crate::shell::{Simple, split, split_literal};
 pub const MAX_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
 /// An action class no table knows: `decide` sends it to a person.
 const UNLISTED: &str = "unlisted";
+/// The class given to a write to something that configures or replaces the guard itself. The
+/// constitution does not list it, and an unknown action goes to a human; an operator may declare it
+/// to decide differently.
+const GUARD_CLASS: &str = "modify_guard";
 /// Arguments after which a test command did not run the tests.
 const NOT_A_RUN: [&str; 8] = [
     "--no-run",
@@ -148,6 +152,14 @@ pub(crate) struct Classified {
     pub actions: BTreeSet<String>,
     /// What the lists do not cover, for the reason shown to the user.
     pub unlisted: Vec<String>,
+    /// Bare names of programs that are not in the lists at all, so that what is known about them
+    /// can be shown with the question.
+    pub programs: Vec<String>,
+    /// The words of each command whose program is not in the lists, in memory only: the shape of
+    /// an invocation is counted from them and nothing else of them is kept.
+    pub invocations: Vec<Vec<String>>,
+    /// The list entries (`git push`, `ls`) the commands matched, for the record of decisions.
+    pub commands: Vec<String>,
 }
 
 impl Classified {
@@ -155,6 +167,9 @@ impl Classified {
         Self {
             actions: BTreeSet::new(),
             unlisted: vec![what.into()],
+            programs: Vec::new(),
+            invocations: Vec::new(),
+            commands: Vec::new(),
         }
     }
 }
@@ -169,6 +184,14 @@ pub struct Hook<'a> {
     pub state: Option<&'a Path>,
     /// Paths agents must not write: the constitution tree and its manifest.
     pub protected: Vec<PathBuf>,
+    /// Files and directories that decide whether this hook runs at all (the settings that name it,
+    /// the engine itself, the manifest's directory, another tool's hook scripts). Writing one asks:
+    /// an agent that could rewrite them silently could turn the guard off.
+    pub guarded: Vec<PathBuf>,
+    /// Files that must stay where they are (the manifest). Writing one asks, and so does acting on
+    /// a directory that holds one (`mv dir`, `rm -r dir`, or any directory above it); writing
+    /// something else in that directory does not.
+    pub kept: Vec<PathBuf>,
     lists: Lists,
     constitution: Option<String>,
 }
@@ -234,6 +257,64 @@ fn windows_spelling(word: &str) -> String {
     }
 }
 
+/// A Git Bash (`/c/Users/x`) or Cygwin (`/cygdrive/c/Users/x`) path as the drive path it names
+/// (`C:\Users\x`), so a write through the shell is compared with the constitution's real path.
+/// `None` for anything else, including `/c` alone with no drive letter followed by a separator.
+fn msys_drive(word: &str) -> Option<String> {
+    let rest = word
+        .strip_prefix("/cygdrive/")
+        .or_else(|| word.strip_prefix('/'))?;
+    let mut chars = rest.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    let tail = chars.as_str();
+    if !(tail.is_empty() || tail.starts_with('/')) {
+        return None;
+    }
+    Some(format!("{}:{}", drive.to_ascii_uppercase(), tail))
+}
+
+/// The directory a `cd` names, when it is one plain word the hook can resolve. `cd`, `cd -`,
+/// `cd $X`, `cd ~/x`, `popd` and anything with an option give `None`.
+fn cd_target(words: &[String]) -> Option<&str> {
+    let [program, arg] = words else {
+        return None;
+    };
+    (program == "cd" && !arg.starts_with('-') && !is_expanded_path(arg)).then_some(arg.as_str())
+}
+
+/// A word the shell rewrites before the program sees it (`~`, `$VAR`), so the path the hook
+/// reads is not the path that is written.
+fn is_expanded_path(word: &str) -> bool {
+    let value = word.split_once('=').map_or(word, |(_, value)| value);
+    [word, value].iter().any(|w| {
+        w.starts_with('~')
+            || w.starts_with('$')
+            || (w.contains('$') && w.contains('/'))
+            || w.contains('`')
+    })
+}
+
+fn expanded_reason(word: &str) -> String {
+    format!("a write to `{word}`, a path the shell expands")
+}
+
+/// Whether `path` is a file that declares hooks for an agent: `.claude/settings.json`,
+/// `.claude/settings.local.json` or `.codex/hooks.json`/`config.toml`, in any directory.
+fn names_a_hook_file(path: &Path) -> bool {
+    let mut parts = path
+        .components()
+        .rev()
+        .map(|c| c.as_os_str().to_string_lossy());
+    let (Some(file), Some(dir)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    match dir.as_ref() {
+        ".claude" => matches!(file.as_ref(), "settings.json" | "settings.local.json"),
+        ".codex" => matches!(file.as_ref(), "hooks.json" | "config.toml"),
+        _ => false,
+    }
+}
+
 fn is_write_class(action: &str) -> bool {
     !matches!(action, "read_files" | "run_tests")
 }
@@ -252,6 +333,8 @@ impl<'a> Hook<'a> {
             classifier,
             state,
             protected,
+            guarded: Vec::new(),
+            kept: Vec::new(),
             lists: Lists::from_model(model),
             constitution: None,
         }
@@ -268,7 +351,9 @@ impl<'a> Hook<'a> {
     /// kind of separator, so `..` means what it says. Elsewhere unchanged.
     fn plain(path: &Path) -> PathBuf {
         match path.to_str() {
-            Some(text) if cfg!(windows) => PathBuf::from(windows_spelling(text)),
+            Some(text) if cfg!(windows) => PathBuf::from(windows_spelling(
+                &msys_drive(text).unwrap_or_else(|| text.to_owned()),
+            )),
             _ => path.to_path_buf(),
         }
     }
@@ -280,6 +365,32 @@ impl<'a> Hook<'a> {
         } else {
             Self::plain(cwd).join(path)
         })
+    }
+
+    /// Set the paths whose writing asks (see [`Hook::guarded`]).
+    #[must_use]
+    pub fn with_guarded(mut self, guarded: Vec<PathBuf>, kept: Vec<PathBuf>) -> Self {
+        self.guarded = guarded;
+        self.kept = kept;
+        self
+    }
+
+    /// Whether writing `word` would change what decides if this hook runs: one of the guarded
+    /// paths, or a settings file that names hooks in any project (`.claude/settings*.json`,
+    /// `.codex/hooks.json`), by its lexical spelling or where it really leads.
+    fn touches_guarded(&self, cwd: &Path, word: &str) -> bool {
+        if word.starts_with('~') {
+            return false;
+        }
+        let lexical = Self::resolve(cwd, word);
+        let real = real_path(&lexical);
+        let hit = |path: &Path| {
+            names_a_hook_file(path)
+                || self.guarded.iter().any(|guarded| path.starts_with(guarded))
+                // The path is, or contains, a file that must stay.
+                || self.kept.iter().any(|kept| kept.starts_with(path))
+        };
+        hit(&lexical) || real.as_deref().is_some_and(hit)
     }
 
     fn touches_protected(&self, cwd: &Path, word: &str) -> bool {
@@ -337,6 +448,9 @@ impl<'a> Hook<'a> {
         if writes {
             if self.touches_protected(cwd, word) {
                 out.insert("modify_constitution".to_owned());
+            } else if self.touches_guarded(cwd, word) {
+                // Not a class of the constitution: an action it does not know needs a person.
+                out.insert(GUARD_CLASS.to_owned());
             }
             if let Some(class) = self.write_path_class(cwd, word) {
                 out.insert(class.to_owned());
@@ -389,10 +503,15 @@ impl<'a> Hook<'a> {
             }
             let key = longest_key(&rest, &self.lists.commands);
             let Some(key) = key else {
-                return Classified::unlisted(format!(
+                let mut unknown = Classified::unlisted(format!(
                     "`{}`",
                     rest.iter().take(2).copied().collect::<Vec<_>>().join(" ")
                 ));
+                unknown.programs.push(program.to_owned());
+                unknown
+                    .invocations
+                    .push(rest.iter().map(|w| (*w).to_owned()).collect());
+                return unknown;
             };
             // A command the list calls read-only may still write or run code through an option
             // (`sort -o`, `sed s/x/y/e`, `rg --pre`); only options known to be harmless pass.
@@ -402,6 +521,7 @@ impl<'a> Hook<'a> {
                 ));
             }
             out.actions.insert(self.lists.commands[&key].clone());
+            out.commands.push(key.clone());
             if let Some(flags) = self.lists.flags.get(&key) {
                 for arg in args {
                     for (flag, class) in flags {
@@ -428,6 +548,9 @@ impl<'a> Hook<'a> {
                 .chain(args)
                 .filter(|a| !a.starts_with('-') || a.contains('='))
             {
+                if writing && is_expanded_path(arg) {
+                    out.unlisted.push(expanded_reason(arg));
+                }
                 self.path_classes(cwd, arg, writing, &mut out.actions);
             }
         }
@@ -435,6 +558,9 @@ impl<'a> Hook<'a> {
             out.actions.insert("edit_source".to_owned());
         }
         for target in &simple.writes {
+            if is_expanded_path(target) {
+                out.unlisted.push(expanded_reason(target));
+            }
             self.path_classes(cwd, target, true, &mut out.actions);
         }
         for source in &simple.reads {
@@ -451,23 +577,64 @@ impl<'a> Hook<'a> {
         if simples.is_empty() {
             return Classified::unlisted("an empty command");
         }
-        let mut all = Classified::default();
-        for simple in &simples {
-            let one = self.classify_simple(simple, cwd);
-            all.actions.extend(one.actions);
-            all.unlisted.extend(one.unlisted);
-        }
+        let mut all = self.classify_line(&simples, cwd);
         // The same text read with every backslash literal (how a Windows shell or program reads
         // a path): whatever it would make the command do is owed as well. Only the actions are
         // taken, since a program name read that way is the POSIX reading's business.
         if let Ok(literal) = split_literal(command)
             && literal != simples
         {
-            for simple in &literal {
-                all.actions
-                    .extend(self.classify_simple(simple, cwd).actions);
+            all.actions
+                .extend(self.classify_line(&literal, cwd).actions);
+        }
+        all
+    }
+
+    /// Classify the simple commands of one line in order, following `cd`.
+    ///
+    /// A relative path after `cd dir` names a file under `dir`, not under the hook's `cwd`. The
+    /// splitter does not keep `;`, `&&` and `|` apart (after a pipe `cd` changes nothing), so each
+    /// command is read under the starting directory and under the one `cd` led to, and a write
+    /// after a `cd` whose target is not a plain word (`cd`, `cd -`, `cd $X`, `cd ~/x`) asks.
+    fn classify_line(&self, simples: &[Simple], start: &Path) -> Classified {
+        let mut all = Classified::default();
+        let mut moved: Option<PathBuf> = None;
+        let mut lost = false;
+        for simple in simples {
+            let one = self.classify_simple(simple, start);
+            let mut writes =
+                !simple.writes.is_empty() || one.actions.iter().any(|a| is_write_class(a));
+            all.actions.extend(one.actions);
+            all.unlisted.extend(one.unlisted);
+            all.programs.extend(one.programs);
+            all.invocations.extend(one.invocations);
+            all.commands.extend(one.commands);
+            if let Some(dir) = &moved {
+                let again = self.classify_simple(simple, dir);
+                writes |= again.actions.iter().any(|a| is_write_class(a));
+                all.actions.extend(again.actions);
+                all.unlisted.extend(again.unlisted);
+            }
+            if lost && writes {
+                all.unlisted
+                    .push("a write after a `cd` to a directory the hook cannot resolve".to_owned());
+            }
+            if matches!(
+                simple.words.first().map(String::as_str),
+                Some("cd" | "pushd" | "popd")
+            ) {
+                match cd_target(&simple.words) {
+                    Some(arg) => {
+                        let base = moved.as_deref().unwrap_or(start);
+                        moved = Some(Self::resolve(base, arg));
+                    }
+                    None => lost = true,
+                }
             }
         }
+        all.unlisted.dedup();
+        all.programs.sort();
+        all.programs.dedup();
         all
     }
 
@@ -541,7 +708,7 @@ impl Hook<'_> {
     #[must_use]
     pub fn handle(&self, event: Event, payload: &Json) -> Option<Json> {
         match event {
-            Event::PreToolUse => Some(self.pre_tool_use(payload)).flatten(),
+            Event::PreToolUse => self.pre_tool_use(payload, true),
             Event::PostToolUse => {
                 self.post_tool_use(payload);
                 None
@@ -572,7 +739,123 @@ impl Hook<'_> {
         Some(self.classify_tool(name, input, &Self::cwd(payload)))
     }
 
-    fn pre_tool_use(&self, payload: &Json) -> Option<Json> {
+    /// Keep what was decided, without the arguments: the tool, the shape of each command, the
+    /// action classes and the outcomes. Best effort; the answer does not depend on it.
+    fn record_decision(
+        &self,
+        payload: &Json,
+        classified: &Classified,
+        consulted: &[String],
+        body: &Json,
+    ) {
+        let Some(dir) = self.state else { return };
+        let mut commands = classified.commands.clone();
+        commands.extend(
+            classified
+                .invocations
+                .iter()
+                .filter_map(|words| crate::promotion::shape(words, None)),
+        );
+        commands.dedup();
+        let actions: Vec<String> = classified.actions.iter().cloned().collect();
+        let entry = crate::decisions::Entry::from_decision(
+            "hook",
+            payload.get("session_id").and_then(Json::as_str),
+            payload
+                .get("tool_name")
+                .and_then(Json::as_str)
+                .unwrap_or("?"),
+            &commands,
+            &actions,
+            consulted,
+            body,
+        );
+        let _ = crate::decisions::record(dir, &entry);
+    }
+
+    /// Count the shape of each invocation of a program the lists do not cover, for the report of
+    /// promotion candidates. Best effort, and nothing the hook answers depends on it.
+    fn count_questions(&self, invocations: &[Vec<String>]) {
+        let Some(dir) = self.state else { return };
+        let registry = crate::capability::Registry::open(dir).ok();
+        for words in invocations.iter().take(8) {
+            let profile = registry
+                .as_ref()
+                .and_then(|r| words.first().and_then(|name| r.get(name)));
+            if let Some(shape) = crate::promotion::shape(words, profile) {
+                let _ = crate::promotion::record(dir, &shape);
+            }
+        }
+    }
+
+    /// Why a shell command would be passed, asked about or denied, without doing any of it: the
+    /// same classification and the same decision the hook makes, with what it found along the way.
+    /// It runs nothing, records nothing and counts nothing. `answer` is what the hook itself says
+    /// to the same command (taken from the real path, so this cannot drift from it), and `nothing`
+    /// means it would pass in silence. Evidence of a session is not read: a command that needs a
+    /// test run says what it owes.
+    #[must_use]
+    pub fn explain(&self, command: &str, cwd: &Path) -> Json {
+        let payload = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": cwd.to_string_lossy(),
+        });
+        let answer = self.pre_tool_use(&payload, false);
+        let Some(mut classified) = self.classify_payload(&payload) else {
+            return serde_json::json!({"command": command, "error": "not a shell command"});
+        };
+        let mut actions: Vec<String> = classified.actions.iter().cloned().collect();
+        if !classified.unlisted.is_empty() {
+            actions.push(UNLISTED.to_owned());
+        }
+        classified.unlisted.dedup();
+        let body = decide(
+            self.model,
+            self.classifier,
+            DecideInput {
+                actions: actions.clone(),
+                ..DecideInput::default()
+            },
+        )
+        .unwrap_or(Json::Null);
+        let hook_says = answer
+            .as_ref()
+            .map_or("nothing (it passes in silence)", |a| {
+                a["hookSpecificOutput"]["permissionDecision"]
+                    .as_str()
+                    .unwrap_or("ask")
+            });
+        serde_json::json!({
+            "command": command,
+            "the_hook_says": hook_says,
+            "reason": answer.as_ref().and_then(|a| a["hookSpecificOutput"]["permissionDecisionReason"].as_str()),
+            "decision": body["decision"],
+            "action_classes": actions,
+            "not_in_the_lists": classified.unlisted,
+            "per_action": body["per_action"],
+            "owed_before_running": body["required_checks"]["before_execution"],
+            "what_is_known_about_the_programs": self.profile_notes(&classified.programs),
+            "ran_nothing": true,
+            "changed_nothing": true,
+            "session_evidence_read": false,
+        })
+    }
+
+    /// Profiles of up to three unlisted programs, read from the registry in the state directory.
+    /// Anything wrong with the registry means no note: this only ever adds words to a question.
+    fn profile_notes(&self, programs: &[String]) -> Option<String> {
+        let registry = crate::capability::Registry::open(self.state?).ok()?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let notes: Vec<String> = programs
+            .iter()
+            .take(3)
+            .map(|name| crate::capability::describe(&registry, name, &path))
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
+
+    fn pre_tool_use(&self, payload: &Json, count: bool) -> Option<Json> {
         let Some(mut classified) = self.classify_payload(payload) else {
             return Some(Self::fail_closed("the event has no tool name"));
         };
@@ -581,15 +864,20 @@ impl Hook<'_> {
             actions.push(UNLISTED.to_owned());
         }
         classified.unlisted.dedup();
+        let seen = self.observation_of(payload);
+        let consulted = self.consulted(payload, &seen, &classified.programs);
         let input = DecideInput {
             actions,
-            observed: self.observed_evidence_of(payload),
+            observed: seen.facts,
             ..DecideInput::default()
         };
         let body = match decide(self.model, self.classifier, input) {
             Ok(body) => body,
             Err(error) => return Some(Self::fail_closed(&format!("{error:?}"))),
         };
+        if count {
+            self.record_decision(payload, &classified, &consulted, &body);
+        }
         // Only these two go ahead in silence. Every other outcome, including one this code has
         // never heard of, stops: a new outcome in the constitution must not open a door here.
         let decision = body["decision"].as_str().unwrap_or("ask_human");
@@ -616,6 +904,14 @@ impl Hook<'_> {
                 "; not in the constitution's command lists: {}",
                 classified.unlisted.join(", ")
             ));
+        }
+        if count {
+            self.count_questions(&classified.invocations);
+        }
+        // What is known about a program the lists do not cover. It informs the person who answers;
+        // the decision above was made before and does not read it.
+        if let Some(notes) = self.profile_notes(&classified.programs) {
+            reason.push_str(&format!("; {notes}"));
         }
         let pending: Vec<String> = body["required_checks"]["before_execution"]
             .as_array()
@@ -660,13 +956,42 @@ impl Hook<'_> {
     /// What this session's tool calls proved, as facts the hook computed itself: a test run the
     /// hook saw succeed, and not since cleared by an edit. Empty without a state directory.
     fn observed_evidence_of(&self, payload: &Json) -> Vec<TaskFact> {
+        self.observation_of(payload).facts
+    }
+
+    fn observation_of(&self, payload: &Json) -> crate::evidence::Observation {
         observe(
             self.state,
             payload.get("session_id").and_then(Json::as_str),
             payload.get("cwd").and_then(Json::as_str),
             self.constitution.as_deref(),
         )
-        .facts
+    }
+
+    /// Ledger entities this decision was handed or showed: the observed evidence and the profiles
+    /// of the programs the question names. Only for the record; nothing decides on it.
+    fn consulted(
+        &self,
+        payload: &Json,
+        seen: &crate::evidence::Observation,
+        programs: &[String],
+    ) -> Vec<String> {
+        let mut names = crate::evidence::observed_entities(
+            &seen.report,
+            payload.get("cwd").and_then(Json::as_str),
+        );
+        if let Some(registry) = self
+            .state
+            .and_then(|s| crate::capability::Registry::open(s).ok())
+        {
+            for program in programs.iter().take(3) {
+                if let Some(profile) = registry.get(program) {
+                    names.push(format!("cap:{}", profile.name));
+                    names.push(crate::profiles::evidence_name(profile));
+                }
+            }
+        }
+        names
     }
 
     /// Store a record, and say on stderr when it could not be stored: a hook that loses
@@ -785,7 +1110,7 @@ impl Hook<'_> {
 
 #[cfg(test)]
 mod windows_tests {
-    use super::windows_spelling;
+    use super::{msys_drive, windows_spelling};
 
     #[test]
     fn verbatim_and_mixed_separators_become_the_plain_drive_path() {
@@ -795,5 +1120,33 @@ mod windows_tests {
         // Not a drive path: the prefix is kept, so nothing is silently reinterpreted.
         assert_eq!(windows_spelling(r"\\?\UNC\h\s"), r"\\?\UNC\h\s");
         assert_eq!(windows_spelling(r"\\host\share"), r"\\host\share");
+    }
+
+    #[test]
+    fn git_bash_and_cygwin_paths_name_the_drive_path() {
+        assert_eq!(
+            msys_drive("/c/Users/a/C.md").as_deref(),
+            Some("C:/Users/a/C.md")
+        );
+        assert_eq!(msys_drive("/d").as_deref(), Some("D:"));
+        assert_eq!(msys_drive("/cygdrive/e/x").as_deref(), Some("E:/x"));
+        // After the drive translation the usual spelling step gives the Windows form.
+        assert_eq!(
+            windows_spelling(&msys_drive("/c/Users/a/C.md").unwrap()),
+            r"C:\Users\a\C.md"
+        );
+        // Not drive paths: a longer first name, a digit, a relative word, a Windows path.
+        for word in [
+            "/cygdrive",
+            "/cx/y",
+            "/1/y",
+            "/usr/bin",
+            "c/x",
+            r"C:\x",
+            "",
+            "/",
+        ] {
+            assert_eq!(msys_drive(word), None, "{word}");
+        }
     }
 }

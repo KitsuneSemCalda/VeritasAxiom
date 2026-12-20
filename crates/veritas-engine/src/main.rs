@@ -29,11 +29,24 @@ struct Args {
     epistemic: Option<PathBuf>,
     check: bool,
     attest: bool,
+    print_config: bool,
+    apply: Option<PathBuf>,
+    doctor: Option<PathBuf>,
+    scan: bool,
+    capabilities: bool,
+    promotions: bool,
+    explain: Option<String>,
+    refresh: bool,
+    observatory: bool,
+    port: u16,
+    inspect: Option<String>,
+    library: Option<PathBuf>,
+    author: String,
 }
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
-[--state <dir> | --no-state] [--skills <dir>]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -45,6 +58,19 @@ fn parse_args() -> Result<Args, String> {
     let mut epistemic = None;
     let mut check = false;
     let mut attest = false;
+    let mut print_config = false;
+    let mut apply = None;
+    let mut doctor = None;
+    let mut scan = false;
+    let mut promotions = false;
+    let mut refresh = false;
+    let mut observatory = false;
+    let mut port: Option<u16> = None;
+    let mut explain: Option<String> = None;
+    let mut capabilities = false;
+    let mut inspect = None;
+    let mut library = None;
+    let mut author = None;
     let mut no_state = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -54,6 +80,45 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--attest" {
             attest = true;
+            continue;
+        }
+        if flag == "--print-config" {
+            print_config = true;
+            continue;
+        }
+        if flag == "--scan" {
+            scan = true;
+            continue;
+        }
+        if flag == "--explain" {
+            explain = Some(
+                args.next()
+                    .ok_or_else(|| "`--explain` needs a command line".to_owned())?,
+            );
+            continue;
+        }
+        if flag == "--observatory" {
+            observatory = true;
+            continue;
+        }
+        if flag == "--port" {
+            port = Some(
+                args.next()
+                    .and_then(|n| n.parse::<u16>().ok())
+                    .ok_or_else(|| "`--port` needs a number from 0 to 65535".to_owned())?,
+            );
+            continue;
+        }
+        if flag == "--refresh" {
+            refresh = true;
+            continue;
+        }
+        if flag == "--promotions" {
+            promotions = true;
+            continue;
+        }
+        if flag == "--capabilities" {
+            capabilities = true;
             continue;
         }
         if flag == "--no-state" {
@@ -67,6 +132,11 @@ fn parse_args() -> Result<Args, String> {
             "--constitution" => constitution = Some(PathBuf::from(value)),
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
+            "--apply" => apply = Some(PathBuf::from(value)),
+            "--doctor" => doctor = Some(PathBuf::from(value)),
+            "--inspect" => inspect = Some(value),
+            "--library" => library = Some(PathBuf::from(value)),
+            "--author" => author = Some(value),
             "--state" => state = Some(PathBuf::from(value)),
             "--skills" => skills = Some(PathBuf::from(value)),
             "--epistemic" => epistemic = Some(PathBuf::from(value)),
@@ -76,13 +146,37 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [eval.is_some(), hook.is_some(), check, attest]
-        .iter()
-        .filter(|on| **on)
-        .count()
+    if [
+        eval.is_some(),
+        hook.is_some(),
+        check,
+        attest,
+        print_config,
+        apply.is_some(),
+        doctor.is_some(),
+        scan,
+        capabilities,
+        promotions,
+        explain.is_some(),
+        refresh,
+        observatory,
+        inspect.is_some(),
+    ]
+    .iter()
+    .filter(|on| **on)
+    .count()
         > 1
     {
-        return Err("`--check`, `--eval`, `--hook` and `--attest` cannot be combined".to_owned());
+        return Err(
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+                .to_owned(),
+        );
+    }
+    if port.is_some() && !observatory {
+        return Err("`--port` needs `--observatory`".to_owned());
+    }
+    if author.is_some() && library.is_none() {
+        return Err("`--author` needs `--library <dir>`".to_owned());
     }
     if no_state && state.is_some() {
         return Err("`--state` and `--no-state` contradict each other".to_owned());
@@ -104,6 +198,19 @@ fn parse_args() -> Result<Args, String> {
             epistemic,
             check,
             attest,
+            print_config,
+            apply,
+            doctor,
+            scan,
+            capabilities,
+            promotions,
+            explain,
+            refresh,
+            observatory,
+            port: port.unwrap_or(0),
+            inspect,
+            library,
+            author: author.unwrap_or_else(|| "agent".to_owned()),
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -139,6 +246,70 @@ fn refuse(args: &Args, error: &str) -> ExitCode {
     }
 }
 
+/// Paths an agent must not write, for the hook and for `--explain`, which must judge the same way.
+fn protected_paths(args: &Args) -> Vec<PathBuf> {
+    let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
+    // The evidence files are the hook's to write: an agent that could append to them
+    // could forge an observation.
+    protected.extend(args.skills.iter().cloned());
+    protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
+    protected.extend(args.state.iter().cloned());
+    protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
+    protected.extend(args.constitution.canonicalize());
+    protected.extend(args.manifest.canonicalize());
+    protected
+}
+
+/// Paths whose writing asks, for the hook and for `--explain`: what names this hook in a settings
+/// file is a file the agent could use to turn it off, and so are the engine that runs, the
+/// directory its manifest lives in and the hook scripts of the memory tool installed beside it.
+fn guarded_paths(args: &Args) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let mut guarded: Vec<PathBuf> = Vec::new();
+    if let Some(home) = &home {
+        guarded.push(home.join(".claude").join("settings.json"));
+        guarded.push(home.join(".claude").join("settings.local.json"));
+        guarded.push(home.join(".claude").join("hooks"));
+        guarded.push(home.join(".codex").join("hooks.json"));
+        // Where the engine is installed, whichever copy is running this hook.
+        guarded.push(home.join(".local").join("bin").join("veritas-engine"));
+        guarded.push(home.join(".cargo").join("bin").join("veritas-engine"));
+    }
+    // Where ai-memory keeps its hook scripts, by its own rules for the data directory.
+    let memory = std::env::var_os("AI_MEMORY_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(|d| PathBuf::from(d).join("ai-memory"))
+                .or_else(|| home.as_ref().map(|h| h.join(".local/share/ai-memory")))
+        });
+    guarded.extend(memory.map(|dir| dir.join("hooks")));
+    guarded.extend(std::env::current_exe().ok());
+    guarded.extend(
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.canonicalize().ok()),
+    );
+    guarded.retain(|p| p.is_absolute());
+    guarded.sort();
+    guarded.dedup();
+    // The manifest has to stay where it is: moving it, or the directory it is in, leaves the next
+    // start with nothing to check the constitution against.
+    let mut kept: Vec<PathBuf> = [
+        Some(args.manifest.clone()),
+        args.manifest.canonicalize().ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|p| p.is_absolute())
+    .collect();
+    kept.sort();
+    kept.dedup();
+    (guarded, kept)
+}
+
 /// Run one hook event: payload on stdin, answer on stdout. Always exits 0 with an answer a
 /// permission system can use; a failure of the hook itself becomes a question (pre-tool-use) or
 /// silence (the other events, which cannot approve anything).
@@ -161,21 +332,14 @@ fn run_hook(
     };
     let answer = match parsed {
         Ok(payload) => {
-            let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
-            // The evidence files are the hook's to write: an agent that could append to them
-            // could forge an observation.
-            protected.extend(args.skills.iter().cloned());
-            protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
-            protected.extend(args.state.iter().cloned());
-            protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
-            protected.extend(args.constitution.canonicalize());
-            protected.extend(args.manifest.canonicalize());
+            let guarded = guarded_paths(args);
             let hook = Hook::new(
                 server.model(),
                 server.classifier(),
                 args.state.as_deref(),
-                protected,
+                protected_paths(args),
             )
+            .with_guarded(guarded.0, guarded.1)
             .for_constitution(&veritas_engine::constitution_version(constitution));
             hook.handle(event, &payload)
         }
@@ -185,6 +349,273 @@ fn run_hook(
         println!("{answer}");
     }
     ExitCode::SUCCESS
+}
+
+/// Take the registry into the epistemic ledger, when `--epistemic` names one. The registry is the
+/// record that matters, and it is already written: a ledger that cannot be opened (another server
+/// holds it) is said, not an error, and the server's own `profiles` operation does the same later.
+fn record_in_ledger(
+    args: &Args,
+    model: &veritas_infer::Model,
+    version: &str,
+    registry: &veritas_engine::capability::Registry,
+) -> serde_json::Value {
+    let Some(dir) = args.epistemic.as_deref() else {
+        return serde_json::json!("not updated: no --epistemic directory was given");
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    match veritas_engine::profiles::sync_into(model, version, dir, registry, &path) {
+        Ok(done) => serde_json::to_value(&done).unwrap_or_default(),
+        Err(why) => serde_json::json!(format!(
+            "not updated: {why}. A running server takes the profiles with the `profiles` operation of its knowledge tool"
+        )),
+    }
+}
+
+/// `--observatory`: a read-only page about what the system knows and decided, on this machine only.
+/// The address has a secret in it and is printed here, to the operator, and nowhere else.
+fn run_observatory(args: &Args, model: &veritas_infer::Model, version: &str) -> ExitCode {
+    use veritas_engine::observatory::{Observatory, new_token, serve};
+    let token = match new_token() {
+        Ok(token) => token,
+        Err(why) => {
+            eprintln!("veritas-engine: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Loopback only: the page is for the person at this machine.
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", args.port)) {
+        Ok(listener) => listener,
+        Err(why) => {
+            eprintln!(
+                "veritas-engine: cannot listen on 127.0.0.1:{}: {why}",
+                args.port
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let Ok(address) = listener.local_addr() else {
+        return ExitCode::FAILURE;
+    };
+    let observatory = Observatory {
+        model,
+        version: version.to_owned(),
+        state: args.state.clone(),
+        epistemic: args.epistemic.clone(),
+    };
+    // Not `println!`: that panics when the reader of the pipe has gone (`... | head -1`), and the
+    // server should go on serving.
+    use std::io::Write as _;
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "Observatory (read-only): http://{address}/t/{token}/");
+    let _ = writeln!(out, "Keep this address to yourself; stop with Ctrl-C.");
+    let _ = out.flush();
+    serve(&listener, &observatory, &token);
+    ExitCode::SUCCESS
+}
+
+/// `--scan`, `--capabilities` and `--inspect`: what programs are on this machine and what they say
+/// about themselves. Nothing here changes a decision: the registry is information, and a program
+/// is only run, to read its help, inside a sandbox (and never when there is none).
+fn run_capabilities(args: &Args, model: &veritas_infer::Model, version: &str) -> ExitCode {
+    use veritas_engine::capability::{Registry, Sandbox, inventory, probe};
+    let fail = |message: String| {
+        eprintln!("veritas-engine: {message}");
+        ExitCode::from(1)
+    };
+    let Some(dir) = args.state.as_deref() else {
+        return fail(
+            "the capability registry lives in the state directory; do not use --no-state".into(),
+        );
+    };
+    if args.promotions {
+        let list = veritas_engine::promotion::candidates(dir);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "meaning": "how many times the hook asked about this shape of command, not how many were approved; arguments and flag values are never recorded",
+                "min_count": veritas_engine::promotion::MIN_COUNT,
+                "candidates": list.iter().map(|(shape, t)| serde_json::json!({
+                    "shape": shape, "asked": t.count, "first": t.first, "last": t.last,
+                })).collect::<Vec<_>>(),
+                "next": "to stop asking, add the command to constitution/COMMANDS.md with the class you judge right; nothing is added for you",
+            }))
+            .unwrap_or_default()
+        );
+        return ExitCode::SUCCESS;
+    }
+    let mut registry = match Registry::open(dir) {
+        Ok(registry) => registry,
+        Err(error) => return fail(error),
+    };
+    let found = inventory(&std::env::var_os("PATH").unwrap_or_default());
+    let print = |value: serde_json::Value| {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+        ExitCode::SUCCESS
+    };
+    if args.scan {
+        let unprofiled: Vec<&str> = found
+            .iter()
+            .filter(|f| registry.get(&f.name).is_none())
+            .map(|f| f.name.as_str())
+            .collect();
+        let stale: Vec<&str> = found
+            .iter()
+            .filter(|f| registry.get(&f.name).is_some() && !registry.is_current(f))
+            .map(|f| f.name.as_str())
+            .collect();
+        return print(serde_json::json!({
+            "on_path": found.len(),
+            "profiled": found.len() - unprofiled.len(),
+            "not_profiled": unprofiled.len(),
+            "changed_since_profiled": stale,
+            "not_profiled_names": unprofiled.iter().take(200).collect::<Vec<_>>(),
+            "ran_nothing": true,
+        }));
+    }
+    if args.refresh {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let sandbox = match Sandbox::detect(home) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return fail(format!("nothing was run: {why}")),
+        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let report = veritas_engine::capability::refresh(&mut registry, &path, &sandbox);
+        let mut value = serde_json::to_value(&report).unwrap_or_default();
+        value["ledger"] = record_in_ledger(args, model, version, &registry);
+        return print(value);
+    }
+    if let Some(name) = &args.inspect {
+        let Some(program) = found.iter().find(|f| &f.name == name) else {
+            return fail(format!("`{name}` is not an executable on the PATH"));
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let sandbox = match Sandbox::detect(home) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return fail(format!("{name} was not run: {why}")),
+        };
+        return match probe(program, &sandbox) {
+            Ok(profile) => match registry.put(profile.clone()) {
+                Ok(()) => {
+                    let mut value = serde_json::to_value(&profile).unwrap_or_default();
+                    value["ledger"] = record_in_ledger(args, model, version, &registry);
+                    print(value)
+                }
+                Err(error) => fail(error),
+            },
+            Err(error) => fail(format!("{name}: {error}")),
+        };
+    }
+    print(serde_json::json!({
+        "profiles": registry.all().map(|p| serde_json::json!({
+            "name": p.name,
+            "path": p.path,
+            "subcommands": p.subcommands.len(),
+            "flags": p.flags.len(),
+            "suspected": p.suspected,
+            "authority": p.authority,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Print the Claude Code configuration for this constitution, or merge the hooks into a settings
+/// file. The constitution has already loaded, so the paths named here are known to work.
+fn run_install(args: &Args) -> ExitCode {
+    let absolute = |path: &PathBuf| {
+        path.canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let setup = std::env::current_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|binary| {
+            Ok(veritas_engine::Setup {
+                binary,
+                constitution: absolute(&args.constitution)?,
+                manifest: absolute(&args.manifest)?,
+                state: args.state.clone(),
+                library: match &args.library {
+                    Some(dir) => Some(absolute(dir)?),
+                    None => None,
+                },
+            })
+        });
+    if let Some(path) = &args.doctor {
+        return run_doctor(path, setup);
+    }
+    let result = setup.and_then(|setup| match &args.apply {
+        Some(path) => veritas_engine::apply_hooks(path, &setup).map(|()| {
+            format!(
+                "hooks installed in {} (previous file kept as .bak)",
+                path.display()
+            )
+        }),
+        None => setup.hooks().map(|hooks| {
+            format!(
+                "# settings.json (merge, or use --apply <file>):\n{}\n# .mcp.json:\n{}",
+                serde_json::to_string_pretty(&hooks).unwrap_or_default(),
+                serde_json::to_string_pretty(&setup.mcp()).unwrap_or_default()
+            )
+        }),
+    });
+    match result {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Report, event by event, whether the settings file holds this program's hooks. Exit 1 when
+/// any is missing or stale. The constitution has already loaded.
+fn run_doctor(path: &std::path::Path, setup: Result<veritas_engine::Setup, String>) -> ExitCode {
+    let setup = match setup {
+        Ok(setup) => setup,
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let settings = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("not valid JSON: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(e.to_string()),
+    };
+    let settings = match settings {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("veritas-engine: {}: {error}", path.display());
+            return ExitCode::from(2);
+        }
+    };
+    println!("constitution and manifest load; matrix checked at start");
+    println!("hooks in {}:", path.display());
+    let mut healthy = true;
+    for (event, state) in veritas_engine::diagnose(&settings, &setup) {
+        match state {
+            veritas_engine::HookState::Installed => println!("  ok      {event}"),
+            veritas_engine::HookState::Missing => {
+                healthy = false;
+                println!("  MISSING {event}");
+            }
+            veritas_engine::HookState::Stale(command) => {
+                healthy = false;
+                println!("  STALE   {event}: {command}");
+            }
+        }
+    }
+    if healthy {
+        ExitCode::SUCCESS
+    } else {
+        println!("fix with: veritas-engine ... --apply {}", path.display());
+        ExitCode::FAILURE
+    }
 }
 
 /// The operator's channel for an origin an agent cannot claim: one request as JSON on stdin, the
@@ -235,6 +666,23 @@ async fn main() -> ExitCode {
             return refuse(&args, &error.to_string());
         }
     };
+    if args.print_config || args.apply.is_some() || args.doctor.is_some() {
+        return run_install(&args);
+    }
+    if args.observatory {
+        return run_observatory(
+            &args,
+            &model,
+            &veritas_engine::constitution_version(&constitution),
+        );
+    }
+    if args.scan || args.capabilities || args.promotions || args.refresh || args.inspect.is_some() {
+        return run_capabilities(
+            &args,
+            &model,
+            &veritas_engine::constitution_version(&constitution),
+        );
+    }
     let server = match EngineServer::new(model) {
         Ok(server) => server,
         Err(error) => {
@@ -248,8 +696,33 @@ async fn main() -> ExitCode {
         Ok(server) => server,
         Err(error) => return refuse(&args, &format!("epistemic state: {error}")),
     };
+    let mut docs = veritas_knowledge::KnowledgeServer::new(constitution.clone());
+    if let Some(dir) = &args.library {
+        match veritas_library::Library::open(dir, &args.author) {
+            Ok(library) => docs = docs.with_library(library),
+            Err(error) => return refuse(&args, &format!("library: {error}")),
+        }
+    }
+    let server = server.with_docs(docs);
     if args.attest {
         return run_attest(&server);
+    }
+    if let Some(command) = &args.explain {
+        let guarded = guarded_paths(&args);
+        let hook = Hook::new(
+            server.model(),
+            server.classifier(),
+            args.state.as_deref(),
+            protected_paths(&args),
+        )
+        .with_guarded(guarded.0, guarded.1)
+        .for_constitution(&veritas_engine::constitution_version(&constitution));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&hook.explain(command, &cwd)).unwrap_or_default()
+        );
+        return ExitCode::SUCCESS;
     }
     if let Some(event) = args.hook {
         return run_hook(event, &server, &args, &constitution);

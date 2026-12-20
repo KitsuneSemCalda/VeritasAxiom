@@ -13,12 +13,15 @@ veritas-calc.workspace = true
 veritas-classify.workspace = true
 veritas-constitution.workspace = true
 veritas-infer.workspace = true
+veritas-knowledge.workspace = true
+veritas-library.workspace = true
 veritas-proof.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+getrandom.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 

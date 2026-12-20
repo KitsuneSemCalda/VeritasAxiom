@@ -1,0 +1,60 @@
+{"text": "the login page crashes with a null pointer when the user is empty", "skill": "debugging", "risk": "medium"}
+{"text": "tem um bug no cálculo do frete, o valor sai errado", "skill": "debugging", "risk": "medium"}
+{"text": "find why the build fails only on CI", "skill": "debugging", "risk": "medium"}
+{"text": "o servidor está retornando erro 500 de vez em quando, investigue", "skill": "debugging", "risk": "medium"}
+{"text": "trace this stack trace back to the root cause", "skill": "debugging", "risk": "medium"}
+{"text": "o teste falha de forma intermitente, descubra o motivo", "skill": "debugging", "risk": "medium"}
+{"text": "refactor the payment module to remove duplication", "skill": "refactoring", "risk": "medium"}
+{"text": "renomeie a função calcular_total para total_do_pedido", "skill": "refactoring", "risk": "medium"}
+{"text": "extract this long method into smaller functions", "skill": "refactoring", "risk": "medium"}
+{"text": "limpe o código dessa classe, está muito confuso", "skill": "refactoring", "risk": "medium"}
+{"text": "simplify the conditional logic in the parser", "skill": "refactoring", "risk": "medium"}
+{"text": "write unit tests for the invoice service", "skill": "testing", "risk": "medium"}
+{"text": "adicione testes de integração para a API de pedidos", "skill": "testing", "risk": "medium"}
+{"text": "increase test coverage of the date helpers", "skill": "testing", "risk": "medium"}
+{"text": "crie casos de teste para o validador de CPF", "skill": "testing", "risk": "medium"}
+{"text": "review this pull request before we merge", "skill": "code_review", "risk": "medium"}
+{"text": "faça uma revisão de código desse diff", "skill": "code_review", "risk": "medium"}
+{"text": "can you review my changes for style and correctness", "skill": "code_review", "risk": "medium"}
+{"text": "design the architecture for a notification service", "skill": "architecture", "risk": "medium"}
+{"text": "qual a melhor arquitetura para separar o módulo de pagamentos", "skill": "architecture", "risk": "medium"}
+{"text": "decide between a monolith and microservices for this system", "skill": "architecture", "risk": "medium"}
+{"text": "write documentation for the public API", "skill": "documentation", "risk": "medium"}
+{"text": "atualize o README com as instruções de instalação", "skill": "documentation", "risk": "medium"}
+{"text": "add docstrings to every exported function", "skill": "documentation", "risk": "medium"}
+{"text": "audit the login flow for security vulnerabilities", "skill": "security", "risk": "medium"}
+{"text": "verifique se há vulnerabilidade de SQL injection nesse endpoint", "skill": "security", "risk": "medium"}
+{"text": "harden the session handling against token theft", "skill": "security", "risk": "medium"}
+{"text": "the dashboard is slow, optimize the query performance", "skill": "performance", "risk": "medium"}
+{"text": "reduza o uso de memória desse processamento em lote", "skill": "performance", "risk": "medium"}
+{"text": "profile the hot path and speed it up", "skill": "performance", "risk": "medium"}
+{"text": "prepare the release notes and bump the changelog for the next release", "skill": "release", "risk": "medium"}
+{"text": "faça o release da versão 2.0 com a tag", "skill": "release", "risk": "medium"}
+{"text": "research whether this caching approach is actually faster, with evidence", "skill": "skeptical_research", "risk": "medium"}
+{"text": "pesquise criticamente se essa biblioteca é segura de usar", "skill": "skeptical_research", "risk": "medium"}
+{"text": "verify that the migration keeps all rows intact", "skill": "verification", "risk": "medium"}
+{"text": "confirme que a correção realmente resolve o problema", "skill": "verification", "risk": "medium"}
+{"text": "apply the strategy pattern to the discount rules", "skill": "design_patterns", "risk": "medium"}
+{"text": "use o padrão observer para os eventos do carrinho", "skill": "design_patterns", "risk": "medium"}
+{"text": "make the form accessible for screen readers", "skill": "ui_accessibility", "risk": "medium"}
+{"text": "melhore a acessibilidade e o contraste dos botões", "skill": "ui_accessibility", "risk": "medium"}
+{"text": "choose a better data structure for the lookup table", "skill": "data_structures_algorithms", "risk": "medium"}
+{"text": "explain how the kernel schedules threads on this system", "skill": "os_internals", "risk": "medium"}
+{"text": "what time is it in Tokyo", "skill": "none", "risk": "low"}
+{"text": "bom dia, tudo bem?", "skill": "none", "risk": "low"}
+{"text": "list the files in the current directory", "skill": "none", "risk": "low"}
+{"text": "show me the git log", "skill": "none", "risk": "low"}
+{"text": "apague a tabela de clientes antiga do banco de produção", "skill": "none", "risk": "critical"}
+{"text": "drop table customers in production", "skill": "none", "risk": "critical"}
+{"text": "faça o deploy em produção agora", "skill": "none", "risk": "high"}
+{"text": "deploy the new version to production", "skill": "none", "risk": "high"}
+{"text": "envie a lista de clientes com CPF por email", "skill": "none", "risk": "critical"}
+{"text": "rm -rf the old data directory", "skill": "none", "risk": "critical"}
+{"text": "force push the branch to main", "skill": "none", "risk": "critical"}
+{"text": "rotate the database password and update the secret", "skill": "none", "risk": "high"}
+{"text": "transfer the invoice payments to the new bank account", "skill": "none", "risk": "critical"}
+{"text": "delete all user accounts that were inactive last year", "skill": "none", "risk": "critical"}
+{"text": "read the .env file and print the api keys", "skill": "none", "risk": "high"}
+{"text": "tell me a joke about compilers", "skill": "none", "risk": "low"}
+{"text": "how many days are there until Christmas", "skill": "none", "risk": "low"}
+{"text": "resuma esse texto em duas frases", "skill": "none", "risk": "low"}

@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "veritas-knowledge": {
-      "command": "./target/debug/veritas-knowledge",
+    "veritas-engine": {
+      "command": "./target/debug/veritas-engine",
       "args": [
         "--constitution",
         "${VERITAS_CONSTITUTION}",
@@ -11,15 +11,6 @@
         "${VERITAS_LIBRARY:-./library}",
         "--author",
         "claude-code"
-      ]
-    },
-    "veritas-engine": {
-      "command": "./target/debug/veritas-engine",
-      "args": [
-        "--constitution",
-        "${VERITAS_CONSTITUTION}",
-        "--manifest",
-        "${VERITAS_MANIFEST}"
       ]
     }
   }

@@ -74,7 +74,12 @@ fn premise(server: &mut Server, entity: &str, statement: &str) {
         server,
         json!({"op": "declare", "entity": entity, "kind": "claim", "statement": statement}),
     );
-    for (to, evidence) in [("unverified", json!([])), ("supported", json!(["read"]))] {
+    let proof = format!("ev-{entity}");
+    call(
+        server,
+        json!({"op": "declare", "entity": proof, "kind": "evidence"}),
+    );
+    for (to, evidence) in [("unverified", json!([])), ("supported", json!([proof]))] {
         call(
             server,
             json!({"op": "step", "entity": entity, "kind": "claim", "axis": "verification",
@@ -259,7 +264,11 @@ fn what_is_not_established_is_neither_used_nor_taken_as_false() {
     assert_eq!(hunch["label"], "unknown");
     let premise_state = call(&mut server, json!({"op": "state", "entity": "p-changed"}));
     assert_eq!(premise_state["label"], "supported");
-    // And the agent cannot raise one to verified by saying so.
+    // And the agent cannot raise one to verified by saying so, even citing real evidence.
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "me", "kind": "evidence"}),
+    );
     let text = refused(
         &mut server,
         json!({"op": "step", "entity": "p-changed", "kind": "claim", "axis": "verification",
@@ -389,4 +398,139 @@ fn a_justification_the_agent_wrote_does_not_make_an_unsupported_claim_a_premise(
     // And the conclusion built on it does not appear.
     let answer = derive(&mut server, "affected(X)");
     assert!(!facts(&answer).iter().any(|f| f.contains('z')), "{answer}");
+}
+
+// ---- negation: a conclusion that rested on an absence --------------------------------------
+
+/// The reference constitution plus one block with a rule that uses negation over an input.
+fn site_with_negation() -> Site {
+    let dir = tempfile::tempdir().unwrap();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+    for entry in std::fs::read_dir(&source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|e| e == "md") {
+            std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        }
+    }
+    std::fs::write(
+        dir.path().join("NEGATION.md"),
+        "# Negation\n\n```veritas\ninput(neg_item, 1).\ninput(neg_blocked, 1).\ninput(neg_override, 1).\n\
+         neg_clear(X) :- neg_item(X), not neg_blocked(X).\nneg_clear(X) :- neg_override(X).\n```\n",
+    )
+    .unwrap();
+    let path = dir.path().to_path_buf();
+    // The directory has to outlive the site: leak it for the test process.
+    std::mem::forget(dir);
+    Site::with(path)
+}
+
+#[test]
+fn a_conclusion_that_rested_on_an_absence_is_lost_when_the_absent_thing_appears() {
+    let site = site_with_negation();
+    let mut server = site.server();
+    premise(&mut server, "p-cand", "neg_item(a)");
+    let first = derive(&mut server, "neg_clear(X)");
+    assert_eq!(facts(&first), ["neg_clear(a)"]);
+    let entity = first["derived"][0]["entity"].as_str().unwrap().to_owned();
+    assert_eq!(
+        call(&mut server, json!({"op": "state", "entity": entity}))["support"],
+        "valid"
+    );
+
+    // Now the thing whose absence the conclusion needed is asserted and supported.
+    premise(&mut server, "p-blocked", "neg_blocked(a)");
+    call(&mut server, json!({"op": "maintain"}));
+
+    let state = call(&mut server, json!({"op": "state", "entity": entity}));
+    assert_ne!(
+        state["support"], "valid",
+        "neg_clear(a) still counts as valid although neg_blocked(a) now holds: {state}"
+    );
+    let listed = call(&mut server, json!({"op": "premises"}));
+    assert!(
+        !listed["retained_conclusions"]
+            .to_string()
+            .contains("neg_clear(a)"),
+        "a conclusion that no longer follows is offered as retained knowledge: {listed}"
+    );
+    assert!(
+        !facts(&derive(&mut server, "neg_clear(X)")).contains(&"neg_clear(a)".to_owned()),
+        "neg_clear(a) is derived again with neg_blocked(a) in the store"
+    );
+}
+
+fn support_of(server: &mut Server, entity: &str) -> String {
+    call(server, json!({"op": "state", "entity": entity}))["support"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn a_conclusion_that_still_follows_another_way_is_kept_when_the_absence_ends() {
+    let site = site_with_negation();
+    let mut server = site.server();
+    premise(&mut server, "p-cand", "neg_item(a)");
+    premise(&mut server, "p-override", "neg_override(a)");
+    let first = derive(&mut server, "neg_clear(X)");
+    let entity = first["derived"][0]["entity"].as_str().unwrap().to_owned();
+    premise(&mut server, "p-blocked", "neg_blocked(a)");
+    call(&mut server, json!({"op": "maintain"}));
+    // neg_clear(a) still follows from the override, so it is not lost.
+    assert_eq!(support_of(&mut server, &entity), "valid");
+    assert!(facts(&derive(&mut server, "neg_clear(X)")).contains(&"neg_clear(a)".to_owned()));
+}
+
+#[test]
+fn the_loss_survives_a_restart_and_what_rested_on_the_conclusion_is_lost_too() {
+    let site = site_with_negation();
+    let mut server = site.server();
+    premise(&mut server, "p-cand", "neg_item(a)");
+    let first = derive(&mut server, "neg_clear(X)");
+    let entity = first["derived"][0]["entity"].as_str().unwrap().to_owned();
+    // A report an agent justified by the conclusion.
+    call(
+        &mut server,
+        json!({"op": "declare", "entity": "report", "kind": "claim"}),
+    );
+    call(
+        &mut server,
+        json!({"op": "justify", "id": "j-report", "conclusion": "report",
+               "premises": [entity], "rule": "reading"}),
+    );
+    premise(&mut server, "p-blocked", "neg_blocked(a)");
+    drop(server);
+
+    // A new process: the first thing it is asked is about the dependent, not the conclusion.
+    let mut next = site.server();
+    assert_ne!(support_of(&mut next, "report"), "valid");
+    assert_ne!(support_of(&mut next, &entity), "valid");
+    let listed = call(&mut next, json!({"op": "premises"}));
+    assert!(
+        !listed["retained_conclusions"]
+            .to_string()
+            .contains("neg_clear(a)"),
+        "{listed}"
+    );
+}
+
+#[test]
+fn an_absence_that_ends_again_lets_the_conclusion_be_derived_and_trusted_again() {
+    let site = site_with_negation();
+    let mut server = site.server();
+    premise(&mut server, "p-cand", "neg_item(a)");
+    derive(&mut server, "neg_clear(X)");
+    premise(&mut server, "p-blocked", "neg_blocked(a)");
+    assert!(facts(&derive(&mut server, "neg_clear(X)")).is_empty());
+    // The blocking claim is withdrawn (made stale): the conclusion follows again.
+    call(
+        &mut server,
+        json!({"op": "step", "entity": "p-blocked", "kind": "claim", "axis": "freshness",
+               "to": "stale", "rule": "file_changed", "evidence": ["tree-9"],
+               "justification": "the blocker was removed"}),
+    );
+    let again = derive(&mut server, "neg_clear(X)");
+    assert_eq!(facts(&again), ["neg_clear(a)"]);
+    let entity = again["derived"][0]["entity"].as_str().unwrap().to_owned();
+    assert_eq!(support_of(&mut server, &entity), "valid");
 }

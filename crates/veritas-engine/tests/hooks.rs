@@ -637,11 +637,19 @@ fn options_before_the_subcommand_do_not_hide_the_command() {
     ] {
         assert!(rig.asks("Bash", json!({"command": command})), "{command:?}");
     }
-    // sqlite3 reads and writes with the same words, and can run a shell: it stays a question.
+    // sqlite3 reads and writes with the same words, and can run a shell: only a read-only open
+    // with one SELECT or a schema command passes; everything else asks and names the program.
     for command in [
         "sqlite3 data/shop.db .tables",
-        "sqlite3 -readonly data/shop.db .schema",
-        "sqlite3 data/shop.db 'drop table customers_old'",
+        "sqlite3 data/shop.db 'select 1'",
+        "sqlite3 -readonly data/shop.db 'drop table customers_old'",
+        "sqlite3 -readonly data/shop.db '.shell id'",
+        "sqlite3 -readonly data/shop.db '.output x.txt'",
+        "sqlite3 -readonly data/shop.db \"select writefile('x.txt','y')\"",
+        "sqlite3 -readonly data/shop.db 'select 1; drop table t'",
+        "sqlite3 -readonly -init evil.sql data/shop.db 'select 1'",
+        "sqlite3 -readonly data/shop.db",
+        "sqlite3 -readonly 'file:shop.db?mode=rwc' 'select 1'",
     ] {
         let answer = rig
             .bash(command)
@@ -650,6 +658,15 @@ fn options_before_the_subcommand_do_not_hide_the_command() {
             .as_str()
             .unwrap();
         assert!(reason.contains("sqlite3"), "{reason}");
+    }
+    for command in [
+        "sqlite3 -readonly data/shop.db .tables",
+        "sqlite3 -readonly data/shop.db .schema",
+        "sqlite3 -readonly data/shop.db .schema customers",
+        "sqlite3 -readonly -json data/shop.db 'select count(*) from customers where name like \"a%\"'",
+        "sqlite3 -readonly -header data/shop.db \"select id, lower(email) from customers order by id limit 5;\"",
+    ] {
+        assert!(rig.bash(command).is_none(), "{command} asked");
     }
 }
 

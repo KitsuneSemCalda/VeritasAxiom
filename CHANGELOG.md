@@ -1,5 +1,95 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `--scan`, `--inspect <program>` and `--capabilities`: discover the programs on the `PATH` and what
+  they say about themselves. A program is run, for its `--help`, only in a bubblewrap sandbox with no
+  network, no home directory and limits on time and output, and not at all where there is none; the
+  registry is information and grants nothing. See `docs/design/capability-discovery.md`.
+- The hook's question about a command the lists do not cover now says what is known about the
+  program: its profile (structured and checked, never the program's own sentences), a note that the
+  profile is of another file, or that there is none. It changes no decision.
+- `--promotions`: the command shapes the hook was asked about at least three times, as candidates for
+  the operator to add to `COMMANDS.md`. Only the shape is counted (program, a profiled subcommand,
+  flag names): arguments and values are never stored. Nothing is added to the constitution.
+- `--explain <command line>`: why a command would be passed, asked about or denied (classes, the
+  rule's outcome for each, checks owed, what is known about its programs). Runs nothing, records
+  nothing, and gives the hook's own answer from the same code path.
+- `--refresh`: read again, in the sandbox, the profiles whose program changed. It never profiles a
+  program that has none, keeps the old profile when a new one cannot be had, and reads at most 25 a
+  run.
+- Program profiles as epistemic entities: `prof:<program>:<digest>` evidence (what the file printed,
+  observed by the server, `verified`) and a `cap:<program>` claim (it does what its help says, never
+  above `supported`). Both go stale when the file changes. Recorded by `--inspect` and `--refresh`
+  with `--epistemic`, or by the `profiles` operation of the `knowledge` tool when a server holds the
+  ledger; an agent cannot declare those names.
+- A record of decisions (`decisions.jsonl` in the state directory): every hook decision and every
+  `decide`, as the shape of the command, the action classes, the outcome of each and the checks
+  owed. Arguments, values, paths, request text, the working directory and the session id are never
+  kept. It is read by nobody that decides. See `docs/design/observatory.md`.
+- `--observatory [--port <n>]`: a read-only local page over the ledger, the record of decisions, the
+  program profiles and the promotion candidates. Loopback only, a random token in the address,
+  `Host`/`Origin`/`Sec-Fetch-Site` checks, `GET` only, no inline script, bounded connections and
+  lists. It reads the ledger without its lock and changes nothing. Adds `getrandom` as a direct
+  dependency (already in the lockfile).
+- Decisions record the ledger entities they consulted (`consulted`: `obs:` evidence the hooks saw,
+  `cap:`/`prof:` profiles of the programs asked about), and the Observatory links each decision to
+  the entities that still exist and lists, on an entity, the decisions that consulted it.
+- The hook asks before a write to what decides whether it runs: the settings files that name hooks
+  (`.claude/settings*.json`, `.codex/hooks.json`) in any project and the user's, the ai-memory hook
+  scripts, the installed engine, and the manifest's directory (class `modify_guard`, unknown to the
+  constitution, so a person decides). Found by testing the hooks next to ai-memory's, where they
+  could be rewritten without a question. See `docs/maturity/ai-memory-compatibility.md`.
+
+- `knowledge` operations by intent: `assert`, `support`, `challenge` and `explain`. They are built on
+  the existing operations and keep every guard of them; each answers with the result, why, the
+  evidence used, what was affected, what it does not establish, what is owed and what to do next.
+  `assert` states only claims and hypotheses; `support` checks all the evidence before it records
+  anything; an agent still never reaches `verified`.
+- `knowledge state` returns `evidence_links`: each evidence cited toward support, its origin and
+  whether the server checked it or only the agent declared it.
+- `decide` takes an optional `question`; research counts only for the question it was recorded for.
+- `veritas-engine` is now the one MCP server: it also serves `constitution_get` and, with
+  `--library <dir> [--author <name>]`, `library_query`, `skill_get` and `library_write` (the library
+  tools answer "start the server with --library" without it). `veritas-knowledge` still works alone.
+  The committed `.mcp.json` registers only `veritas-engine`. `--print-config` includes `--library`.
+- `veritas-engine --print-config` prints the Claude Code hooks (`settings.json`) and the MCP entry
+  (`.mcp.json`) for a constitution that loads; `--apply <settings.json>` merges the four hooks into
+  that file, keeping other tools' hooks and settings, replacing only its own earlier entries, and
+  leaving the previous file as `<file>.bak`.
+- `sqlite3` is read-only for the hook when it opens with `-readonly` and runs one `SELECT` of listed
+  words and functions or a schema dot-command (`.tables`, `.schema`, ...). `writefile()`,
+  `.shell`, `.output`, `ATTACH`, `PRAGMA` and a second statement still ask. Checked against the real
+  `sqlite3` (an accepted line leaves no file) and by a seeded-defect run that allows `writefile`.
+- `eval/classifier-examples.jsonl`: 60 labeled requests for `--eval`. The keyword classifier does
+  not pass it (see `docs/design/evaluation.md`).
+
+### Changed
+- Hook, Windows: a Git Bash (`/c/Users/x`) or Cygwin (`/cygdrive/c/x`) path is read as the drive
+  path it names before it is compared with the constitution and manifest. Unit-tested for the
+  translation; not run on Windows.
+
+### Fixed
+
+- A calculation supports only the claim that states what it computed (`calc("function", "args",
+  "result")`), and an observation only the claim `observed("check")`; neither can support a claim
+  about something else.
+- A justification can no longer pass as the engine's by naming its rule: the origin is a field the
+  server sets. A cited evidence must be declared, an axiom an agent declared is not a premise, and an
+  agent's conflict no longer contradicts what the server computed or observed. Stores written before
+  this need `derive` run again. See `docs/maturity/semantic-audit.md`.
+- Hook: a write reached through `cd dir && ...` (a relative path under the new directory), a
+  `$VAR`/`$PWD`/`~` path, or a write after a `cd` the hook cannot resolve (`cd`, `cd -`, `cd $X`)
+  was not compared with the protected constitution and manifest paths. Each is now read under the
+  starting directory and the one `cd` led to, and an expanded write target asks.
+- `veritas-infer`: the step budget did not bound memory. A three-way join over 100 facts per
+  predicate held 1.19 GB at the default budget before stopping (2.3 s); a join now also stops with
+  `BudgetExceeded` past `max_steps / 8` partial bindings (at least 1 024): 162 MB and 0.25 s in the
+  same case. A join with a wide intermediate result that fit the step budget but not this cap now
+  fails; raise `max_steps`.
+
 ## 0.1.1
 
 **Versioning policy.** Before 1.0 this project numbers every release as a patch, including

@@ -115,6 +115,7 @@ pub(crate) fn accepts(program: &str, args: &[&str]) -> bool {
         "sed" => &SED,
         "rg" => &RG,
         "tree" => &TREE,
+        "sqlite3" => return sqlite::accepts(args),
         _ => return true,
     };
     let Some(operands) = operands(spec, args) else {
@@ -200,6 +201,8 @@ fn sed_script(script: &str) -> bool {
             && plain(replacement)
             && flags.chars().all(|c| matches!(c, 'g' | 'I' | 'i')))
 }
+
+mod sqlite;
 
 #[cfg(test)]
 mod tests;

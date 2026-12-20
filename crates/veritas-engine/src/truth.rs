@@ -36,6 +36,11 @@ pub struct Justification {
     pub premises: Vec<String>,
     /// The rule or procedure that connects them.
     pub rule: String,
+    /// Made by the Datalog engine's own `derive`, which is the only caller that sets it. The
+    /// `justify` operation an agent calls always makes it false, whatever `rule` says: a rule name
+    /// is text the agent writes and cannot be what decides who produced a justification.
+    #[serde(default)]
+    pub engine: bool,
 }
 
 /// Two entities that cannot both stand.
@@ -426,7 +431,14 @@ impl Graph {
             }
             for id in &report.open_conflicts {
                 if let Some(c) = self.conflicts.iter().find(|c| &c.id == id) {
-                    for side in [&c.a, &c.b] {
+                    // A conflict is an incompatibility to investigate, not a way to knock out
+                    // what the server itself computed or observed: when exactly one side is the
+                    // server's, the other side is the one put in question.
+                    let protected = (server_made(ledger, &c.a), server_made(ledger, &c.b));
+                    for (side, safe) in [(&c.a, protected.0), (&c.b, protected.1)] {
+                        if safe && !(protected.0 && protected.1) {
+                            continue;
+                        }
                         requests.push(self.request(
                             side,
                             "standing",
@@ -467,4 +479,18 @@ impl Graph {
             justification: why.to_owned(),
         }
     }
+}
+
+/// Whether the server itself recorded this entity's support: a calculation it ran, a run the hooks
+/// saw, or what the operator attested. What an agent declared or the engine derived from agent
+/// premises is not.
+fn server_made(ledger: &Ledger, entity: &str) -> bool {
+    ledger.history(entity).any(|r| {
+        r.request.axis == "verification"
+            && match r.request.origin.as_str() {
+                "observed" | "human" => true,
+                "computed" => r.request.rule == "veritas_calc",
+                _ => false,
+            }
+    })
 }

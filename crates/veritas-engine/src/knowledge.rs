@@ -21,7 +21,8 @@ const LIST_SHOWN: usize = 100;
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct KnowledgeArgs {
     /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict`, `maintain`,
-    /// `premises`, `derive`, `observe` or `calculate`.
+    /// `premises`, `derive`, `observe`, `calculate`, or by intent `assert`, `support`, `challenge`
+    /// and `explain`.
     pub op: String,
     /// The entity, for `state`, `what_if`, `step` and `declare`.
     #[serde(default)]
@@ -80,13 +81,17 @@ pub struct KnowledgeArgs {
     pub query: Option<String>,
 }
 
-fn need<'a>(value: &'a Option<String>, name: &str, op: &str) -> Result<&'a str, McpError> {
+pub(crate) fn need<'a>(
+    value: &'a Option<String>,
+    name: &str,
+    op: &str,
+) -> Result<&'a str, McpError> {
     value
         .as_deref()
         .ok_or_else(|| McpError::invalid_params(format!("`{op}` needs `{name}`"), None))
 }
 
-fn refuse(message: impl Into<String>) -> McpError {
+pub(crate) fn refuse(message: impl Into<String>) -> McpError {
     McpError::invalid_params(message.into(), None)
 }
 
@@ -106,7 +111,48 @@ impl EngineServer {
         })
     }
 
-    pub(crate) fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
+    /// Reaching `supported` or `verified` on the verification axis needs evidence that exists:
+    /// every cited name must be a declared entity of kind evidence (the server declares the `obs:`
+    /// and `calc:` ones itself). Other transitions keep citing free text, since there the evidence
+    /// only names what changed. Without this an agent reaches `supported` on a name nobody
+    /// recorded.
+    fn evidence_exists(store: &Store, request: &Request) -> Result<(), McpError> {
+        if request.axis != "verification"
+            || !matches!(request.to.as_str(), "supported" | "verified")
+        {
+            return Ok(());
+        }
+        for id in &request.evidence {
+            match store.graph.kind_of(id) {
+                Some("evidence") => {}
+                Some(kind) => {
+                    return Err(refuse(format!(
+                        "`{id}` is a {kind}, not evidence: only evidence supports a claim"
+                    )));
+                }
+                None => {
+                    return Err(refuse(format!(
+                        "evidence `{id}` was never declared: declare it (kind evidence) first"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Run one `knowledge` operation in process, with the same guards as the MCP tool, which calls
+    /// this. It is public for the fuzz target, which drives it without a protocol in between.
+    ///
+    /// # Errors
+    /// The refusal or protocol error of the operation; a refused operation changes nothing.
+    pub fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
+        // The intent operations are made of the ones below and call back into this function.
+        if matches!(
+            args.op.as_str(),
+            "assert" | "support" | "challenge" | "explain"
+        ) {
+            return self.intent(args);
+        }
         let model = self.model();
         let mut store = self
             .store
@@ -114,6 +160,10 @@ impl EngineServer {
             .map_err(|_| McpError::internal_error("the epistemic store is poisoned", None))?;
         let persisted = store.is_persisted();
         let op = args.op.as_str();
+        // Nothing that reports what is valid may report a conclusion the rules no longer give.
+        if matches!(op, "state" | "owed" | "maintain" | "premises" | "derive") {
+            crate::derive::revalidate(model, &mut store).map_err(refuse)?;
+        }
         match op {
             "state" => {
                 let entity = need(&args.entity, "entity", op)?;
@@ -152,6 +202,7 @@ impl EngineServer {
             }
             "step" => {
                 let request = Self::step_request(args, op)?;
+                Self::evidence_exists(&store, &request)?;
                 let version = store.version.clone();
                 let mut recorded = None;
                 store
@@ -175,10 +226,15 @@ impl EngineServer {
                     return Err(refuse(format!("{kind} is not a kind")));
                 }
                 // `obs:` and `calc:` names are the server's own: such evidence is only what it recorded.
-                if entity.starts_with("obs:") || entity.starts_with("calc:") {
+                if entity.starts_with("obs:")
+                    || entity.starts_with("calc:")
+                    || crate::profiles::RESERVED
+                        .iter()
+                        .any(|p| entity.starts_with(p))
+                {
                     return Err(refuse(
-                        "names starting with `obs:` or `calc:` are recorded by `observe` and \
-                         `calculate`, not declared",
+                        "names starting with `obs:`, `calc:`, `prof:` or `cap:` are recorded by \
+                         `observe`, `calculate` and `profiles`, not declared",
                     ));
                 }
                 let statement = args.statement.as_deref();
@@ -199,6 +255,7 @@ impl EngineServer {
                     conclusion: need(&args.conclusion, "conclusion", op)?.to_owned(),
                     premises: args.premises.clone(),
                     rule: need(&args.rule, "rule", op)?.to_owned(),
+                    engine: false,
                 };
                 store.justify(j).map_err(refuse)?;
                 Ok(json!({"justified": args.conclusion, "persisted": persisted}))
@@ -238,8 +295,9 @@ impl EngineServer {
             }
             "observe" => self.observe_check(args, &mut store),
             "calculate" => self.calculate_claim(args, &mut store),
+            "profiles" => self.sync_profiles(&mut store),
             other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe or calculate"
+                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe, calculate, profiles, assert, support, challenge or explain"
             ))),
         }
     }
@@ -357,6 +415,21 @@ impl EngineServer {
         if store.graph.kind_of(claim) != Some("claim") {
             return Err(refuse(format!("{claim} is not a declared claim")));
         }
+        // What the hooks saw is that this check passed, here, on this tree. It supports the claim
+        // that says exactly that; a passing run is no evidence for a broader property of the
+        // software, so any other claim is refused instead of resting on it.
+        let proposition = format!("observed(\"{check}\")");
+        if store.graph.statement_of(claim) != Some(proposition.as_str()) {
+            return Err(refuse(format!(
+                "an observation supports only the claim that states what was observed: declare \
+                 the claim with the statement `{proposition}`; {claim} states {} (nothing was \
+                 recorded)",
+                store
+                    .graph
+                    .statement_of(claim)
+                    .map_or("nothing".to_owned(), |t| format!("`{t}`"))
+            )));
+        }
         let tree = crate::evidence::tree_fingerprint(&context.cwd)
             .map_or_else(|| "untracked".to_owned(), |t| t[..12].to_owned());
         let observation = format!("obs:{check}:{tree}");
@@ -430,6 +503,7 @@ impl EngineServer {
                         conclusion: claim.to_owned(),
                         premises: vec![observation.clone()],
                         rule: "hook_observation".to_owned(),
+                        engine: false,
                     },
                 )?;
                 let graph = s.graph.clone();
@@ -462,6 +536,27 @@ impl EngineServer {
 }
 
 impl EngineServer {
+    /// `profiles`: take the program profiles the operator stored (`--inspect`, `--refresh`) into the
+    /// ledger. The call carries nothing: the server reads its own state directory and the
+    /// programs on its own `PATH`, so an agent cannot name what is recorded or what it says.
+    fn sync_profiles(&self, store: &mut Store) -> Result<Json, McpError> {
+        let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) else {
+            return Err(refuse(
+                "this server has no state directory, so it has no profiles to read",
+            ));
+        };
+        let registry = crate::capability::Registry::open(dir).map_err(refuse)?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let done = crate::profiles::sync(self.model(), store, &registry, &path).map_err(refuse)?;
+        Ok(json!({
+            "recorded": done.recorded,
+            "stale": done.stale,
+            "skipped": done.skipped,
+            "persisted": store.is_persisted(),
+            "note": "evidence is what the program printed, seen by the server; the claim that it does what it says stays unchecked",
+        }))
+    }
+
     /// `calculate`: a claim that a calculation has a given result. The server runs the (pure,
     /// deterministic) `veritas-calc` function itself; if it gets what the claim says, the
     /// computation is recorded as `calc:<hash>` evidence with origin `computed` and the claim is
@@ -485,6 +580,21 @@ impl EngineServer {
             return Err(refuse(format!(
                 "the calculation gives {got:?}, not {:?}: nothing was recorded",
                 args.expect
+            )));
+        }
+        // A calculation proves one mathematical proposition: that this function of these arguments
+        // gives this result. It supports the claim that states exactly that and no other; an
+        // authentic calculation says nothing about a claim on some other subject.
+        let proposition = calculation_proposition(function, &args.calc_args, &got)?;
+        if store.graph.statement_of(claim) != Some(proposition.as_str()) {
+            return Err(refuse(format!(
+                "a calculation supports only the claim that states what it computed: declare the \
+                 claim with the statement `{proposition}`; {claim} states {} (nothing was \
+                 recorded)",
+                store
+                    .graph
+                    .statement_of(claim)
+                    .map_or("nothing".to_owned(), |t| format!("`{t}`"))
             )));
         }
         let model = self.model();
@@ -542,6 +652,7 @@ impl EngineServer {
                         conclusion: claim.to_owned(),
                         premises: vec![calculation.clone()],
                         rule: "veritas_calc".to_owned(),
+                        engine: false,
                     },
                 )?;
                 Ok(())
@@ -557,7 +668,7 @@ impl EngineServer {
     }
 }
 
-fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Json {
+pub(crate) fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Json {
     let support = match store.graph.support(model, &store.ledger, entity) {
         Support::Unknown => "unknown",
         Support::Valid => "valid",
@@ -587,7 +698,34 @@ fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Jso
         .iter()
         .filter(|c| c.a == entity || c.b == entity)
         .collect();
+    // Each evidence cited on the way to `supported` or `verified`, with who made the link. The
+    // server checked its relevance only when it computed or observed the evidence itself; what an
+    // agent cited is a declared association and stays labelled so.
+    let evidence_links: Vec<Json> = store
+        .ledger
+        .history(entity)
+        .filter(|r| {
+            r.request.axis == "verification"
+                && matches!(r.request.to.as_str(), "supported" | "verified")
+        })
+        .flat_map(|r| {
+            r.request.evidence.iter().map(|id| {
+                let checked = r.request.origin != "agent_declared";
+                json!({
+                    "evidence": id,
+                    "seq": r.seq,
+                    "origin": r.request.origin,
+                    "relevance": if checked {
+                        "checked by the server"
+                    } else {
+                        "declared by the agent, not checked"
+                    },
+                })
+            })
+        })
+        .collect();
     json!({
+        "evidence_links": evidence_links,
         "entity": entity,
         "kind": store.graph.kind_of(entity),
         "statement": store.graph.statement_of(entity),
@@ -605,4 +743,32 @@ fn entity_view(store: &Store, model: &veritas_infer::Model, entity: &str) -> Jso
         })).collect::<Vec<_>>(),
         "history_omitted": skip,
     })
+}
+
+/// The proposition a calculation proves, as one ground atom a claim can state:
+/// `calc("function", "arguments", "result")`. Text that would need escaping is refused, so one
+/// calculation has exactly one spelling.
+fn calculation_proposition(
+    function: &str,
+    arguments: &[String],
+    result: &[String],
+) -> Result<String, McpError> {
+    let quote = |text: String| {
+        if text
+            .chars()
+            .any(|c| c == '"' || c == '\\' || c.is_control())
+        {
+            Err(refuse(
+                "a calculation with quotes or control characters has no proposition",
+            ))
+        } else {
+            Ok(format!("\"{text}\""))
+        }
+    };
+    Ok(format!(
+        "calc({}, {}, {})",
+        quote(function.to_owned())?,
+        quote(arguments.join(" "))?,
+        quote(result.join(" "))?
+    ))
 }

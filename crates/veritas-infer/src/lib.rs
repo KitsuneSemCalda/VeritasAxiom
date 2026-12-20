@@ -142,7 +142,8 @@ pub enum InferError {
 /// Evaluation limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Candidate tuples examined, across all rules and iterations.
+    /// Candidate tuples examined, across all rules and iterations. It also caps the partial
+    /// bindings a single join keeps at `max_steps / 8` (at least 1024), which bounds its memory.
     pub max_steps: u64,
 }
 
@@ -152,6 +153,16 @@ impl Default for Limits {
             max_steps: 1_000_000,
         }
     }
+}
+
+/// Partial bindings one join may hold at once: an eighth of the step budget, but never fewer
+/// than this many, so a small budget still lets a small join finish.
+const MIN_BINDINGS: usize = 1_024;
+
+fn max_bindings(limits: Limits) -> usize {
+    usize::try_from(limits.max_steps / 8)
+        .unwrap_or(usize::MAX)
+        .max(MIN_BINDINGS)
 }
 
 /// A checked program.
@@ -592,6 +603,14 @@ impl Program {
                     let mut premises: Vec<(String, Tuple)> = premises.clone();
                     premises.push((literal.atom.pred.clone(), tuple.clone()));
                     next.push((extended, premises, absent.clone()));
+                    // Each partial binding keeps its premises until the rule finishes (about a
+                    // kilobyte measured), so the steps alone left the memory of a join with a
+                    // wide intermediate result at over a gigabyte. The same budget caps them.
+                    if next.len() > max_bindings(limits) {
+                        return Err(InferError::BudgetExceeded {
+                            steps: limits.max_steps,
+                        });
+                    }
                 }
                 if literal.negated && !any {
                     let mut absent = absent;

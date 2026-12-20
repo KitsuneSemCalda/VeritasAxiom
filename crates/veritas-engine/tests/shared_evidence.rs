@@ -492,14 +492,54 @@ fn declare_claim(server: &mut Server, name: &str) {
     );
 }
 
+fn declare_claim_stating(server: &mut Server, name: &str, statement: &str) {
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": name, "kind": "claim", "statement": statement}),
+    );
+}
+
+/// A passing run is an observation of that run: that the check passed on that working tree. It
+/// says nothing about thread safety, and it cannot be cited for it.
+#[test]
+fn a_passing_test_run_does_not_certify_a_broader_property() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "k9", store.path());
+    declare_claim_stating(&mut server, "thread-safe", "thread_safe(alg)");
+    declare_claim(&mut server, "no-statement");
+    site.ran("k9", &project, "cargo test");
+    for claim in ["thread-safe", "no-statement"] {
+        let refusal = knowledge_refused(
+            &mut server,
+            json!({"op": "observe", "entity": claim, "check": "tests_passed"}),
+        );
+        assert!(refusal.contains("observed(\"tests_passed\")"), "{refusal}");
+        let state = knowledge(&mut server, json!({"op": "state", "entity": claim}));
+        assert_eq!(state["verification"], "unknown", "{state}");
+    }
+    // The claim that states what was observed is supported.
+    declare_claim_stating(&mut server, "suite-passed", "observed(\"tests_passed\")");
+    knowledge(
+        &mut server,
+        json!({"op": "observe", "entity": "suite-passed", "check": "tests_passed"}),
+    );
+    let state = knowledge(
+        &mut server,
+        json!({"op": "state", "entity": "suite-passed"}),
+    );
+    assert_eq!(state["verification"], "supported", "{state}");
+}
+
 #[test]
 fn a_test_run_the_hooks_saw_becomes_observed_evidence_that_goes_stale_with_the_tree() {
     let site = site();
     let (_keep, project) = project();
     let store = tempfile::tempdir().unwrap();
     let mut server = site.server_with_store(&project, "k1", store.path());
-    declare_claim(&mut server, "works-a");
-    declare_claim(&mut server, "works-b");
+    declare_claim_stating(&mut server, "works-a", "observed(\"tests_passed\")");
+    declare_claim_stating(&mut server, "works-b", "observed(\"tests_passed\")");
 
     // Nothing was run: nothing can be observed, and the refusal says what to do.
     let refusal = knowledge_refused(
@@ -614,7 +654,7 @@ fn a_server_without_shared_evidence_cannot_observe_anything() {
         Some(&project),
         &[("CLAUDE_CODE_SESSION_ID", "k2")],
     );
-    declare_claim(&mut server, "c");
+    declare_claim_stating(&mut server, "c", "observed(\"tests_passed\")");
     site.ran("k2", &project, "cargo test");
     let refusal = knowledge_refused(
         &mut server,
@@ -631,7 +671,11 @@ fn a_calculation_the_server_reproduced_supports_a_claim_and_a_wrong_one_records_
     let (_keep, project) = project();
     let store = tempfile::tempdir().unwrap();
     let mut server = site.server_with_store(&project, "c1", store.path());
-    declare_claim(&mut server, "total-is-3.30");
+    declare_claim_stating(
+        &mut server,
+        "total-is-3.30",
+        "calc(\"decimal.add\", \"1.10 2.20\", \"3.30\")",
+    );
     declare_claim(&mut server, "total-is-9.99");
 
     // Wrong expectation: refused with the true result, nothing recorded, the claim untouched.
@@ -715,6 +759,11 @@ fn record_source(server: &mut Server, name: &str, where_from: &str) {
         server,
         json!({"op": "declare", "entity": name, "kind": "evidence"}),
     );
+    // The document the source was read from is evidence in its own right: citing it needs it declared.
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": "the-document", "kind": "evidence"}),
+    );
     for (to, evidence) in [("unverified", vec![]), ("supported", vec!["the-document"])] {
         knowledge(
             server,
@@ -723,6 +772,90 @@ fn record_source(server: &mut Server, name: &str, where_from: &str) {
                    "justification": where_from}),
         );
     }
+}
+
+/// A source that says which question it answers: its statement is `source_for("<question>")`.
+fn record_scoped_source(server: &mut Server, name: &str, question: &str) {
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": name, "kind": "evidence",
+               "statement": format!("source_for(\"{question}\")")}),
+    );
+    knowledge(
+        server,
+        json!({"op": "declare", "entity": format!("doc-{name}"), "kind": "evidence"}),
+    );
+    for (to, evidence) in [
+        ("unverified", vec![]),
+        ("supported", vec![format!("doc-{name}")]),
+    ] {
+        knowledge(
+            server,
+            json!({"op": "step", "entity": name, "kind": "evidence", "axis": "verification",
+                   "to": to, "rule": "research", "evidence": evidence,
+                   "justification": "the document, its version, the passage"}),
+        );
+    }
+}
+
+fn research_for(server: &mut Server, question: Option<&str>) -> Value {
+    let mut args = json!({"actions": ["implement_feature"]});
+    if let Some(q) = question {
+        args["question"] = json!(q);
+    }
+    let out = server.tool("decide", args);
+    assert!(out.is_ok(), "{}", out.text());
+    out.json()["evidence_context"]["research"].clone()
+}
+
+/// A question that could not have one spelling inside a statement is refused, not normalised.
+#[test]
+fn a_question_with_quotes_or_control_characters_is_refused() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "r8", store.path());
+    for question in ["a\"b", "a\\b", "a\nb", "", "  ", &"x".repeat(201)] {
+        let out = server.tool(
+            "decide",
+            json!({"actions": ["implement_feature"], "question": question}),
+        );
+        assert!(!out.is_ok(), "{question:?} was accepted: {}", out.text());
+    }
+}
+
+/// Research answers a question. Sources recorded for one question do not satisfy the obligation of
+/// another, and a source scoped to a question never counts for a request that names none.
+#[test]
+fn research_recorded_for_one_question_does_not_satisfy_another() {
+    let site = site();
+    let (_keep, project) = project();
+    let store = tempfile::tempdir().unwrap();
+    let mut server = site.server_with_store(&project, "r7", store.path());
+    record_scoped_source(&mut server, "src:a1", "feature-a");
+    record_scoped_source(&mut server, "src:a2", "feature-a");
+
+    let own = research_for(&mut server, Some("feature-a"));
+    assert_eq!(own["satisfied"], true, "{own}");
+    let other = research_for(&mut server, Some("feature-b"));
+    assert_eq!(other["satisfied"], false, "{other}");
+    assert!(
+        other["not_counted"].to_string().contains("feature-a"),
+        "{other}"
+    );
+    let none = research_for(&mut server, None);
+    assert_eq!(none["satisfied"], false, "{none}");
+
+    // Sources for the new question are what satisfy it, and the old ones stay on record.
+    record_scoped_source(&mut server, "src:b1", "feature-b");
+    record_scoped_source(&mut server, "src:b2", "feature-b");
+    let later = research_for(&mut server, Some("feature-b"));
+    assert_eq!(later["satisfied"], true, "{later}");
+    assert_eq!(
+        later["recorded_sources"].as_array().unwrap().len(),
+        2,
+        "{later}"
+    );
 }
 
 #[test]
@@ -821,7 +954,11 @@ fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spe
     );
 
     // 4. An independent oracle before the implementation: the calc engine, not the code under test.
-    declare_claim(&mut server, "latency-budget");
+    declare_claim_stating(
+        &mut server,
+        "latency-budget",
+        "calc(\"decimal.mul\", \"0.25 40\", \"10.00\")",
+    );
     knowledge(
         &mut server,
         json!({"op": "calculate", "entity": "latency-budget", "function": "decimal.mul",
@@ -831,7 +968,7 @@ fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spe
     std::fs::write(project.join("lib.rs"), "fn a() { /* implemented */ }").unwrap();
     site.edited("r1", &project);
     site.ran("r1", &project, "cargo test");
-    declare_claim(&mut server, "feature-works");
+    declare_claim_stating(&mut server, "feature-works", "observed(\"tests_passed\")");
     knowledge(
         &mut server,
         json!({"op": "observe", "entity": "feature-works", "check": "tests_passed"}),
@@ -870,4 +1007,71 @@ fn new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spe
         )["verification"],
         "supported"
     );
+}
+
+fn consulted_by(site: &Site, source: &str) -> Vec<Vec<String>> {
+    veritas_engine::decisions::read(&site.state, 100)
+        .into_iter()
+        .filter(|e| e.source == source)
+        .map(|e| e.consulted)
+        .collect()
+}
+
+/// What a decision rested on is written beside it, so the Observatory can link the two. The names
+/// come from what the hooks saw and from nothing the agent says.
+#[test]
+fn a_decision_records_the_observed_evidence_it_was_handed() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+
+    // Nothing observed yet: a decision consults nothing, and says so by recording nothing.
+    assert!(site.pre("s1", &project, "git push origin x").is_some());
+    let _ = decide(&mut server, json!({}));
+    assert!(
+        consulted_by(&site, "hook")
+            .iter()
+            .chain(&consulted_by(&site, "decide"))
+            .all(Vec::is_empty)
+    );
+
+    site.ran("s1", &project, "cargo test");
+    assert!(site.pre("s1", &project, "git push origin x").is_none());
+    let _ = decide(&mut server, json!({}));
+    let named = |list: &Vec<String>| {
+        list.len() == 1
+            && list[0].starts_with("obs:tests_passed:")
+            && list[0].len() == "obs:tests_passed:".len() + 12
+            && list[0]["obs:tests_passed:".len()..]
+                .chars()
+                .all(|c| c.is_ascii_hexdigit())
+    };
+    let hook = consulted_by(&site, "hook");
+    let over_mcp = consulted_by(&site, "decide");
+    assert!(named(hook.last().unwrap()), "{hook:?}");
+    assert!(named(over_mcp.last().unwrap()), "{over_mcp:?}");
+    // The hook and the server name the same observation: it is the tree that makes the entity.
+    assert_eq!(hook.last(), over_mcp.last());
+
+    // The run goes stale with the tree: the next decision is not handed it, so names nothing.
+    std::fs::write(project.join("lib.rs"), "fn b() {}").unwrap();
+    assert!(site.pre("s1", &project, "git push origin x").is_some());
+    assert!(consulted_by(&site, "hook").last().unwrap().is_empty());
+}
+
+#[test]
+fn what_the_agent_claims_never_becomes_a_consulted_entity() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    // A claim of evidence, a made-up observation name and a session the hooks never saw.
+    let _ = decide(
+        &mut server,
+        json!({"facts": [{"fact": "has_evidence(tests_passed)", "source": "obs:tests_passed:deadbeef0000"}]}),
+    );
+    let mut other = site.server(&project, Some("never-seen"));
+    let _ = decide(&mut other, json!({}));
+    for names in consulted_by(&site, "decide") {
+        assert!(names.is_empty(), "{names:?}");
+    }
 }

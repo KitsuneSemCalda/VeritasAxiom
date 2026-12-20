@@ -38,6 +38,7 @@ fn just(id: &str, conclusion: &str, premises: &[&str]) -> Justification {
         conclusion: conclusion.into(),
         premises: premises.iter().map(|p| (*p).into()).collect(),
         rule: "modus_ponens".into(),
+        engine: false,
     }
 }
 

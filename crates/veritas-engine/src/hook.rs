@@ -257,6 +257,22 @@ fn windows_spelling(word: &str) -> String {
     }
 }
 
+/// A Git Bash (`/c/Users/x`) or Cygwin (`/cygdrive/c/Users/x`) path as the drive path it names
+/// (`C:\Users\x`), so a write through the shell is compared with the constitution's real path.
+/// `None` for anything else, including `/c` alone with no drive letter followed by a separator.
+fn msys_drive(word: &str) -> Option<String> {
+    let rest = word
+        .strip_prefix("/cygdrive/")
+        .or_else(|| word.strip_prefix('/'))?;
+    let mut chars = rest.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    let tail = chars.as_str();
+    if !(tail.is_empty() || tail.starts_with('/')) {
+        return None;
+    }
+    Some(format!("{}:{}", drive.to_ascii_uppercase(), tail))
+}
+
 /// The directory a `cd` names, when it is one plain word the hook can resolve. `cd`, `cd -`,
 /// `cd $X`, `cd ~/x`, `popd` and anything with an option give `None`.
 fn cd_target(words: &[String]) -> Option<&str> {
@@ -335,7 +351,9 @@ impl<'a> Hook<'a> {
     /// kind of separator, so `..` means what it says. Elsewhere unchanged.
     fn plain(path: &Path) -> PathBuf {
         match path.to_str() {
-            Some(text) if cfg!(windows) => PathBuf::from(windows_spelling(text)),
+            Some(text) if cfg!(windows) => PathBuf::from(windows_spelling(
+                &msys_drive(text).unwrap_or_else(|| text.to_owned()),
+            )),
             _ => path.to_path_buf(),
         }
     }
@@ -1092,7 +1110,7 @@ impl Hook<'_> {
 
 #[cfg(test)]
 mod windows_tests {
-    use super::windows_spelling;
+    use super::{msys_drive, windows_spelling};
 
     #[test]
     fn verbatim_and_mixed_separators_become_the_plain_drive_path() {
@@ -1102,5 +1120,33 @@ mod windows_tests {
         // Not a drive path: the prefix is kept, so nothing is silently reinterpreted.
         assert_eq!(windows_spelling(r"\\?\UNC\h\s"), r"\\?\UNC\h\s");
         assert_eq!(windows_spelling(r"\\host\share"), r"\\host\share");
+    }
+
+    #[test]
+    fn git_bash_and_cygwin_paths_name_the_drive_path() {
+        assert_eq!(
+            msys_drive("/c/Users/a/C.md").as_deref(),
+            Some("C:/Users/a/C.md")
+        );
+        assert_eq!(msys_drive("/d").as_deref(), Some("D:"));
+        assert_eq!(msys_drive("/cygdrive/e/x").as_deref(), Some("E:/x"));
+        // After the drive translation the usual spelling step gives the Windows form.
+        assert_eq!(
+            windows_spelling(&msys_drive("/c/Users/a/C.md").unwrap()),
+            r"C:\Users\a\C.md"
+        );
+        // Not drive paths: a longer first name, a digit, a relative word, a Windows path.
+        for word in [
+            "/cygdrive",
+            "/cx/y",
+            "/1/y",
+            "/usr/bin",
+            "c/x",
+            r"C:\x",
+            "",
+            "/",
+        ] {
+            assert_eq!(msys_drive(word), None, "{word}");
+        }
     }
 }

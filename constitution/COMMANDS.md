@@ -86,6 +86,7 @@ command_class(readlink, read_files).
 command_class("command -v", read_files).
 command_class("command -V", read_files).
 command_class(sed, read_files).
+command_class(sqlite3, read_files).
 command_class("git status", read_files).
 command_class("git diff", read_files).
 command_class("git log", read_files).
@@ -192,9 +193,15 @@ command_class("kubectl delete", delete_data).
 command_class("terraform destroy", delete_data).
 ```
 
-Not listed on purpose: `sqlite3` (and `psql`, `mysql`). The same command line reads or writes
-depending on the SQL it is given, and `sqlite3` can also run shell commands (`.shell`), so no flag
-makes it safe to wave through. It asks, with the reason "not in the command lists".
+`sqlite3` is listed as read-only, but the hook accepts only `-readonly` with an optional output
+format flag (`-json`, `-csv`, `-header`, ...), a database path (not a `file:` URI), and either one
+`SELECT` or one of `.tables`, `.schema`, `.indexes`, `.databases`, `.fullschema` with at most one
+plain name. In the `SELECT` everything outside a quoted string must be a word, a number or a plain
+operator, there is no `;` before the end, no comment, no line break, and a word followed by `(`
+is a listed function (`count`, `lower`, `strftime`, ...; never `writefile`, `readfile`, `edit`,
+`load_extension`). Anything else (`.shell`, `.output`, `ATTACH`, `INSERT`, `PRAGMA`, a CTE, a
+table-valued function) asks. `psql` and `mysql` stay unlisted: they cannot be made read-only from
+the command line. That check is in `crates/veritas-engine/src/options/sqlite.rs`.
 
 ## Options before the subcommand
 
@@ -276,6 +283,10 @@ tool_class("mcp__veritas-engine__infer", read_files).
 tool_class("mcp__veritas-engine__infer_explain", read_files).
 tool_class("mcp__veritas-engine__route", read_files).
 tool_class("mcp__veritas-engine__calc", read_files).
+tool_class("mcp__veritas-engine__constitution_get", read_files).
+tool_class("mcp__veritas-engine__library_query", read_files).
+tool_class("mcp__veritas-engine__skill_get", read_files).
+tool_class("mcp__veritas-engine__library_write", edit_source).
 tool_class("mcp__veritas-knowledge__constitution_get", read_files).
 tool_class("mcp__veritas-knowledge__library_query", read_files).
 tool_class("mcp__veritas-knowledge__skill_get", read_files).

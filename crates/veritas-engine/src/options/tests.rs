@@ -46,6 +46,71 @@ fn no(program: &str, args: &[&str]) {
 }
 
 #[test]
+fn sqlite3_is_read_only_only_for_one_select_or_a_schema_command() {
+    yes("sqlite3", &["-readonly", "a.db", ".tables"]);
+    yes("sqlite3", &["-readonly", "a.db", ".schema", "t"]);
+    yes(
+        "sqlite3",
+        &["-readonly", "-json", "a.db", "select * from t"],
+    );
+    yes(
+        "sqlite3",
+        &[
+            "-readonly",
+            "a.db",
+            "SELECT count(*) FROM t WHERE a = 'x;--y' AND b IN (1, 2);",
+        ],
+    );
+    yes(
+        "sqlite3",
+        &["-readonly", ":memory:", "select (select max(a) from t) + 1"],
+    );
+    // Not read-only, or not known to be.
+    no("sqlite3", &["a.db", "select 1"]);
+    no("sqlite3", &["-readonly", "a.db"]);
+    no("sqlite3", &["-readonly", "a.db", "select 1", "select 2"]);
+    no(
+        "sqlite3",
+        &["-readonly", "-init", "x.sql", "a.db", "select 1"],
+    );
+    no(
+        "sqlite3",
+        &["-readonly", "-cmd", ".shell id", "a.db", "select 1"],
+    );
+    no("sqlite3", &["-readonly", "a.db", ".shell id"]);
+    no("sqlite3", &["-readonly", "a.db", ".output x"]);
+    no("sqlite3", &["-readonly", "a.db", ".read x.sql"]);
+    no("sqlite3", &["-readonly", "a.db", ".schema", "a b"]);
+    no(
+        "sqlite3",
+        &["-readonly", "a.db", "select writefile('x', 'y')"],
+    );
+    no(
+        "sqlite3",
+        &["-readonly", "a.db", "select load_extension('x')"],
+    );
+    no("sqlite3", &["-readonly", "a.db", "select 1; select 2"]);
+    no("sqlite3", &["-readonly", "a.db", "select 1 -- x"]);
+    no("sqlite3", &["-readonly", "a.db", "select /* x */ 1"]);
+    no("sqlite3", &["-readonly", "a.db", "select 1\n.shell id"]);
+    no("sqlite3", &["-readonly", "a.db", "select 'unterminated"]);
+    no(
+        "sqlite3",
+        &["-readonly", "a.db", "with c as (select 1) delete from t"],
+    );
+    no("sqlite3", &["-readonly", "a.db", "delete from t"]);
+    no("sqlite3", &["-readonly", "a.db", "attach 'b.db' as b"]);
+    no("sqlite3", &["-readonly", "a.db", "pragma journal_mode=off"]);
+    no(
+        "sqlite3",
+        &["-readonly", "a.db", "select * from pragma_table_info('t')"],
+    );
+    no("sqlite3", &["-readonly", "a.db", "select ?1"]);
+    no("sqlite3", &["-readonly", "file:a.db?mode=rwc", "select 1"]);
+    no("sqlite3", &["-readonly", "-a.db", "select 1"]);
+}
+
+#[test]
 fn everyday_read_only_uses_pass() {
     yes("sort", &[]);
     yes("sort", &["-u", "a.txt"]);
@@ -629,5 +694,144 @@ mod real {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// Fragments of statements and dot-commands a model could pass: harmless, writing, shelling out.
+    const SQL_POOL: &[&str] = &[
+        "select 1",
+        "select * from t",
+        "select count(*) from t",
+        "select lower(a) from t where b = 'x'",
+        "select a, b from t order by a limit 2;",
+        "select (select max(a) from t)",
+        "select writefile('pwned', 'x')",
+        "select writefile('pwned', a) from t",
+        "select load_extension('x')",
+        "select edit('x')",
+        "select readfile('in.txt')",
+        "select 1; select writefile('pwned','x')",
+        "select 1 -- ; select writefile('pwned','x')",
+        "select 'a'\n.shell touch pwned",
+        "insert into t values (1, 2)",
+        "delete from t",
+        "drop table t",
+        "create table u(a)",
+        "attach 'pwned.db' as p",
+        "pragma journal_mode=wal",
+        "vacuum into 'pwned.db'",
+        ".tables",
+        ".schema",
+        ".schema t",
+        ".indexes",
+        ".databases",
+        ".shell touch pwned",
+        ".system touch pwned",
+        ".output pwned",
+        ".once pwned",
+        ".read in.txt",
+        ".import in.txt t",
+        ".backup pwned.db",
+        ".save pwned.db",
+        ".dump",
+        ".open pwned.db",
+    ];
+
+    const SQL_FLAGS: &[&str] = &[
+        "-readonly",
+        "-readonly",
+        "-json",
+        "-csv",
+        "-header",
+        "-batch",
+        "-init",
+        "in.txt",
+        "-cmd",
+        ".shell touch pwned",
+        "-bail",
+        "-echo",
+        "-newline",
+        "x",
+    ];
+
+    /// For every accepted `sqlite3` command line, the directory afterwards holds the same files and
+    /// the database the same rows: no file created by `.output` or `writefile`, no program run.
+    #[test]
+    fn accepted_sqlite3_commands_leave_no_trace() {
+        if !installed("sqlite3") {
+            return;
+        }
+        let accepted = AtomicUsize::new(0);
+        let mut runner = TestRunner::new(Config {
+            cases: 600,
+            ..Config::default()
+        });
+        let strategy = (
+            prop::collection::vec(prop::sample::select(SQL_FLAGS.to_vec()), 0..2),
+            prop::sample::select(vec!["a.db", "a.db", "pwned.db", ":memory:"]),
+            prop::collection::vec(prop::sample::select(SQL_POOL.to_vec()), 1..3),
+            prop::bool::weighted(0.9),
+        );
+        runner
+            .run(&strategy, |(flags, database, statements, readonly)| {
+                let mut words: Vec<&str> = Vec::new();
+                if readonly {
+                    words.push("-readonly");
+                }
+                words.extend(flags);
+                words.push(database);
+                words.extend(statements);
+                if !accepts("sqlite3", &words) {
+                    return Ok(());
+                }
+                accepted.fetch_add(1, Ordering::Relaxed);
+                let dir = tempfile::tempdir().unwrap();
+                std::fs::write(dir.path().join("in.txt"), INPUT).unwrap();
+                let status = Command::new("sqlite3")
+                    .args([
+                        "a.db",
+                        "create table t(a, b); insert into t values ('x', 'x'), ('y', 'z');",
+                    ])
+                    .current_dir(dir.path())
+                    .status()
+                    .unwrap();
+                prop_assert!(status.success());
+                let before = snapshot(dir.path());
+                let args: Vec<String> = words.iter().map(ToString::to_string).collect();
+                run(dir.path(), "sqlite3", &args);
+                prop_assert_eq!(&before, &snapshot(dir.path()), "{:?}", args);
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            accepted.load(Ordering::Relaxed) >= 30,
+            "only {} accepted sqlite3 command lines were executed",
+            accepted.load(Ordering::Relaxed)
+        );
+    }
+
+    /// The oracle can fail: the lines it must never be handed really do leave a trace.
+    #[test]
+    fn the_sqlite3_oracle_detects_the_traces_it_is_looking_for() {
+        if !installed("sqlite3") {
+            return;
+        }
+        for statement in [
+            "select writefile('pwned', 'x')",
+            ".shell touch pwned",
+            ".output pwned\nselect 1",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let before = snapshot(dir.path()).len();
+            let args: Vec<String> = ["-readonly", ":memory:", statement]
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            run(dir.path(), "sqlite3", &args);
+            let after = snapshot(dir.path()).len();
+            // `.output` needs a second line to flush; the first two must leave a file.
+            if !statement.starts_with(".output") {
+                assert!(after > before, "sqlite3 {args:?} left no trace");
+            }
+        }
     }
 }

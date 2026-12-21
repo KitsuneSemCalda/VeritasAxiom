@@ -35,7 +35,8 @@ fn names(dir: &Path) -> Vec<String> {
 fn the_tree_is_copied_exactly_and_loads_against_the_operators_manifest() {
     let (_dir, source, manifest, data) = site();
     let (copy, change) = install_constitution(&source, &manifest, &data).unwrap();
-    assert_eq!(copy, data.join("constitution"));
+    // Canonical (a temporary directory is behind a link on macOS and gets a `\\?\` prefix on Windows).
+    assert_eq!(copy, data.join("constitution").canonicalize().unwrap());
     assert_eq!(change, Applied::Written { backup: None });
     assert_eq!(
         std::fs::read_to_string(copy.join("sub/MORE.md")).unwrap(),

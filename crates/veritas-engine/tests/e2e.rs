@@ -771,7 +771,9 @@ fn run_with_home(
         .env("HOME", home)
         .env_remove("USERPROFILE")
         .env_remove("CODEX_HOME")
-        .env_remove("XDG_DATA_HOME")
+        // Where `install` puts the constitution, whatever the platform calls it.
+        .env("XDG_DATA_HOME", home.join("share"))
+        .env("LOCALAPPDATA", home.join("share"))
         .stdin(std::process::Stdio::null());
     if let Some(codex_home) = codex_home {
         command.env("CODEX_HOME", codex_home);
@@ -824,7 +826,7 @@ fn install_and_uninstall_configure_each_agent_in_its_own_files() {
     assert_eq!(out.matches("unchanged").count(), 2, "{out}");
 
     // The hooks guard a copy under the data directory, not the checkout they were installed from.
-    let copy = home.join(".local/share/veritas-axiom/constitution");
+    let copy = home.join("share/veritas-axiom/constitution");
     assert!(copy.join("RULES.md").is_file(), "no installed copy");
     assert!(
         std::fs::read_to_string(codex.join("hooks.json"))
@@ -916,7 +918,9 @@ impl Bench {
             .env("HOME", &self.home)
             .env("PATH", path)
             .env_remove("CODEX_HOME")
-            .env_remove("XDG_DATA_HOME")
+            // Where `install` puts the constitution, whatever the platform calls it.
+            .env("XDG_DATA_HOME", self.home.join("share"))
+            .env("LOCALAPPDATA", self.home.join("share"))
             .env_remove("VERITAS_CONSTITUTION")
             .env_remove("VERITAS_MANIFEST")
             .env_remove("XDG_STATE_HOME")
@@ -955,7 +959,7 @@ fn run_wires_the_agent_then_starts_it_through_ai_memory() {
         "{ran}"
     );
     // The agent is told about the installed copy, not the checkout it was wired from.
-    let copy = b.home.join(".local/share/veritas-axiom/constitution");
+    let copy = b.home.join("share/veritas-axiom/constitution");
     assert!(
         ran.contains(&format!("C={}", copy.canonicalize().unwrap().display())),
         "{ran}"

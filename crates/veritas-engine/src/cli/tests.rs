@@ -246,6 +246,7 @@ fn the_installed_copy_is_preferred_to_the_one_found_in_the_project() {
     assert_eq!(got.0, found);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_data_directory_follows_xdg_and_ignores_a_relative_value() {
     let home = PathBuf::from("/home/u");

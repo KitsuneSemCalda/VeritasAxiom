@@ -67,6 +67,8 @@ library crate added 4661 lines. Mutation testing asks whether they detect a chan
 
 1. Persist decisions (needed by any decision view, audit or timeline).
 2. Capability model for commands, replacing the static list for unknown tools.
-3. Codex hook payloads: the engine reads Claude Code's; Codex's has not been captured.
+3. Codex compatibility: payloads were captured on 0.175.0; test exit status remains unavailable
+   to `PostToolUse`, and the approval adapter still needs coverage beyond the measured client and
+   platform. See `codex-check.md`.
 4. The 21 surviving mutants in `veritas-infer` (the join bound and the parser).
 5. Mutation runs for `veritas-calc`, `veritas-classify`, `veritas-library`, `veritas-engine`.

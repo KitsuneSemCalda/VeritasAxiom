@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.1.5
+
+**Versioning.** The pre-1.0 policy under 0.1.1 numbers this as a patch, including the changed
+Codex hook behavior. The existing single-server `Setup::mcp_toml` API is retained.
+
+### Fixed
+- Codex rejected `PreToolUse`'s `permissionDecision: ask` and could proceed without an approval.
+  Its installed hook now uses a separate MCP server to show a per-call approval form, blocks on
+  refusal or hook failure, and rechecks the policy after approval. Claude Code keeps its existing
+  hook format. Codex 0.175.0 was exercised with the app server and CLI; older versions are not
+  verified. Hooks must be trusted in Codex and do not cover every tool path.
+- Codex `apply_patch` paths, including move destinations, are checked against protected paths;
+  custom `CODEX_HOME` hook configuration is guarded even when the harness strips that environment
+  variable from MCP servers.
+- Codex installation checks for conflicting MCP tables before changing hooks. It preserves the
+  operator's configuration outside the managed block and refuses duplicate Veritas tables.
+
+### Limits
+- Codex 0.175.0 still omits command exit status from `PostToolUse`, so a successful test run cannot
+  automatically establish `tests_passed`. The hook's MCP server uses the older MCP protocol that
+  permits server-initiated elicitation; the normal server retains its existing protocol support.
+
 ## 0.1.4
 
 **Versioning.** The pre-1.0 policy under 0.1.1 applies: a patch. By a SemVer reading the new

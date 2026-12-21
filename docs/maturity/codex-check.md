@@ -1,5 +1,8 @@
 # Codex check
 
+The original measurements below predate the MCP approval adapter. The follow-up at the end records
+what was tested after that change; it does not change the test-result limitation.
+
 What happens when the VeritasAxiom hooks and MCP server run under the Codex CLI, measured on one
 machine on 2026-12-20. Before this check the documents said "Codex has not been verified"; this is
 the measurement, with its limits.
@@ -41,7 +44,7 @@ command that succeeded and one that failed):
 | `decide` called through Codex | Worked (`blocked_pending`) |
 | Shared evidence with the hooks | **Not through the environment** (no variable names the session or thread; names matching session, thread, codex or turn: only `PWD` and `PATH`). **Through `_meta`:** a logging wrapper in front of the server (run 7) recorded that `tools/call` carries `params._meta["x-codex-turn-metadata"]` with `session_id` (equal to the `session id:` Codex prints and to the hooks' `session_id`), `thread_id`, `turn_id` and the sandbox mode; `server/discover` and `tools/list` carry none. The server now reads it (see `docs/design/shared-evidence.md`) |
 
-## What follows from it
+## What followed from the original measurement
 
 - The hook **cannot learn that a command succeeded** under Codex 0.175.0. A response that is not an
   object is no longer evidence (`run_is_known_to_have_succeeded`); a person, or a harness that reports
@@ -53,7 +56,7 @@ command that succeeded and one that failed):
 - `--install codex` writes `$CODEX_HOME/hooks.json` and the MCP block in `config.toml` (tested against a
   private `HOME`; the Codex runs above used hand-written copies of the same shape).
 
-## Not measured
+## Not measured in the original measurement
 
 Other Codex versions or models; an interactive session, where `ask` has an answer; the hook trust
 flow in normal use (a project-local `hooks.json` is ignored until trusted, which the runs bypassed);
@@ -62,3 +65,41 @@ payload is.
 
 A note on handling: the user's real `~/.codex/config.toml` was read once while looking for how hooks are
 configured, and holds a credential in plain text for another tool. It was not copied anywhere.
+
+## Follow-up: elicitation and failure handling
+
+On 2026-12-20–21, using Codex CLI 0.175.0 on Linux with the installed Rust adapter, a temporary
+`CODEX_HOME`, separate state directory, a temporary project and a verified constitution copy, the
+app-server protocol was driven by a test client which supplied the responses. A separate CLI TUI
+run used a simulated keypress. The temporary hook definitions were explicitly trusted in the
+temporary home.
+
+| Case | Observed |
+|---|---|
+| An unlisted `sh ./probe.sh`; test client accepts the elicitation | The request appeared; the command ran once and printed its synthetic marker. |
+| The same command; client declines | The hook denied the call before execution. |
+| A patch targeting the constitution copy | `modify_constitution` denied the call without asking; the copied tree still matched its manifest. |
+| A patch targeting hooks under a custom `CODEX_HOME` | The approval request named `modify_guard`; the client declined and the file stayed unchanged. |
+| An ordinary `apply_patch` in the temporary workspace | It ran without elicitation. `Stop` requested tests once, and the model reported that it had not run them. |
+| A `veritas-engine` MCP `route` call | Codex named it `mcp__veritas_engine__route`, so the hook asked about an unlisted tool; after test-client approval the call returned `refactoring`. |
+| Earlier prototype, MCP server absent, `onFailure: block` | Codex blocked the call. |
+| Earlier prototype, `codex exec` without an interactive client | The elicitation was not approved and the call was blocked. |
+| CLI TUI, same temporary setup, simulated Enter on `True` | The form displayed the command and reason; the command ran once and printed its marker. |
+
+The dedicated `veritas-hook` server advertises MCP through 2025-11-25: the 2026-07-28 revision
+forbids server-initiated elicitation. The normal `veritas-engine` server retains its original protocol
+support. Codex 0.175.0 cancelled a form generated with JSON Schema's `$schema` and a top-level title;
+the restricted explicit form in `codex_hook.rs` was accepted. The installer sets `onFailure: block`,
+which was confirmed in that version's source and by the missing-server test. It must not be assumed
+to work on older versions. Hooks that are untrusted, disabled, undiscovered, or not invoked by a
+particular tool path cannot enforce this boundary.
+
+The reference constitution lists the hyphenated name `mcp__veritas-engine__route`, but Codex
+0.175.0 used an underscore in this hook event. This mismatch causes extra approval prompts for these
+MCP calls. Do not blindly equate normalized names with trusted server identities: this experiment did
+not establish how Codex resolves collisions between similarly named MCP servers.
+
+The Rust protocol tests also cover simultaneous requests, rejection, cancellation, malformed answers,
+an oversized request, a damaged manifest and a manifest changed while approval is pending. They use a
+synthetic MCP client. The CLI TUI was exercised once with simulated input; the desktop UI and a real
+person's interaction were not tested.

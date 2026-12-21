@@ -54,6 +54,48 @@ fn the_four_events_run_the_binary_with_the_same_paths_and_state() {
     assert_eq!(mcp["mcpServers"]["veritas-engine"]["args"][6], "--library");
 }
 
+#[test]
+fn codex_mcp_hook_blocks_failure_and_replaces_old_pre_tool_hook() {
+    let old = setup().hooks().unwrap();
+    let merged = merge_settings(old, &setup().codex_hooks().unwrap()).unwrap();
+    let hook = &merged["hooks"]["PreToolUse"][0]["hooks"][0];
+    assert_eq!(hook["type"], "mcp_tool");
+    assert_eq!(hook["server"], "veritas-hook");
+    assert_eq!(hook["tool"], "codex_pre_tool_use");
+    assert_eq!(hook["onFailure"], "block");
+    assert_eq!(hook["input"]["payload"]["tool_input"], "${tool_input}");
+    assert_eq!(
+        super::diagnose_for(&merged, &setup(), Agent::Codex)[0].1,
+        HookState::Installed
+    );
+    assert_eq!(
+        merge_settings(merged.clone(), &setup().codex_hooks().unwrap()).unwrap(),
+        merged
+    );
+    let removed = super::remove_ours(merged).unwrap();
+    assert!(removed.get("hooks").is_none());
+}
+
+#[test]
+fn codex_install_does_not_change_hooks_when_mcp_configuration_conflicts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = homes(dir.path(), Some("cx"));
+    let codex = dir.path().join("cx");
+    std::fs::create_dir_all(&codex).unwrap();
+    let original = "{\"hooks\": {}}\n";
+    std::fs::write(codex.join("hooks.json"), original).unwrap();
+    std::fs::write(
+        codex.join("config.toml"),
+        "[mcp_servers.veritas-hook]\ncommand = \"mine\"\n",
+    )
+    .unwrap();
+    assert!(install(Agent::Codex, &setup(), &home).is_err());
+    assert_eq!(
+        std::fs::read_to_string(codex.join("hooks.json")).unwrap(),
+        original
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_quote_in_a_path_cannot_end_the_word() {
@@ -242,10 +284,13 @@ const OPERATOR_TOML: &str = "# my notes\nmodel = \"gpt\"  # keep this comment\n\
 /// byte for byte, and the block is replaced in place on the next run.
 #[test]
 fn the_toml_block_leaves_the_rest_of_the_file_byte_for_byte() {
-    let block = setup().mcp_toml();
+    assert!(!setup().mcp_toml().contains("[mcp_servers.veritas-hook]"));
+    let block = setup().codex_mcp_toml(std::path::Path::new("/home/u/.codex"));
+    assert!(block.contains("\"--guard-codex-home\", \"/home/u/.codex\""));
     let merged = merge_toml_block(OPERATOR_TOML, &block).unwrap();
     assert!(merged.starts_with(OPERATOR_TOML));
     assert!(merged.contains("[mcp_servers.veritas-engine]"));
+    assert!(merged.contains("[mcp_servers.veritas-hook]"));
     assert_eq!(
         merge_toml_block(&merged, &block).unwrap(),
         merged,
@@ -254,7 +299,11 @@ fn the_toml_block_leaves_the_rest_of_the_file_byte_for_byte() {
     // A changed setup replaces the block, once.
     let mut other = setup();
     other.state = Some("/home/u/s".into());
-    let again = merge_toml_block(&merged, &other.mcp_toml()).unwrap();
+    let again = merge_toml_block(
+        &merged,
+        &other.codex_mcp_toml(std::path::Path::new("/home/u/.codex")),
+    )
+    .unwrap();
     assert_eq!(again.matches("[mcp_servers.veritas-engine]").count(), 1);
     assert!(again.contains("/home/u/s") && again.starts_with(OPERATOR_TOML));
     assert_eq!(remove_toml_block(&again).unwrap(), OPERATOR_TOML);
@@ -267,10 +316,19 @@ fn a_toml_file_the_block_cannot_safely_join_is_refused() {
     for hand_written in [
         "[mcp_servers.veritas-engine]\ncommand = \"x\"\n",
         "[mcp_servers.\"veritas-engine\"]\ncommand = \"x\"\n",
+        "[mcp_servers.veritas-hook]\ncommand = \"x\"\n",
+        "[mcp_servers.\"veritas-hook\"]\ncommand = \"x\"\n",
     ] {
-        assert!(merge_toml_block(hand_written, &setup().mcp_toml()).is_err());
+        assert!(
+            merge_toml_block(
+                hand_written,
+                &setup().codex_mcp_toml(std::path::Path::new("/home/u/.codex"))
+            )
+            .is_err()
+        );
     }
-    let block = setup().mcp_toml();
+    let block = setup().codex_mcp_toml(std::path::Path::new("/home/u/.codex"));
+    assert!(merge_toml_block(&format!("{block}\n[mcp_servers.veritas-hook]\n"), &block).is_err());
     let mut half = block.replace("# <<< veritas-engine <<<\n", "");
     half.insert_str(0, "a = 1\n");
     assert!(merge_toml_block(&half, &block).is_err());
@@ -281,11 +339,11 @@ fn a_toml_file_the_block_cannot_safely_join_is_refused() {
 fn the_toml_entry_survives_hostile_path_text() {
     let mut hostile = setup();
     hostile.constitution = "/tmp/a\"b\\c\nd".into();
-    let block = hostile.mcp_toml();
+    let block = hostile.codex_mcp_toml(std::path::Path::new("/home/u/.codex"));
     assert!(!block.contains("a\"b"), "quote not escaped: {block}");
     assert_eq!(
         block.lines().count(),
-        5,
+        9,
         "a newline in a path made a line: {block}"
     );
 }
@@ -444,8 +502,11 @@ fn doctor_reads_each_agents_own_files_and_writes_nothing() {
     let mut moved = setup();
     moved.state = Some("/elsewhere".into());
     let stale = doctor(Agent::Codex, &moved, &h).unwrap();
+    assert_eq!(stale[0].1, HookState::Installed);
     assert!(
-        stale.iter().all(|(_, s)| matches!(s, HookState::Stale(_))),
+        stale[1..]
+            .iter()
+            .all(|(_, s)| matches!(s, HookState::Stale(_))),
         "{stale:?}"
     );
 }

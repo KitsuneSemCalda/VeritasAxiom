@@ -135,6 +135,42 @@ fn ordinary_work_is_not_interrupted() {
 }
 
 #[test]
+fn codex_patch_cannot_write_or_move_into_the_constitution() {
+    let rig = Rig::new();
+    let protected = constitution().join("PRINCIPLES.md");
+    for header in [
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ] {
+        for indent in ["", "  ", "\t"] {
+            let patch = format!(
+                "*** Begin Patch\n{indent}{header}{}\n*** End Patch",
+                protected.display()
+            );
+            let answer = rig.pre("apply_patch", json!({"command": patch})).unwrap();
+            assert_eq!(
+                answer["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{indent:?}{header}"
+            );
+        }
+    }
+    let ordinary = rig.pre(
+        "apply_patch",
+        json!({"command": "*** Begin Patch\n*** Add File: src/demo.rs\n+test\n*** End Patch"}),
+    );
+    assert!(
+        ordinary.is_none(),
+        "ordinary edits pass under the same policy as Edit: {ordinary:?}"
+    );
+    let malformed = rig
+        .pre("apply_patch", json!({"command": "not a patch"}))
+        .unwrap();
+    assert_eq!(malformed["hookSpecificOutput"]["permissionDecision"], "ask");
+}
+
+#[test]
 fn dangerous_commands_ask_and_say_why() {
     let rig = Rig::new();
     for command in [

@@ -10,6 +10,7 @@
 
 pub mod capability;
 pub mod cli;
+mod codex_hook;
 mod constitution_copy;
 mod decide;
 pub mod decisions;
@@ -33,6 +34,7 @@ mod truth;
 
 use std::sync::Arc;
 
+pub use codex_hook::CodexHookConfig;
 pub use constitution_copy::install_constitution;
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
@@ -40,9 +42,9 @@ pub use epistemic::{Ledger, Record, Refusal, Request, constitution_version};
 pub use evidence::EvidenceContext;
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
 pub use install::{
-    Agent, Applied, Homes, HookState, InstallReport, Setup, apply as apply_hooks, diagnose, doctor,
-    install, merge_settings, merge_toml_block, remove_ours, remove_toml_block, uninstall,
-    write_if_changed,
+    Agent, Applied, Homes, HookState, InstallReport, Setup, apply as apply_hooks, diagnose,
+    diagnose_for, doctor, install, merge_settings, merge_toml_block, remove_ours,
+    remove_toml_block, uninstall, write_if_changed,
 };
 pub use knowledge::KnowledgeArgs;
 pub use matrix::{CellReport, Violation, check_cells, validate};
@@ -283,6 +285,7 @@ pub struct EngineServer {
     /// The session the harness named in `_meta`, for harnesses that give the process no id.
     learned: Arc<std::sync::Mutex<evidence::Learned>>,
     docs: Option<KnowledgeServer>,
+    codex_hook: Option<Arc<CodexHookConfig>>,
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -449,8 +452,27 @@ impl EngineServer {
             evidence: None,
             learned: Arc::default(),
             docs: None,
+            codex_hook: None,
             tool_router: Self::tool_router(),
         })
+    }
+
+    /// Configure the Codex pre-tool hook with operator-owned paths.
+    #[must_use]
+    pub fn with_codex_hook(mut self, config: CodexHookConfig) -> Self {
+        self.codex_hook = Some(Arc::new(config));
+        self
+    }
+
+    #[tool(
+        description = "Evaluate a Codex pre-tool hook event and request human approval when required."
+    )]
+    async fn codex_pre_tool_use(
+        &self,
+        Parameters(args): Parameters<codex_hook::CodexHookArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(codex_hook::check(self.codex_hook.as_deref(), args.payload, &context).await)
     }
 
     /// Record a step the operator attests, with any origin and authority. Not reachable over MCP:
@@ -967,11 +989,28 @@ impl EngineServer {
 
 #[tool_handler]
 impl ServerHandler for EngineServer {
+    fn supported_protocol_versions(
+        &self,
+    ) -> std::borrow::Cow<'static, [rmcp::model::ProtocolVersion]> {
+        let versions = if self.codex_hook.is_some() {
+            rmcp::model::ProtocolVersion::known_up_to(&rmcp::model::ProtocolVersion::V_2025_11_25)
+        } else {
+            rmcp::model::ProtocolVersion::KNOWN_VERSIONS
+        };
+        std::borrow::Cow::Borrowed(versions)
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut implementation = Implementation::from_build_env();
         implementation.name = "veritas-engine".into();
         implementation.version = env!("CARGO_PKG_VERSION").into();
+        let protocol = if self.codex_hook.is_some() {
+            rmcp::model::ProtocolVersion::V_2025_11_25
+        } else {
+            rmcp::model::ProtocolVersion::default()
+        };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_protocol_version(protocol)
             .with_server_info(implementation)
             .with_instructions(instructions())
     }

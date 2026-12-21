@@ -84,6 +84,21 @@ impl Setup {
         Ok(json!({ "hooks": hooks }))
     }
 
+    /// Codex uses MCP elicitation for approvals; it must block if the hook fails.
+    ///
+    /// # Errors
+    /// A path cannot be represented in the remaining command hooks.
+    pub fn codex_hooks(&self) -> Result<Value, String> {
+        let mut hooks = self.hooks()?;
+        hooks["hooks"]["PreToolUse"] = json!([{"hooks": [{
+            "type": "mcp_tool", "server": "veritas-hook", "tool": "codex_pre_tool_use",
+            "onFailure": "block",
+            "input": {"payload": {"tool_name": "${tool_name}", "tool_input": "${tool_input}",
+                "cwd": "${cwd}", "session_id": "${session_id}"}}
+        }]}]);
+        Ok(hooks)
+    }
+
     /// The MCP server entry (`.mcp.json` or `~/.claude.json`).
     #[must_use]
     pub fn mcp(&self) -> Value {
@@ -115,6 +130,9 @@ fn is_ours(entry: &Value) -> bool {
             hook["command"]
                 .as_str()
                 .is_some_and(|c| c.contains("veritas-engine") && c.contains(" --hook "))
+                || (hook["type"] == "mcp_tool"
+                    && (hook["server"] == "veritas-hook" || hook["server"] == "veritas-engine")
+                    && hook["tool"] == "codex_pre_tool_use")
         })
     })
 }
@@ -162,7 +180,21 @@ pub enum HookState {
 /// For each event, whether `settings` holds the hook `setup` would install.
 #[must_use]
 pub fn diagnose(settings: &Value, setup: &Setup) -> Vec<(&'static str, HookState)> {
-    let wanted = setup.hooks().ok();
+    diagnose_for(settings, setup, Agent::ClaudeCode)
+}
+
+/// Diagnose the hooks installed for the specified agent.
+#[must_use]
+pub fn diagnose_for(
+    settings: &Value,
+    setup: &Setup,
+    agent: Agent,
+) -> Vec<(&'static str, HookState)> {
+    let wanted = match agent {
+        Agent::ClaudeCode => setup.hooks(),
+        Agent::Codex => setup.codex_hooks(),
+    }
+    .ok();
     EVENTS
         .iter()
         .map(|(event, _)| {
@@ -443,7 +475,7 @@ fn toml_string(text: &str) -> String {
 }
 
 impl Setup {
-    /// The MCP entry as a managed block for Codex's `config.toml`.
+    /// The original single-server MCP entry as a managed TOML block.
     #[must_use]
     pub fn mcp_toml(&self) -> String {
         let args: Vec<String> = self.mcp()["mcpServers"]["veritas-engine"]["args"]
@@ -459,6 +491,40 @@ impl Setup {
             args.join(", ")
         )
     }
+
+    /// The two Codex servers: normal MCP and the isolated approval hook.
+    fn codex_mcp_toml(&self, codex_home: &Path) -> String {
+        let args: Vec<String> = self.mcp()["mcpServers"]["veritas-engine"]["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(toml_string)
+            .collect();
+        let mut hook_args = vec![
+            toml_string("--constitution"),
+            toml_string(&self.constitution.to_string_lossy()),
+            toml_string("--manifest"),
+            toml_string(&self.manifest.to_string_lossy()),
+        ];
+        if let Some(state) = &self.state {
+            hook_args.extend([
+                toml_string("--state"),
+                toml_string(&state.to_string_lossy()),
+            ]);
+        }
+        hook_args.extend([
+            toml_string("--guard-codex-home"),
+            toml_string(&codex_home.to_string_lossy()),
+        ]);
+        format!(
+            "{TOML_BEGIN}\n[mcp_servers.veritas-engine]\ncommand = {}\nargs = [{}]\n\n[mcp_servers.veritas-hook]\ncommand = {}\nargs = [{}, \"--codex-hook-server\"]\n{TOML_END}\n",
+            toml_string(&self.binary.to_string_lossy()),
+            args.join(", "),
+            toml_string(&self.binary.to_string_lossy()),
+            hook_args.join(", ")
+        )
+    }
 }
 
 /// Whether a line opens the table this program registers, however the key is quoted.
@@ -468,6 +534,9 @@ fn opens_our_table(line: &str) -> bool {
         "[mcp_servers.veritas-engine]",
         "[mcp_servers.\"veritas-engine\"]",
         "[mcp_servers.'veritas-engine']",
+        "[mcp_servers.veritas-hook]",
+        "[mcp_servers.\"veritas-hook\"]",
+        "[mcp_servers.'veritas-hook']",
     ]
     .iter()
     .any(|table| line.starts_with(table))
@@ -496,6 +565,15 @@ fn block_range(text: &str) -> Result<Option<(usize, usize)>, String> {
 /// the file invalid TOML), or the block's markers are unpaired.
 pub fn merge_toml_block(existing: &str, block: &str) -> Result<String, String> {
     if let Some((begin, end)) = block_range(existing)? {
+        if existing[..begin]
+            .lines()
+            .chain(existing[end..].lines())
+            .any(opens_our_table)
+        {
+            return Err(
+                "config.toml defines a Veritas MCP table outside the managed block".to_owned(),
+            );
+        }
         return Ok(format!("{}{block}{}", &existing[..begin], &existing[end..]));
     }
     if existing.lines().any(opens_our_table) {
@@ -550,14 +628,30 @@ pub struct InstallReport {
 /// done, each with its own backup.
 pub fn install(agent: Agent, setup: &Setup, homes: &Homes) -> Result<Vec<InstallReport>, String> {
     let mut reports = Vec::new();
+    if agent == Agent::Codex && !homes.codex_dir().is_absolute() {
+        return Err("CODEX_HOME must be an absolute path".to_owned());
+    }
+    // Validate both files before replacing either. The Codex hook depends on its MCP entry.
+    let mcp = homes
+        .mcp_file(agent)
+        .map(|file| {
+            let existing = read_text(&file)?;
+            let merged = merge_toml_block(&existing, &setup.codex_mcp_toml(&homes.codex_dir()))?;
+            Ok::<_, String>((file, merged))
+        })
+        .transpose()?;
     let file = homes.hooks_file(agent);
     reports.push(InstallReport {
-        change: apply(&file, setup)?,
+        change: match agent {
+            Agent::ClaudeCode => apply(&file, setup)?,
+            Agent::Codex => {
+                let merged = merge_settings(read_json(&file)?, &setup.codex_hooks()?)?;
+                write_if_changed(&file, &pretty(&merged)?)?
+            }
+        },
         file,
     });
-    if let Some(file) = homes.mcp_file(agent) {
-        let existing = read_text(&file)?;
-        let merged = merge_toml_block(&existing, &setup.mcp_toml())?;
+    if let Some((file, merged)) = mcp {
         reports.push(InstallReport {
             change: write_if_changed(&file, &merged)?,
             file,
@@ -599,7 +693,7 @@ pub fn doctor(
     homes: &Homes,
 ) -> Result<Vec<(String, HookState)>, String> {
     let mut lines: Vec<(String, HookState)> =
-        diagnose(&read_json(&homes.hooks_file(agent))?, setup)
+        diagnose_for(&read_json(&homes.hooks_file(agent))?, setup, agent)
             .into_iter()
             .map(|(event, state)| (event.to_owned(), state))
             .collect();
@@ -607,7 +701,9 @@ pub fn doctor(
         let text = read_text(&file)?;
         let state = match block_range(&text)? {
             None => HookState::Missing,
-            Some((begin, end)) if text[begin..end] == setup.mcp_toml() => HookState::Installed,
+            Some((begin, end)) if text[begin..end] == setup.codex_mcp_toml(&homes.codex_dir()) => {
+                HookState::Installed
+            }
             Some(_) => {
                 HookState::Stale("the block differs from what install would write".to_owned())
             }

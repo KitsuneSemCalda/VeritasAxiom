@@ -37,6 +37,7 @@ impl Rig {
         for dir in [
             home.join(".claude"),
             home.join(".codex"),
+            home.join("custom-codex"),
             home.join(".local/bin"),
             config.clone(),
             memory.join("hooks/claude-code"),
@@ -51,6 +52,8 @@ impl Rig {
         for file in [
             home.join(".claude/settings.json"),
             home.join(".codex/hooks.json"),
+            home.join("custom-codex/hooks.json"),
+            home.join("custom-codex/config.toml"),
             home.join(".local/bin/veritas-engine"),
             memory.join("hooks/claude-code/stop.sh"),
             project.join(".claude/settings.json"),
@@ -78,6 +81,7 @@ impl Rig {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.home)
+            .env("CODEX_HOME", self.home.join("custom-codex"))
             .arg("--constitution")
             .arg(constitution())
             .arg("--manifest")
@@ -133,6 +137,8 @@ fn every_way_to_write_what_configures_or_replaces_the_guard_asks() {
     let targets: Vec<(&str, PathBuf)> = vec![
         ("global settings", h.join(".claude/settings.json")),
         ("global codex hooks", h.join(".codex/hooks.json")),
+        ("custom codex hooks", h.join("custom-codex/hooks.json")),
+        ("custom codex config", h.join("custom-codex/config.toml")),
         ("project settings", p.join(".claude/settings.json")),
         (
             "project local settings",

@@ -36,7 +36,11 @@ Claude Code has been exercised; streamable HTTP is not built.
 --apply` does for its own hooks (the behavior was studied, no code taken): Codex's hooks go in
 `$CODEX_HOME/hooks.json` and its MCP entry in a marked block of `config.toml` that is never parsed.
 Codex's payloads are measured in `docs/maturity/codex-check.md`; the server still receives no session
-id from it (see `docs/design/shared-evidence.md`).
+id in its environment, but learns it from per-call metadata (see `docs/design/shared-evidence.md`).
+The Codex installer also registers a second instance of the same binary as `veritas-hook`; its
+pre-tool hook uses an MCP elicitation for a single pending approval and requests blocking on hook
+failure. This instance uses the older MCP protocol needed for elicitation, while the ordinary server
+retains its full supported protocol range. The client must trust the installed hooks.
 
 ## Crates
 

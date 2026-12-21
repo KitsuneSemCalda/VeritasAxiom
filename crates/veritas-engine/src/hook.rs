@@ -645,6 +645,45 @@ impl<'a> Hook<'a> {
                 None => Classified::unlisted("a Bash call without a command"),
             };
         }
+        if name == "apply_patch" {
+            // Codex sends the patch in `command`, not a `file_path`. Inspect every
+            // destination including moves, using the parser's trimmed headers.
+            let mut out = Classified::default();
+            out.actions.insert("edit_source".to_owned());
+            if let Some(patch) = input.get("command").and_then(Json::as_str) {
+                let mut paths = 0;
+                let mut unsupported = false;
+                for line in patch.lines() {
+                    if line.trim().starts_with("*** Environment ID:") {
+                        unsupported = true;
+                    }
+                    for prefix in [
+                        "*** Add File: ",
+                        "*** Delete File: ",
+                        "*** Update File: ",
+                        "*** Move to: ",
+                    ] {
+                        if let Some(path) = line.trim().strip_prefix(prefix) {
+                            paths += 1;
+                            self.path_classes(cwd, path, true, &mut out.actions);
+                        }
+                    }
+                }
+                let mut lines = patch.lines();
+                let first = lines.next().map(str::trim);
+                let last = lines.last().map(str::trim);
+                if paths == 0
+                    || unsupported
+                    || first != Some("*** Begin Patch")
+                    || last != Some("*** End Patch")
+                {
+                    out.unlisted.push("an unrecognized Codex patch".to_owned());
+                }
+            } else {
+                out.unlisted.push("a Codex patch without text".to_owned());
+            }
+            return out;
+        }
         let Some(class) = self.lists.tools.get(name) else {
             return Classified::unlisted(format!("the tool {name}"));
         };
@@ -746,6 +785,11 @@ impl Hook<'_> {
             Event::UserPromptSubmit => self.user_prompt_submit(payload),
             Event::Stop => self.stop(payload),
         }
+    }
+
+    /// Recheck a pending approval without recording or counting a second decision.
+    pub(crate) fn recheck_pre_tool_use(&self, payload: &Json) -> Option<Json> {
+        self.pre_tool_use(payload, false)
     }
 
     /// The answer when the hook itself fails: a question, never silence.

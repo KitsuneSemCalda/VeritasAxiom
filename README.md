@@ -4,7 +4,7 @@ A rule-driven system that decides and verifies deterministically: a constitution
 library served over MCP, a Datalog-style inference engine, a pure calculation engine, and a lexical
 classifier that routes skills and risk levels.
 
-Status: early, before 1.0 (latest release 0.1.4). Nine crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
+Status: early, before 1.0 (latest release 0.1.5). Nine crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
 `veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine with per-task facts and proof graphs) `veritas-proof` (independent proof checker) `veritas-calc` (exact decimals, money, dates, rationals and timebases, fixed-width integers), `veritas-classify` (keyword skill and risk
 routing) and `veritas-engine` (stdio MCP server: `decide`, inference, `route` and `calc`).
 
@@ -46,7 +46,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-## Connecting to Claude Code
+## Connecting to Claude Code and Codex
 
 With the manifest in place (see above), the binary prints or installs its own configuration:
 
@@ -89,8 +89,10 @@ every project the agent opens, not only this one.
 example) and settings as they are, and replaces only its own earlier entries. `--install <agent>` does
 the same in the agent's own files, found for you: Claude Code's `~/.claude/settings.json`, and for Codex
 `$CODEX_HOME/hooks.json` (`~/.codex` when unset) plus a marked block in its `config.toml` that registers
-the MCP server. The `config.toml` is never parsed: everything outside the block comes back byte for
-byte, and a hand-written `[mcp_servers.veritas-engine]` table is refused rather than duplicated.
+the normal MCP server and a separate `veritas-hook` server. Codex hooks must be reviewed and trusted
+in its `/hooks` interface after installation or changes; `doctor` checks the files, not hook trust.
+The `config.toml` is never parsed: everything outside the block comes back byte for byte, and a
+hand-written `[mcp_servers.veritas-engine]` or `[mcp_servers.veritas-hook]` table is refused.
 `--uninstall <agent>` removes exactly those entries and needs neither the constitution nor the manifest
 to load.
 
@@ -99,6 +101,13 @@ followed), after copying the old one to `<file>.bak-<unix time>` (owner-only; no
 earlier backup). Running the same install again writes nothing. The constitution must load before
 anything is installed. Use `.claude/settings.local.json` in one project to try it before applying it to
 every project. For Claude Code the MCP entry is printed, not written.
+
+The Codex pre-tool hook uses a synchronous MCP form to request approval for the pending call. It
+rechecks policy after approval and blocks on refusal, unavailable approval or hook failure. This was
+exercised on Codex 0.175.0; older versions are not verified and must not be relied on to enforce
+`onFailure: block`. A hook is a guardrail, not a sandbox: Codex does not invoke tool hooks for every
+execution path. Codex still does not provide an exit status to the post-tool hook, so successful test
+runs do not automatically satisfy `tests_passed`. See [the Codex check](docs/maturity/codex-check.md).
 
 ## Hooks for Claude Code
 

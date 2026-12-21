@@ -58,6 +58,7 @@ fn handshake_and_tool_list() {
         server.tool_names(),
         [
             "calc",
+            "codex_pre_tool_use",
             "constitution_get",
             "decide",
             "infer",
@@ -840,7 +841,7 @@ fn install_and_uninstall_configure_each_agent_in_its_own_files() {
         .flat_map(|entry| entry["hooks"].as_array().unwrap())
         .filter_map(|hook| hook["command"].as_str())
         .collect();
-    assert_eq!(commands.len(), 4, "{commands:?}");
+    assert_eq!(commands.len(), 3, "{commands:?}");
     assert!(
         commands.iter().all(|c| c.contains(&wanted)),
         "the hooks still point at the checkout: {commands:?}"

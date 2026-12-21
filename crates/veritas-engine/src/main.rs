@@ -24,6 +24,8 @@ struct Args {
     manifest: PathBuf,
     eval: Option<PathBuf>,
     hook: Option<Event>,
+    codex_hook_server: bool,
+    guard_codex_home: Option<PathBuf>,
     state: Option<PathBuf>,
     skills: Option<PathBuf>,
     epistemic: Option<PathBuf>,
@@ -54,13 +56,15 @@ veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> -
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
 [--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
-[--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
+[--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
     let mut manifest = None;
     let mut eval = None;
     let mut hook = None;
+    let mut codex_hook_server = false;
+    let mut guard_codex_home: Option<PathBuf> = None;
     let mut state = None;
     let mut skills = None;
     let mut epistemic = None;
@@ -135,6 +139,10 @@ fn parse_args() -> Result<Args, String> {
             no_state = true;
             continue;
         }
+        if flag == "--codex-hook-server" {
+            codex_hook_server = true;
+            continue;
+        }
         let value = args
             .next()
             .ok_or_else(|| format!("`{flag}` needs a value"))?;
@@ -152,6 +160,7 @@ fn parse_args() -> Result<Args, String> {
             "--state" => state = Some(PathBuf::from(value)),
             "--skills" => skills = Some(PathBuf::from(value)),
             "--epistemic" => epistemic = Some(PathBuf::from(value)),
+            "--guard-codex-home" => guard_codex_home = Some(PathBuf::from(value)),
             "--hook" => {
                 hook = Some(Event::parse(&value).ok_or_else(|| format!("unknown hook `{value}`"))?);
             }
@@ -189,6 +198,32 @@ fn parse_args() -> Result<Args, String> {
     if port.is_some() && !observatory {
         return Err("`--port` needs `--observatory`".to_owned());
     }
+    if codex_hook_server
+        && (eval.is_some()
+            || hook.is_some()
+            || check
+            || attest
+            || print_config
+            || apply.is_some()
+            || install.is_some()
+            || uninstall.is_some()
+            || doctor.is_some()
+            || scan
+            || capabilities
+            || promotions
+            || explain.is_some()
+            || refresh
+            || observatory
+            || inspect.is_some())
+    {
+        return Err("`--codex-hook-server` cannot be combined with another mode".to_owned());
+    }
+    if guard_codex_home
+        .as_ref()
+        .is_some_and(|path| !path.is_absolute())
+    {
+        return Err("`--guard-codex-home` requires an absolute path".to_owned());
+    }
     if author.is_some() && library.is_none() {
         return Err("`--author` needs `--library <dir>`".to_owned());
     }
@@ -212,6 +247,8 @@ fn parse_args() -> Result<Args, String> {
             manifest,
             eval,
             hook,
+            codex_hook_server,
+            guard_codex_home,
             state,
             skills,
             epistemic,
@@ -297,6 +334,14 @@ fn guarded_paths(args: &Args) -> (Vec<PathBuf>, Vec<PathBuf>) {
         // Where the engine is installed, whichever copy is running this hook.
         guarded.push(home.join(".local").join("bin").join("veritas-engine"));
         guarded.push(home.join(".cargo").join("bin").join("veritas-engine"));
+    }
+    for dir in args.guard_codex_home.iter().cloned().chain(
+        std::env::var_os("CODEX_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
+    ) {
+        guarded.push(dir.join("hooks.json"));
+        guarded.push(dir.join("config.toml"));
     }
     // Where ai-memory keeps its hook scripts, by its own rules for the data directory.
     let memory = std::env::var_os("AI_MEMORY_DATA_DIR")
@@ -687,7 +732,13 @@ fn run_doctor(path: &std::path::Path, setup: Result<veritas_engine::Setup, Strin
     println!("constitution and manifest load; matrix checked at start");
     println!("hooks in {}:", path.display());
     let mut healthy = true;
-    for (event, state) in veritas_engine::diagnose(&settings, &setup) {
+    let agent = veritas_engine::Homes::from_env()
+        .ok()
+        .filter(|homes| homes.hooks_file(veritas_engine::Agent::Codex) == path)
+        .map_or(veritas_engine::Agent::ClaudeCode, |_| {
+            veritas_engine::Agent::Codex
+        });
+    for (event, state) in veritas_engine::diagnose_for(&settings, &setup, agent) {
         match state {
             veritas_engine::HookState::Installed => println!("  ok      {event}"),
             veritas_engine::HookState::Missing => {
@@ -1118,6 +1169,20 @@ async fn main() -> ExitCode {
             cwd: std::env::current_dir().unwrap_or_default(),
             constitution: veritas_engine::constitution_version(&constitution),
         })
+    } else {
+        server
+    };
+    let (guarded, kept) = guarded_paths(&args);
+    let hook_config = veritas_engine::CodexHookConfig {
+        constitution: args.constitution.clone(),
+        manifest: args.manifest.clone(),
+        state: args.state.clone(),
+        protected: protected_paths(&args),
+        guarded,
+        kept,
+    };
+    let server = if args.codex_hook_server {
+        server.with_codex_hook(hook_config)
     } else {
         server
     };

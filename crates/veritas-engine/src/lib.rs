@@ -287,7 +287,6 @@ pub struct EngineServer {
     docs: Option<KnowledgeServer>,
     codex_hook: Option<Arc<CodexHookConfig>>,
     // Read by the `#[tool_handler]` expansion.
-    #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
 
@@ -441,6 +440,8 @@ impl EngineServer {
     /// # Errors
     /// [`EngineError::Classify`] when a keyword rule is malformed.
     pub fn new(model: Model) -> Result<Self, EngineError> {
+        let mut tool_router = Self::tool_router();
+        tool_router.remove_route("codex_pre_tool_use");
         Ok(Self {
             classifier: Arc::new(Classifier::from_model(&model)?),
             rules: Arc::new(Rules::from_model(&model)?),
@@ -453,7 +454,7 @@ impl EngineServer {
             learned: Arc::default(),
             docs: None,
             codex_hook: None,
-            tool_router: Self::tool_router(),
+            tool_router,
         })
     }
 
@@ -461,6 +462,13 @@ impl EngineServer {
     #[must_use]
     pub fn with_codex_hook(mut self, config: CodexHookConfig) -> Self {
         self.codex_hook = Some(Arc::new(config));
+        let mut router = Self::tool_router();
+        for tool in router.list_all() {
+            if tool.name != "codex_pre_tool_use" {
+                router.remove_route(&tool.name);
+            }
+        }
+        self.tool_router = router;
         self
     }
 
@@ -987,7 +995,7 @@ impl EngineServer {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.tool_router)]
 impl ServerHandler for EngineServer {
     fn supported_protocol_versions(
         &self,

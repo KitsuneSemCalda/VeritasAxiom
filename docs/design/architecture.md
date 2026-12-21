@@ -40,7 +40,8 @@ id in its environment, but learns it from per-call metadata (see `docs/design/sh
 The Codex installer also registers a second instance of the same binary as `veritas-hook`; its
 pre-tool hook uses an MCP elicitation for a single pending approval and requests blocking on hook
 failure. This instance uses the older MCP protocol needed for elicitation, while the ordinary server
-retains its full supported protocol range. The client must trust the installed hooks.
+retains its full supported protocol range. It exposes only the hook tool, so the ordinary tools are
+not duplicated. The client must trust the installed hooks.
 
 ## Crates
 

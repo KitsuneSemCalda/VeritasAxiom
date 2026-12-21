@@ -49,6 +49,7 @@ fn server_with_home(guard_codex_home: bool) -> (tempfile::TempDir, Server) {
     let init = server.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {"elicitation": {"form": {}}}, "clientInfo": {"name": "test", "version": "1"}}));
     assert!(init.get("result").is_some(), "{init}");
     server.notify("notifications/initialized");
+    assert_eq!(server.tool_names(), ["codex_pre_tool_use"]);
     (dir, server)
 }
 

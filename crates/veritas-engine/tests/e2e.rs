@@ -58,7 +58,6 @@ fn handshake_and_tool_list() {
         server.tool_names(),
         [
             "calc",
-            "codex_pre_tool_use",
             "constitution_get",
             "decide",
             "infer",

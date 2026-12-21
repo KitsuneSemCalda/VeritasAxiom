@@ -1,9 +1,9 @@
-//! The configuration that connects `veritas-engine` to Claude Code: the four hooks for
-//! `settings.json` and the MCP server entry. Pure data in, JSON out; the only file the binary
-//! writes is the settings file the operator names, after copying it to `<file>.bak`.
-//!
-//! Merging replaces this program's own hook entries and leaves everything else (other tools'
-//! hooks, other settings) as it was, so running it twice gives the same file.
+//! The configuration that connects `veritas-engine` to an agent: the four hooks (Claude Code's
+//! `settings.json`, Codex's `hooks.json`, same shape) and the MCP server entry. Merging replaces
+//! this program's own entries and leaves everything else as it was, so running it twice gives the
+//! same file. A file is written only when its content changes, atomically, after a backup named
+//! `<file>.bak-<unix time>` that no later run overwrites. The design follows what `ai-memory`
+//! does for its own `--apply`; no code was taken from it.
 
 use std::path::{Path, PathBuf};
 
@@ -188,31 +188,441 @@ pub fn diagnose(settings: &Value, setup: &Setup) -> Vec<(&'static str, HookState
         .collect()
 }
 
-/// Install the hooks into the settings file at `path` (created if missing), after copying an
-/// existing file to `<path>.bak`.
+/// What a write did to a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// The file already held exactly this; nothing was written and no backup was made.
+    Unchanged,
+    /// The file was written; `backup` is where its previous content went (`None` if it was new).
+    Written {
+        /// The copy of the file as it was before this write.
+        backup: Option<PathBuf>,
+    },
+}
+
+/// Write `new` to `path` if it differs from what is there: copy the old file to
+/// `<path>.bak-<unix time>` (owner-only on Unix, never over an existing backup), write a sibling
+/// temporary file, flush it and rename it over the target, keeping the target's permissions. A
+/// symbolic link is followed, so the file it points to is the one replaced.
+///
+/// # Errors
+/// The file cannot be read, backed up or written; on failure the old file is still there.
+pub fn write_if_changed(path: &Path, new: &str) -> Result<Applied, String> {
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let old = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if old.as_deref() == Some(new.as_bytes()) {
+        return Ok(Applied::Unchanged);
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let backup = match &old {
+        Some(bytes) => Some(write_backup(&path, bytes)?),
+        None => None,
+    };
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".veritas-tmp-{}", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    let result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(new.as_bytes())?;
+        file.sync_all()?;
+        if let Ok(meta) = std::fs::metadata(&path) {
+            std::fs::set_permissions(&temporary, meta.permissions())?;
+        }
+        std::fs::rename(&temporary, &path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("write {}: {e}", path.display()));
+    }
+    Ok(Applied::Written { backup })
+}
+
+/// `<path>.bak-<unix time>`, created exclusively (a clash within the same second takes `-1`, `-2`)
+/// and owner-only on Unix: a settings file can hold credentials.
+fn write_backup(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for attempt in 0..1000 {
+        let mut name = path.as_os_str().to_owned();
+        name.push(if attempt == 0 {
+            format!(".bak-{stamp}")
+        } else {
+            format!(".bak-{stamp}-{attempt}")
+        });
+        let backup = PathBuf::from(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&backup) {
+            Ok(mut file) => {
+                file.write_all(bytes)
+                    .and_then(|()| file.sync_all())
+                    .map_err(|e| format!("backup {}: {e}", backup.display()))?;
+                return Ok(backup);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("backup {}: {e}", backup.display())),
+        }
+    }
+    Err(format!("no free backup name next to {}", path.display()))
+}
+
+/// The file's JSON, `{}` when it is absent or empty.
+fn read_json(path: &Path) -> Result<Value, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => Ok(json!({})),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn pretty(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value)
+        .map(|text| format!("{text}\n"))
+        .map_err(|e| e.to_string())
+}
+
+/// Install the hooks into the settings file at `path` (created if missing). Nothing is written
+/// when the file already holds them.
 ///
 /// # Errors
 /// The file cannot be read, parsed, backed up or written, or has an unexpected shape.
-pub fn apply(path: &Path, setup: &Setup) -> Result<(), String> {
-    let existing = match std::fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => json!({}),
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+pub fn apply(path: &Path, setup: &Setup) -> Result<Applied, String> {
+    let merged = merge_settings(read_json(path)?, &setup.hooks()?)?;
+    write_if_changed(path, &pretty(&merged)?)
+}
+
+/// `settings` without this program's hook entries; an event left with no entries, and a `hooks`
+/// object left empty, are removed. Everything else is untouched.
+///
+/// # Errors
+/// `settings` is not a JSON object, or its `hooks` is not an object of arrays.
+pub fn remove_ours(mut settings: Value) -> Result<Value, String> {
+    let root = settings
+        .as_object_mut()
+        .ok_or("the settings file is not a JSON object")?;
+    let Some(hooks) = root.get_mut("hooks") else {
+        return Ok(settings);
     };
-    let merged = merge_settings(existing, &setup.hooks()?)?;
-    if path.exists() {
-        let mut backup = path.as_os_str().to_owned();
-        backup.push(".bak");
-        std::fs::copy(path, &backup).map_err(|e| format!("backup: {e}"))?;
+    let events = hooks
+        .as_object_mut()
+        .ok_or("`hooks` in the settings file is not an object")?;
+    for (event, list) in events.iter_mut() {
+        let list = list
+            .as_array_mut()
+            .ok_or_else(|| format!("`hooks.{event}` in the settings file is not an array"))?;
+        list.retain(|entry| !is_ours(entry));
     }
-    let text = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
-    // Write beside the target and rename, so a crash leaves the old file.
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".veritas-tmp");
-    std::fs::write(&temporary, format!("{text}\n")).map_err(|e| format!("write: {e}"))?;
-    std::fs::rename(&temporary, path).map_err(|e| format!("rename: {e}"))
+    events.retain(|_, list| list.as_array().is_some_and(|l| !l.is_empty()));
+    if events.is_empty() {
+        root.remove("hooks");
+    }
+    Ok(settings)
+}
+
+/// Remove this program's hooks from the settings file at `path`. A file that does not exist is left
+/// alone.
+///
+/// # Errors
+/// The file cannot be read, parsed, backed up or written, or has an unexpected shape.
+pub fn remove(path: &Path) -> Result<Applied, String> {
+    if !path.exists() {
+        return Ok(Applied::Unchanged);
+    }
+    let cleaned = remove_ours(read_json(path)?)?;
+    write_if_changed(path, &pretty(&cleaned)?)
+}
+
+/// An agent this program can configure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agent {
+    /// Claude Code: hooks in `~/.claude/settings.json`; the MCP entry is `.mcp.json` or
+    /// `claude mcp add`, which this program prints and does not write.
+    ClaudeCode,
+    /// Codex CLI: hooks in `$CODEX_HOME/hooks.json`, the MCP entry in `$CODEX_HOME/config.toml`.
+    Codex,
+}
+
+impl Agent {
+    /// `claude-code` or `codex`.
+    ///
+    /// # Errors
+    /// Any other name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "claude-code" | "claude" => Ok(Self::ClaudeCode),
+            "codex" => Ok(Self::Codex),
+            other => Err(format!(
+                "unknown agent `{other}`; expected `claude-code` (or `claude`) or `codex`"
+            )),
+        }
+    }
+
+    /// The name `--agent` takes.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+/// Where each agent keeps its files. `codex_home` is the value of `CODEX_HOME`, which moves the whole
+/// Codex configuration directory: hooks written under `~/.codex` would never be read by a Codex
+/// started with it set.
+#[derive(Debug, Clone)]
+pub struct Homes {
+    /// The user's home directory.
+    pub home: PathBuf,
+    /// `CODEX_HOME`, when set and not empty.
+    pub codex_home: Option<PathBuf>,
+}
+
+impl Homes {
+    /// From the environment (`HOME`, or `USERPROFILE` on Windows, and `CODEX_HOME`).
+    ///
+    /// # Errors
+    /// No home directory is set.
+    pub fn from_env() -> Result<Self, String> {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .ok_or("neither HOME nor USERPROFILE is set")?;
+        let codex_home = std::env::var_os("CODEX_HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from);
+        Ok(Self { home, codex_home })
+    }
+
+    fn codex_dir(&self) -> PathBuf {
+        self.codex_home
+            .clone()
+            .unwrap_or_else(|| self.home.join(".codex"))
+    }
+
+    /// The agent's hooks file.
+    #[must_use]
+    pub fn hooks_file(&self, agent: Agent) -> PathBuf {
+        match agent {
+            Agent::ClaudeCode => self.home.join(".claude").join("settings.json"),
+            Agent::Codex => self.codex_dir().join("hooks.json"),
+        }
+    }
+
+    /// The file holding the MCP entry, for the agents that have one this program writes.
+    #[must_use]
+    pub fn mcp_file(&self, agent: Agent) -> Option<PathBuf> {
+        match agent {
+            Agent::ClaudeCode => None,
+            Agent::Codex => Some(self.codex_dir().join("config.toml")),
+        }
+    }
+}
+
+const TOML_BEGIN: &str =
+    "# >>> veritas-engine (managed by `veritas-engine --install`; edits inside are replaced) >>>";
+const TOML_END: &str = "# <<< veritas-engine <<<";
+
+/// A TOML basic string. JSON's escapes are TOML's.
+fn toml_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+impl Setup {
+    /// The MCP entry as a managed block for Codex's `config.toml`.
+    #[must_use]
+    pub fn mcp_toml(&self) -> String {
+        let args: Vec<String> = self.mcp()["mcpServers"]["veritas-engine"]["args"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(toml_string)
+            .collect();
+        format!(
+            "{TOML_BEGIN}\n[mcp_servers.veritas-engine]\ncommand = {}\nargs = [{}]\n{TOML_END}\n",
+            toml_string(&self.binary.to_string_lossy()),
+            args.join(", ")
+        )
+    }
+}
+
+/// Whether a line opens the table this program registers, however the key is quoted.
+fn opens_our_table(line: &str) -> bool {
+    let line = line.trim();
+    [
+        "[mcp_servers.veritas-engine]",
+        "[mcp_servers.\"veritas-engine\"]",
+        "[mcp_servers.'veritas-engine']",
+    ]
+    .iter()
+    .any(|table| line.starts_with(table))
+}
+
+/// The managed block's byte range, or `None`; an unpaired marker is an error.
+fn block_range(text: &str) -> Result<Option<(usize, usize)>, String> {
+    match (text.find(TOML_BEGIN), text.find(TOML_END)) {
+        (None, None) => Ok(None),
+        (Some(begin), Some(end)) if begin < end => {
+            let end = text[end..]
+                .find('\n')
+                .map_or(text.len(), |newline| end + newline + 1);
+            Ok(Some((begin, end)))
+        }
+        _ => Err("the managed block's markers are not a begin line followed by an end line; fix or remove them by hand".to_owned()),
+    }
+}
+
+/// `config.toml` text with the managed block installed or replaced. Everything outside the block
+/// is returned byte for byte; the file is never parsed, so a comment or a value in it cannot be
+/// lost or read.
+///
+/// # Errors
+/// The file defines `[mcp_servers.veritas-engine]` outside the block (a second definition would make
+/// the file invalid TOML), or the block's markers are unpaired.
+pub fn merge_toml_block(existing: &str, block: &str) -> Result<String, String> {
+    if let Some((begin, end)) = block_range(existing)? {
+        return Ok(format!("{}{block}{}", &existing[..begin], &existing[end..]));
+    }
+    if existing.lines().any(opens_our_table) {
+        return Err(
+            "config.toml already defines [mcp_servers.veritas-engine] outside the managed block; \
+                    remove that table or move it into the block, then run again"
+                .to_owned(),
+        );
+    }
+    let mut out = existing.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(block);
+    Ok(out)
+}
+
+/// `config.toml` text without the managed block (and the blank line that separated it).
+///
+/// # Errors
+/// The block's markers are unpaired.
+pub fn remove_toml_block(existing: &str) -> Result<String, String> {
+    let Some((begin, end)) = block_range(existing)? else {
+        return Ok(existing.to_owned());
+    };
+    let before = existing[..begin].trim_end_matches('\n');
+    let after = existing[end..].trim_start_matches('\n');
+    Ok(match (before.is_empty(), after.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => after.to_owned(),
+        (false, true) => format!("{before}\n"),
+        (false, false) => format!("{before}\n\n{after}"),
+    })
+}
+
+/// One file an install or uninstall looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallReport {
+    /// The file.
+    pub file: PathBuf,
+    /// What happened to it.
+    pub change: Applied,
+}
+
+/// Install the hooks, and for Codex the MCP entry, into the agent's own files.
+///
+/// # Errors
+/// A file cannot be read, parsed or written, or has an unexpected shape; files done before it stay
+/// done, each with its own backup.
+pub fn install(agent: Agent, setup: &Setup, homes: &Homes) -> Result<Vec<InstallReport>, String> {
+    let mut reports = Vec::new();
+    let file = homes.hooks_file(agent);
+    reports.push(InstallReport {
+        change: apply(&file, setup)?,
+        file,
+    });
+    if let Some(file) = homes.mcp_file(agent) {
+        let existing = read_text(&file)?;
+        let merged = merge_toml_block(&existing, &setup.mcp_toml())?;
+        reports.push(InstallReport {
+            change: write_if_changed(&file, &merged)?,
+            file,
+        });
+    }
+    Ok(reports)
+}
+
+/// Remove what [`install`] put into the agent's files.
+///
+/// # Errors
+/// A file cannot be read, parsed or written, or has an unexpected shape.
+pub fn uninstall(agent: Agent, homes: &Homes) -> Result<Vec<InstallReport>, String> {
+    let mut reports = Vec::new();
+    let file = homes.hooks_file(agent);
+    reports.push(InstallReport {
+        change: remove(&file)?,
+        file,
+    });
+    if let Some(file) = homes.mcp_file(agent) {
+        let change = if file.exists() {
+            write_if_changed(&file, &remove_toml_block(&read_text(&file)?)?)?
+        } else {
+            Applied::Unchanged
+        };
+        reports.push(InstallReport { file, change });
+    }
+    Ok(reports)
+}
+
+/// What an agent's own files hold, one line per thing install would write: each hook event, and for
+/// Codex the MCP block. Nothing is written.
+///
+/// # Errors
+/// A file exists but cannot be read or parsed.
+pub fn doctor(
+    agent: Agent,
+    setup: &Setup,
+    homes: &Homes,
+) -> Result<Vec<(String, HookState)>, String> {
+    let mut lines: Vec<(String, HookState)> =
+        diagnose(&read_json(&homes.hooks_file(agent))?, setup)
+            .into_iter()
+            .map(|(event, state)| (event.to_owned(), state))
+            .collect();
+    if let Some(file) = homes.mcp_file(agent) {
+        let text = read_text(&file)?;
+        let state = match block_range(&text)? {
+            None => HookState::Missing,
+            Some((begin, end)) if text[begin..end] == setup.mcp_toml() => HookState::Installed,
+            Some(_) => {
+                HookState::Stale("the block differs from what install would write".to_owned())
+            }
+        };
+        lines.push(("mcp server".to_owned(), state));
+    }
+    Ok(lines)
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
 }
 
 #[cfg(test)]

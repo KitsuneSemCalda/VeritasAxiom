@@ -738,15 +738,400 @@ fn print_config_and_apply_install_the_hooks_without_touching_other_entries() {
     assert_eq!(merged["theme"], "dark");
     assert_eq!(merged["hooks"]["Stop"].as_array().unwrap().len(), 2);
     assert_eq!(merged["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(fx.temp.path().join("settings.json.bak")).unwrap(),
-        other
-    );
-    // A second run changes nothing.
-    let (exit, _, _) = run_to_exit(EXE, &args);
+    let backups: Vec<_> = std::fs::read_dir(fx.temp.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("settings.json.bak-")
+        })
+        .collect();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), other);
+    // A second run changes nothing and writes no second backup.
+    let (exit, out, _) = run_to_exit(EXE, &args);
     assert_eq!(exit, Some(0));
+    assert!(out.contains("nothing written"), "{out}");
+    assert_eq!(std::fs::read_dir(fx.temp.path()).unwrap().count(), 5);
     let again: Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
     assert_eq!(again, merged);
+}
+
+/// Run the real binary with a private HOME, so the operator's own agent files are never touched.
+fn run_with_home(
+    args: &[std::ffi::OsString],
+    home: &std::path::Path,
+    codex_home: Option<&std::path::Path>,
+) -> (Option<i32>, String, String) {
+    let mut command = std::process::Command::new(EXE);
+    command
+        .args(args)
+        .env("HOME", home)
+        .env_remove("USERPROFILE")
+        .env_remove("CODEX_HOME")
+        // Where `install` puts the constitution, whatever the platform calls it.
+        .env("XDG_DATA_HOME", home.join("share"))
+        .env("LOCALAPPDATA", home.join("share"))
+        .stdin(std::process::Stdio::null());
+    if let Some(codex_home) = codex_home {
+        command.env("CODEX_HOME", codex_home);
+    }
+    let output = command.output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn install_and_uninstall_configure_each_agent_in_its_own_files() {
+    let fx = fixture();
+    let home = fx.temp.path().join("home");
+    let codex = fx.temp.path().join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    // Claude Code: hooks only, in ~/.claude/settings.json.
+    let mut args = fx.args();
+    args.extend(["--install".into(), "claude-code".into()]);
+    let (exit, out, err) = run_with_home(&args, &home, Some(&codex));
+    assert_eq!(exit, Some(0), "{out}{err}");
+    let settings = home.join(".claude/settings.json");
+    assert!(
+        std::fs::read_to_string(&settings)
+            .unwrap()
+            .contains("--hook pre-tool-use"),
+    );
+    assert!(!codex.exists(), "Claude Code's install touched CODEX_HOME");
+
+    // Codex with CODEX_HOME: hooks.json and a managed block in config.toml, nothing in ~/.codex.
+    std::fs::create_dir_all(&codex).unwrap();
+    let operator = "model = \"x\"  # mine\n";
+    std::fs::write(codex.join("config.toml"), operator).unwrap();
+    let mut args = fx.args();
+    args.extend(["--install".into(), "codex".into()]);
+    let (exit, out, err) = run_with_home(&args, &home, Some(&codex));
+    assert_eq!(exit, Some(0), "{out}{err}");
+    assert!(
+        std::fs::read_to_string(codex.join("hooks.json"))
+            .unwrap()
+            .contains("--hook stop")
+    );
+    let toml = std::fs::read_to_string(codex.join("config.toml")).unwrap();
+    assert!(toml.starts_with(operator) && toml.contains("[mcp_servers.veritas-engine]"));
+    assert!(!home.join(".codex").exists());
+    let (_, out, _) = run_with_home(&args, &home, Some(&codex));
+    assert_eq!(out.matches("unchanged").count(), 2, "{out}");
+
+    // The hooks guard a copy under the data directory, not the checkout they were installed from.
+    let copy = home.join("share/veritas-axiom/constitution");
+    assert!(copy.join("RULES.md").is_file(), "no installed copy");
+    // Compared after decoding the JSON: on Windows the file holds each backslash twice.
+    let hooks: Value =
+        serde_json::from_str(&std::fs::read_to_string(codex.join("hooks.json")).unwrap()).unwrap();
+    let wanted = copy.canonicalize().unwrap().display().to_string();
+    let commands: Vec<&str> = hooks["hooks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|entries| entries.as_array().unwrap())
+        .flat_map(|entry| entry["hooks"].as_array().unwrap())
+        .filter_map(|hook| hook["command"].as_str())
+        .collect();
+    assert_eq!(commands.len(), 4, "{commands:?}");
+    assert!(
+        commands.iter().all(|c| c.contains(&wanted)),
+        "the hooks still point at the checkout: {commands:?}"
+    );
+    // The doctor agrees with what install wrote.
+    let mut doctor = vec![
+        "--constitution".into(),
+        copy.clone().into(),
+        "--manifest".into(),
+        fx.manifest.clone().into(),
+    ];
+    doctor.extend(["--doctor".into(), codex.join("hooks.json").into()]);
+    assert_eq!(run_with_home(&doctor, &home, Some(&codex)).0, Some(0));
+
+    // Uninstall needs neither a loadable constitution nor its paths.
+    std::fs::write(fx.constitution.join("RULES.md"), "# tampered\n").unwrap();
+    for agent in ["codex", "claude-code"] {
+        let args = vec!["--uninstall".into(), agent.into()];
+        let (exit, out, err) = run_with_home(&args, &home, Some(&codex));
+        assert_eq!(exit, Some(0), "{out}{err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(codex.join("config.toml")).unwrap(),
+        operator
+    );
+    for file in [codex.join("hooks.json"), settings] {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !text.contains("veritas-engine"),
+            "{}: {text}",
+            file.display()
+        );
+    }
+}
+
+/// A private HOME and a PATH that starts with fake agents, each recording how it was started.
+struct Bench {
+    fx: Fixture,
+    home: std::path::PathBuf,
+    bin: std::path::PathBuf,
+}
+
+impl Bench {
+    fn new(fakes: &[&str]) -> Self {
+        let fx = fixture();
+        let home = fx.temp.path().join("home");
+        let bin = fx.temp.path().join("bin");
+        std::fs::create_dir_all(home.join(".config/veritas")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(&fx.manifest, home.join(".config/veritas/MANIFEST.sha256")).unwrap();
+        for name in fakes {
+            let path = bin.join(name);
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\n{{ echo \"{name} $*\"; echo \"C=$VERITAS_CONSTITUTION M=$VERITAS_MANIFEST\"; }} > \"{}/{name}.ran\"\n",
+                    bin.display()
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::PermissionsExt::set_mode(
+                &mut std::fs::metadata(&path).unwrap().permissions(),
+                0o755,
+            );
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
+        Self { fx, home, bin }
+    }
+
+    fn run(
+        &self,
+        args: &[&str],
+        cwd: &std::path::Path,
+        env: &[(&str, &std::path::Path)],
+    ) -> (Option<i32>, String, String) {
+        // Only the fakes and the system directories: the operator's own `ai-memory`, `claude` or
+        // `codex` must never be reachable from a test.
+        let path = format!("{}:/usr/bin:/bin", self.bin.display());
+        let mut command = std::process::Command::new(EXE);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", &self.home)
+            .env("PATH", path)
+            .env_remove("CODEX_HOME")
+            // Where `install` puts the constitution, whatever the platform calls it.
+            .env("XDG_DATA_HOME", self.home.join("share"))
+            .env("LOCALAPPDATA", self.home.join("share"))
+            .env_remove("VERITAS_CONSTITUTION")
+            .env_remove("VERITAS_MANIFEST")
+            .env_remove("XDG_STATE_HOME")
+            .stdin(std::process::Stdio::null());
+        for (k, v) in env {
+            command.env(k, v);
+        }
+        let out = command.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn ran(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.bin.join(format!("{name}.ran"))).ok()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn run_wires_the_agent_then_starts_it_through_ai_memory() {
+    let b = Bench::new(&["ai-memory", "claude"]);
+    let c = b.fx.constitution.clone();
+    let (exit, _, err) = b.run(
+        &["run", "--yolo", "claude", "--", "--model", "x"],
+        &b.home,
+        &[("VERITAS_CONSTITUTION", &c)],
+    );
+    assert_eq!(exit, Some(0), "{err}");
+    let ran = b.ran("ai-memory").expect("ai-memory was not started");
+    assert!(
+        ran.starts_with("ai-memory run --yolo claude --model x"),
+        "{ran}"
+    );
+    // The agent is told about the installed copy, not the checkout it was wired from.
+    let copy = b.home.join("share/veritas-axiom/constitution");
+    assert!(
+        ran.contains(&format!("C={}", copy.canonicalize().unwrap().display())),
+        "{ran}"
+    );
+    assert!(b.ran("claude").is_none(), "went around ai-memory");
+    let settings = std::fs::read_to_string(b.home.join(".claude/settings.json")).unwrap();
+    assert!(settings.contains("--hook pre-tool-use"), "{settings}");
+    assert!(err.contains("wired"), "{err}");
+    // A second run finds everything in place and says nothing about wiring.
+    let (_, _, err) = b.run(&["run", "claude"], &b.home, &[("VERITAS_CONSTITUTION", &c)]);
+    assert!(!err.contains("wired"), "{err}");
+}
+
+/// A second session in a checkout whose workstream is taken needs `ai-memory run --new <name>`.
+#[cfg(unix)]
+#[test]
+fn run_hands_ai_memorys_options_on_before_the_agent_and_the_native_arguments_after() {
+    let b = Bench::new(&["ai-memory"]);
+    let c = b.fx.constitution.clone();
+    let (exit, _, err) = b.run(
+        &[
+            "run", "--new", "side", "--yolo", "codex", "--", "--model", "x",
+        ],
+        &b.home,
+        &[("VERITAS_CONSTITUTION", &c)],
+    );
+    assert_eq!(exit, Some(0), "{err}");
+    let ran = b.ran("ai-memory").unwrap();
+    assert!(
+        ran.starts_with("ai-memory run --new side --yolo codex --model x"),
+        "{ran}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_without_ai_memory_starts_the_agent_itself_and_maps_yolo() {
+    let b = Bench::new(&["ai-memory", "codex"]);
+    let c = b.fx.constitution.clone();
+    let (exit, _, err) = b.run(
+        &["run", "--no-ai-memory", "--yolo", "codex"],
+        &b.home,
+        &[("VERITAS_CONSTITUTION", &c)],
+    );
+    assert_eq!(exit, Some(0), "{err}");
+    let ran = b.ran("codex").unwrap();
+    assert!(
+        ran.starts_with("codex --dangerously-bypass-approvals-and-sandbox"),
+        "{ran}"
+    );
+    assert!(
+        b.home.join(".codex/hooks.json").exists() && b.home.join(".codex/config.toml").exists()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_with_no_autowire_writes_nothing_and_a_bad_constitution_starts_nothing() {
+    let b = Bench::new(&["ai-memory"]);
+    let c = b.fx.constitution.clone();
+    let (exit, _, err) = b.run(
+        &["run", "--no-autowire", "codex"],
+        &b.home,
+        &[("VERITAS_CONSTITUTION", &c)],
+    );
+    assert_eq!(exit, Some(0), "{err}");
+    assert!(b.ran("ai-memory").is_some());
+    assert!(
+        !b.home.join(".codex").exists(),
+        "--no-autowire wrote to the agent's files"
+    );
+
+    let _ = std::fs::remove_file(b.bin.join("ai-memory.ran"));
+    std::fs::write(c.join("RULES.md"), "# tampered\n").unwrap();
+    let (exit, _, err) = b.run(&["run", "codex"], &b.home, &[("VERITAS_CONSTITUTION", &c)]);
+    assert_eq!(exit, Some(1), "{err}");
+    assert!(err.contains("does not load"), "{err}");
+    assert!(
+        b.ran("ai-memory").is_none(),
+        "the agent started under a constitution that does not load"
+    );
+    assert!(!b.home.join(".codex").exists());
+}
+
+#[test]
+fn paths_default_to_the_operators_manifest_and_the_nearest_constitution() {
+    let b = Bench::new(&[]);
+    // The fixture's constitution moves under a project directory, found from a subdirectory.
+    let project = b.fx.temp.path().join("project");
+    let sub = project.join("src/deep");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::rename(&b.fx.constitution, project.join("constitution")).unwrap();
+    // The manifest the fixture wrote hashes by relative path, so it still matches.
+    let (exit, out, err) = b.run(&["doctor", "codex"], &sub, &[]);
+    assert_eq!(exit, Some(1), "{out}{err}");
+    assert!(
+        out.contains("MISSING pre-tool-use") || out.contains("MISSING PreToolUse"),
+        "{out}"
+    );
+    let (exit, _, err) = b.run(&["install", "codex"], &sub, &[]);
+    assert_eq!(exit, Some(0), "{err}");
+    let (exit, out, err) = b.run(&["doctor", "codex"], &sub, &[]);
+    assert_eq!(exit, Some(0), "{out}{err}");
+    assert!(out.contains("ok      mcp server"), "{out}");
+    // Once installed, it no longer matters where it is run from: the copy is found.
+    let (exit, out, err) = b.run(&["doctor", "codex"], &b.home, &[]);
+    assert_eq!(exit, Some(0), "{out}{err}");
+    // With nothing installed and no project, it says what to do instead of guessing.
+    let empty = Bench::new(&[]);
+    let nowhere = tempfile::tempdir().unwrap();
+    let (exit, _, err) = empty.run(&["doctor"], nowhere.path(), &[]);
+    assert_eq!(exit, Some(2), "{err}");
+    assert!(
+        err.contains("VERITAS_CONSTITUTION") && err.contains("install"),
+        "{err}"
+    );
+    // Uninstall needs none of it.
+    let (exit, _, err) = b.run(&["uninstall", "codex"], &b.home, &[]);
+    assert_eq!(exit, Some(0), "{err}");
+    assert_eq!(b.run(&["doctor", "codex"], &sub, &[]).0, Some(1));
+}
+
+#[test]
+fn a_malformed_subcommand_prints_the_usage_and_exits_2() {
+    let b = Bench::new(&[]);
+    for args in [
+        &["run"][..],
+        &["run", "cursor"],
+        &["install", "codex", "--yolo"],
+    ] {
+        let (exit, _, err) = b.run(args, &b.home, &[]);
+        assert_eq!(exit, Some(2), "{args:?}: {err}");
+        assert!(err.contains("subcommands"), "{err}");
+    }
+}
+
+#[test]
+fn install_refuses_an_unknown_agent_a_bad_constitution_and_a_combination() {
+    let fx = fixture();
+    let home = fx.temp.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let mut args = fx.args();
+    args.extend(["--install".into(), "cursor".into()]);
+    let (exit, _, err) = run_with_home(&args, &home, None);
+    assert_eq!(exit, Some(2), "{err}");
+    assert!(
+        err.contains("claude-code") && err.contains("codex"),
+        "{err}"
+    );
+
+    let mut args = fx.args();
+    args.extend(["--install".into(), "codex".into(), "--check".into()]);
+    assert_eq!(run_with_home(&args, &home, None).0, Some(2));
+
+    // A constitution that does not load installs nothing: the hooks would only ask about everything.
+    std::fs::write(fx.constitution.join("RULES.md"), "# tampered\n").unwrap();
+    let mut args = fx.args();
+    args.extend(["--install".into(), "codex".into()]);
+    let (exit, _, err) = run_with_home(&args, &home, None);
+    assert_eq!(exit, Some(1), "{err}");
+    assert!(!home.join(".codex").exists());
 }
 
 #[test]

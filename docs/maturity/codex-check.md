@@ -8,7 +8,7 @@ the measurement, with its limits.
 |---|---|
 | Codex | `codex-cli 0.175.0`, model `gpt-6.3-astra` (the account's default; reasoning effort none) |
 | Machine | Linux, the operator's, one session each |
-| Runs | seven `codex exec` runs (the first hung waiting for stdin and captured nothing; the other six were `--ephemeral`, about 8 to 10 thousand tokens each), on the operator's own account, started by the operator's request |
+| Runs | eight `codex exec` runs (the first hung waiting for stdin and captured nothing; run 7 only recorded the MCP traffic; the others were `--ephemeral`, about 8 to 10 thousand tokens each), on the operator's own account, started by the operator's request |
 | Isolation | a temporary `CODEX_HOME` holding a link to the account's `auth.json` and either a capture script or the real hooks; a temporary project; a **copy** of the constitution with a manifest made for the copy; `-s read-only`; `--dangerously-bypass-hook-trust` (project-local hooks are ignored otherwise). The real constitution and the user's Codex configuration were not touched |
 
 ## Observed
@@ -39,7 +39,7 @@ command that succeeded and one that failed):
 | Check | Result |
 |---|---|
 | `decide` called through Codex | Worked (`blocked_pending`) |
-| Shared evidence with the hooks | **Not available.** `evidence_context.shared: false`; the server saw no session id. The environment it receives has no variable that names the session or thread (names matching session, thread, codex or turn: only `PWD` and `PATH`). The hooks do get a `session_id`, so the two cannot be tied together |
+| Shared evidence with the hooks | **Not through the environment** (no variable names the session or thread; names matching session, thread, codex or turn: only `PWD` and `PATH`). **Through `_meta`:** a logging wrapper in front of the server (run 7) recorded that `tools/call` carries `params._meta["x-codex-turn-metadata"]` with `session_id` (equal to the `session id:` Codex prints and to the hooks' `session_id`), `thread_id`, `turn_id` and the sandbox mode; `server/discover` and `tools/list` carry none. The server now reads it (see `docs/design/shared-evidence.md`) |
 
 ## What follows from it
 
@@ -50,14 +50,14 @@ command that succeeded and one that failed):
   heuristic that differs per test runner.
 - Blocking works on Codex for the guard (`deny`). `ask` was not exercised: `codex exec` is
   non-interactive.
-- Codex has no installer in this repository (`--print-config` and `--apply` are Claude Code's).
+- `--install codex` writes `$CODEX_HOME/hooks.json` and the MCP block in `config.toml` (tested against a
+  private `HOME`; the Codex runs above used hand-written copies of the same shape).
 
 ## Not measured
 
 Other Codex versions or models; an interactive session, where `ask` has an answer; the hook trust
 flow in normal use (a project-local `hooks.json` is ignored until trusted, which the runs bypassed);
-`Stop` with checks owed; the MCP session id carried some other way (a request header or `_meta`) that an
-environment variable would not show; Windows and macOS. One session each: no measure of how stable the
+`Stop` with checks owed; whether `_meta` carries the id after a resumed Codex session; Windows and macOS. One session each: no measure of how stable the
 payload is.
 
 A note on handling: the user's real `~/.codex/config.toml` was read once while looking for how hooks are

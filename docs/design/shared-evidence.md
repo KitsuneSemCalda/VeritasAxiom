@@ -22,7 +22,7 @@ What identifies "the same context", and where each part comes from:
 
 | Part | Hook | MCP server | Trusted because |
 |---|---|---|---|
-| session | `session_id` in the event payload | `CLAUDE_CODE_SESSION_ID` in the server's own environment | the harness sets both; a tool argument is never read |
+| session | `session_id` in the event payload | `CLAUDE_CODE_SESSION_ID` in the server's own environment; failing that, the `session_id` in `_meta["x-codex-turn-metadata"]` of a `tools/call` (Codex) | the harness sets each; a tool argument is never read |
 | directory | `cwd` in the payload | the server's working directory | same |
 | constitution version | the loaded constitution's hash | the same | computed, not supplied |
 | working tree | `git ls-files` + a content hash, at the time of the run | the same, now | computed from the files |
@@ -33,8 +33,14 @@ its environment-variable reference; reported to differ from the hooks' id after 
 versions before 2.1.163, in which case nothing is shared and `decide` says so). Where the harness
 gives the server no session id, the server shares nothing: it answers `blocked_pending` and
 `evidence_context.why_not` / `what_to_do` say why. **Codex was measured** (`docs/maturity/codex-check.md`,
-0.175.0): its MCP server's environment has no session id, so that case takes the same conservative
-path, and the hooks' `session_id` cannot be tied to it.
+0.175.0): its MCP server's environment has no session id, but every `tools/call` carries it in
+`params._meta["x-codex-turn-metadata"].session_id`, equal to the hooks' `session_id`. The server reads
+it under three rules: the environment's id, when there is one, always wins; only a plain id is taken
+(letters, digits, `-`, `_`, at most 128); and a stdio server belongs to one session, so the first id it
+is told is kept and a call that names a different one makes every later call a conflict that reads no
+evidence (`evidence_context.session_conflict`), so a call cannot point the server at another session's
+file. `_meta` is written by the harness; the model controls only the tool arguments, which are still
+never read.
 
 ## What a record proves, and when it stops
 

@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Added
+- `run` hands the options of `ai-memory run` (`--new`, `--workstream`, `--fresh`, ...) on to it; a
+  second session in a checkout whose workstream is taken needs `--new <name>`.
+- `install` and `run` (and `--install`) copy the constitution to `~/.local/share/veritas-axiom/` and
+  point the hooks and the MCP entry at the copy, after checking it against the operator's manifest
+  twice; the copy it replaces is kept. With no flag or variable, `run` and `doctor` use the installed
+  copy.
+- Subcommands `run`, `install`, `uninstall` and `doctor`, in the shape of `ai-memory`. `run <claude|codex>`
+  checks that the constitution loads, wires the agent (unless `--no-autowire`) and starts
+  `ai-memory run` for it, or the agent itself. Paths come from a flag, then `VERITAS_CONSTITUTION` /
+  `VERITAS_MANIFEST`, then `~/.config/veritas` and the nearest `constitution/`. The flag form is
+  unchanged, so installed hooks keep working.
+- `--install <claude-code|codex>` and `--uninstall <claude-code|codex>`: write the hooks, and for Codex
+  the MCP entry, into the agent's own files (`$CODEX_HOME` honored). The Codex `config.toml` is never
+  parsed; a marked block is inserted, replaced or removed and the rest returns byte for byte.
+  `--uninstall` works when the constitution does not load.
+
+### Fixed
+- On Codex the MCP server could not be tied to the hooks' session: it gets no environment variable
+  for it. It now reads the id Codex writes in every `tools/call`
+  (`_meta["x-codex-turn-metadata"].session_id`, measured on 0.175.0), so `decide` and `knowledge observe`
+  share the hooks' evidence there. The environment's id wins when there is one, only a plain id is
+  taken, and a server keeps the first id it is told: a call naming another session reads nothing
+  (`evidence_context.session_conflict`).
+- `--apply` copied the file to `<file>.bak` on every run, so a second run replaced the operator's
+  original with the already-merged file. A file is now written only when it changes, after a
+  `<file>.bak-<unix time>` backup that is owner-only and never overwrites an earlier one; the write is
+  atomic, keeps the file's mode and follows a symbolic link.
+
 ## 0.1.3
 
 **Versioning.** The pre-1.0 policy under 0.1.1 applies: a patch. By a SemVer reading the hook change

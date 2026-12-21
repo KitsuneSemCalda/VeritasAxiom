@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.4
+
+**Versioning.** The pre-1.0 policy under 0.1.1 applies: a patch. By a SemVer reading the new
+subcommands and flags under Added would be a minor.
+
 ### Added
 - `run` hands the options of `ai-memory run` (`--new`, `--workstream`, `--fresh`, ...) on to it; a
   second session in a checkout whose workstream is taken needs `--new <name>`.

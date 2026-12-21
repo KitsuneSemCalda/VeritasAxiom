@@ -828,11 +828,22 @@ fn install_and_uninstall_configure_each_agent_in_its_own_files() {
     // The hooks guard a copy under the data directory, not the checkout they were installed from.
     let copy = home.join("share/veritas-axiom/constitution");
     assert!(copy.join("RULES.md").is_file(), "no installed copy");
+    // Compared after decoding the JSON: on Windows the file holds each backslash twice.
+    let hooks: Value =
+        serde_json::from_str(&std::fs::read_to_string(codex.join("hooks.json")).unwrap()).unwrap();
+    let wanted = copy.canonicalize().unwrap().display().to_string();
+    let commands: Vec<&str> = hooks["hooks"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|entries| entries.as_array().unwrap())
+        .flat_map(|entry| entry["hooks"].as_array().unwrap())
+        .filter_map(|hook| hook["command"].as_str())
+        .collect();
+    assert_eq!(commands.len(), 4, "{commands:?}");
     assert!(
-        std::fs::read_to_string(codex.join("hooks.json"))
-            .unwrap()
-            .contains(&copy.canonicalize().unwrap().display().to_string()),
-        "the hooks still point at the checkout"
+        commands.iter().all(|c| c.contains(&wanted)),
+        "the hooks still point at the checkout: {commands:?}"
     );
     // The doctor agrees with what install wrote.
     let mut doctor = vec![

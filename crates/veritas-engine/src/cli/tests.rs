@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{Command, Paths, data_dir, parse, resolve};
+use super::{Command, Paths, parse, resolve};
 use crate::install::Agent;
 
 fn words(line: &str) -> Vec<String> {
@@ -249,6 +249,7 @@ fn the_installed_copy_is_preferred_to_the_one_found_in_the_project() {
 #[cfg(unix)]
 #[test]
 fn the_data_directory_follows_xdg_and_ignores_a_relative_value() {
+    use super::data_dir;
     let home = PathBuf::from("/home/u");
     assert_eq!(
         data_dir(&env_of(vec![]), &home),
@@ -260,5 +261,23 @@ fn the_data_directory_follows_xdg_and_ignores_a_relative_value() {
     assert_eq!(
         data_dir(&relative, &home),
         PathBuf::from("/home/u/.local/share/veritas-axiom")
+    );
+}
+
+/// Windows keeps it under `LOCALAPPDATA`, and ignores a relative value there too.
+#[cfg(windows)]
+#[test]
+fn the_data_directory_follows_localappdata_and_ignores_a_relative_value() {
+    use super::data_dir;
+    let home = PathBuf::from(r"C:\Users\u");
+    let set = env_of(vec![("LOCALAPPDATA", r"C:\Data".to_owned())]);
+    assert_eq!(
+        data_dir(&set, &home),
+        PathBuf::from(r"C:\Data").join("veritas-axiom")
+    );
+    let relative = env_of(vec![("LOCALAPPDATA", "relative".to_owned())]);
+    assert_eq!(
+        data_dir(&relative, &home),
+        home.join("AppData/Local").join("veritas-axiom")
     );
 }

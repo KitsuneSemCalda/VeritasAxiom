@@ -165,7 +165,17 @@ pub async fn check(
                         ))
                     }
                 }
-                _ => response(denial("VeritasAxiom: approval was not granted.")),
+                Ok(reply) if reply.action == ElicitationAction::Cancel => response(denial(
+                    "VeritasAxiom: approval was cancelled. The action was blocked.",
+                )),
+                Err(_) => response(denial(
+                    "VeritasAxiom: approval is unavailable in this client. The action was blocked; \
+                     retry in a Codex session that supports interactive approvals.",
+                )),
+                // Declined, or an answer that does not clearly approve.
+                Ok(_) => response(denial(
+                    "VeritasAxiom: approval was declined. The action was blocked.",
+                )),
             }
         }
         _ => response(denial("VeritasAxiom returned an invalid hook decision.")),

@@ -183,17 +183,20 @@ fn large_ordinary_patch_passes_without_showing_a_truncated_approval() {
 #[test]
 fn no_or_malformed_approval_never_allows_the_call() {
     let (_dir, mut server) = server();
-    for (id, result) in [
-        (201, json!({"action": "cancel"})),
+    for (id, result, said) in [
+        (201, json!({"action": "cancel"}), "cancelled"),
+        (206, json!({"action": "decline"}), "declined"),
         (
             202,
             json!({"action": "accept", "content": {"approve": false}}),
+            "declined",
         ),
         (
             203,
             json!({"action": "accept", "content": {"approve": "true"}}),
+            "declined",
         ),
-        (204, json!({"action": "accept"})),
+        (204, json!({"action": "accept"}), "declined"),
     ] {
         call(&mut server, id, payload("sh ./synthetic"));
         let request = read_for(&mut server, "method", &json!("elicitation/create"));
@@ -201,11 +204,32 @@ fn no_or_malformed_approval_never_allows_the_call() {
             &json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string(),
         );
         let reply = read_for(&mut server, "id", &json!(id));
-        assert_eq!(
-            decision(reply)["hookSpecificOutput"]["permissionDecision"],
-            "deny"
+        let decision = decision(reply);
+        assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            decision["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains(said)
         );
     }
+}
+
+#[test]
+fn unavailable_approval_ui_denies_with_an_actionable_reason() {
+    let (_dir, mut server) = server();
+    call(&mut server, 205, payload("sh ./synthetic"));
+    let request = read_for(&mut server, "method", &json!("elicitation/create"));
+    server.send_raw(
+        &json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "unsupported"}}).to_string(),
+    );
+    let reply = decision(read_for(&mut server, "id", &json!(205)));
+    assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+    let reason = reply["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(reason.contains("unavailable in this client"), "{reason}");
+    assert!(reason.contains("interactive approvals"), "{reason}");
 }
 
 #[test]

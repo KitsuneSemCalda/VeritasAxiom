@@ -1170,7 +1170,9 @@ impl Hook<'_> {
         }
         let mut reason = format!(
             "VeritasAxiom: before finishing, the constitution still owes: {}. Run the tests after \
-             your last edit (an edit clears earlier results), or tell the user why you did not.",
+             your last edit (an edit clears earlier results), or tell the user why you did not. \
+             If you already ran them, report their outcome; some clients do not provide the hook \
+             a verifiable exit status, so it may still show tests as owed.",
             owed.join(", ")
         );
         if !cannot_observe.is_empty() {

@@ -441,6 +441,22 @@ fn finishing_after_an_edit_without_tests_is_sent_back_once() {
 }
 
 #[test]
+fn stop_explains_when_a_test_result_cannot_be_verified() {
+    let rig = Rig::new();
+    post_edit(&rig, "codex-stop");
+    rig.run(
+        "post-tool-use",
+        &json!({"hook_event_name": "PostToolUse", "session_id": "codex-stop", "cwd": rig.cwd,
+                "tool_name": "Bash", "tool_input": {"command": "cargo test"},
+                "tool_response": "test result: ok"}),
+    );
+    let answer = stop(&rig, "codex-stop", false).expect("unverified result remains owed");
+    assert_eq!(answer["decision"], "block");
+    let reason = answer["reason"].as_str().unwrap();
+    assert!(reason.contains("tests_passed"), "{reason}");
+}
+
+#[test]
 fn a_test_run_after_the_edit_settles_it_and_a_later_edit_reopens_it() {
     let rig = Rig::new();
     post_edit(&rig, "t2");

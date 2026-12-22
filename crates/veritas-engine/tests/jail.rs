@@ -4,6 +4,11 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Mutex;
+
+/// ai-jail creates and masks a legacy `.ai-jail` in the work tree on every run; two runs at once
+/// collide ("Cannot create secure legacy config mask"), so the tests take turns.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -20,6 +25,9 @@ fn jail_with(script: &str, manifest: Option<&std::path::Path>) -> Option<(bool, 
     if !probe.status.success() {
         return None;
     }
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cmd = Command::new(root().join("scripts/jail.sh"));
     if let Some(m) = manifest {
         cmd.env("VERITAS_MANIFEST", m);

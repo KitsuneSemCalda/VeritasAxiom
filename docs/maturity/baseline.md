@@ -44,6 +44,31 @@ library crate added 4661 lines. Mutation testing asks whether they detect a chan
   its parser unchecked. A timeout is counted by the tool as a detection, not as proof of one.
 - Other crates: not run.
 
+## Inference performance (`cargo run --release -p veritas-infer --example bench`)
+
+Medians of five runs (three for `--scaling`), one machine, 2026-12-22. Semi-naive against the naive
+reference; both give the same answer count in every workload (the example asserts it).
+
+| Workload | Answers | Semi-naive before | Semi-naive after | Naive (unchanged) |
+|---|---|---|---|---|
+| chain 150, linear recursion | 11 325 | 111 ms | 39 ms | 11.6 s |
+| chain 40, doubly recursive | 820 | 51 ms | 20 ms | 111 ms |
+| join 400 x 400 on 50 keys | 3 200 | 14 ms | 8.4 ms | 26 ms |
+| negation over reach, 600 nodes | 597 | 1.8 ms | 1.6 ms | 2.6 ms |
+
+Scaling on the linear chain (`--scaling`): nodes 75, 150, 300, 600 took 17, 105, 700 ms and 5.6 s
+before (about n^2.7 while the answers grow as n^2), and 3, 12, 64 and 361 ms after.
+
+Cause, read in `Program::join`: for every partial binding the join scanned the whole table of the
+next literal. The tables are sorted maps, so a known first argument is one contiguous range. The fix is
+that range lookup on the semi-naive path only; the naive evaluator still scans and stays the reference.
+Not done, because nothing measured asks for it: indexes on other columns, join reordering, symbol
+interning, or avoiding the clone of the premises per candidate (the remaining cost grows as about n^2.5).
+`max_steps` now counts tuples examined, which are fewer: a program that exhausted the budget before can
+finish, the reverse cannot happen. The property `semi_naive_equals_naive` runs 400 cases and did **not**
+catch a deliberately wrong lookup at that size (it did at 30 000, `PROPTEST_CASES=30000`); the
+deterministic test `looking_up_by_first_argument_gives_the_answers_a_full_scan_gives` catches it.
+
 ## Findings
 
 1. **Negation made a kept conclusion outlive its cause (fixed).** A conclusion derived with

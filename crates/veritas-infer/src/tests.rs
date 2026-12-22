@@ -390,6 +390,22 @@ fn a_recursive_closure_stays_within_a_semi_naive_budget() {
     }
 }
 
+/// A chain of 150 edges cost more than the default million steps while joins scanned whole tables;
+/// with the lookup by first argument it fits, and the naive loop still does not. Losing the lookup
+/// makes this fail, which the looser budget above would not notice.
+#[test]
+fn the_first_argument_lookup_keeps_a_long_closure_inside_the_default_budget() {
+    let limits = Limits::default();
+    for right in [false, true] {
+        let program = Program::parse(&chain(150, right)).unwrap();
+        let model = program
+            .solve(limits)
+            .unwrap_or_else(|e| panic!("right={right}: {e}"));
+        assert_eq!(model.query("path(X, Y)").unwrap().len(), 150 * 151 / 2);
+        assert!(program.solve_naive(limits, &[]).is_err());
+    }
+}
+
 /// The proof of a fact found by a delta pass lists its premises in the rule's order, also when
 /// the recursive literal is the second one.
 #[test]

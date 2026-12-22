@@ -113,6 +113,14 @@ fn rule(allow_negation: bool) -> impl Strategy<Value = Rule> {
     })
 }
 
+/// 400 cases, or `PROPTEST_CASES` when set (a longer run before a change to the evaluator).
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(400)
+}
+
 fn program(allow_negation: bool) -> impl Strategy<Value = Vec<Rule>> {
     proptest::collection::vec(rule(allow_negation), 1..9)
 }
@@ -231,7 +239,7 @@ fn check_proof(model: &veritas_infer::Model, graph: &veritas_infer::ProofGraph) 
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 400, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn parsing_arbitrary_text_never_panics(text in "\\PC{0,200}") {

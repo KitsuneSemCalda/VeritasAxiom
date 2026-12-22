@@ -89,6 +89,55 @@ fn semi_naive_and_naive_evaluation_agree() {
     }
 }
 
+/// The semi-naive evaluator looks tuples up by their first argument when it is known; the naive one
+/// scans. Every way a first argument can be known, over each kind of constant, must give the same
+/// answers: a constant, a variable bound by an earlier literal, the literal held to the delta of a
+/// recursive rule, and a negated literal.
+#[test]
+fn looking_up_by_first_argument_gives_the_answers_a_full_scan_gives() {
+    let source = r#"
+        link(a, b). link(b, c). link(c, d). link(d, b). link(e, f).
+        num(1, 2). num(2, 3). num(3, 1). num(4, 4).
+        text("x", "y"). text("y", "z"). text("z", "x").
+        tag(a). tag(b). tag(e).
+        bad(c).
+        up(X, Y) :- link(X, Y).
+        up(X, Z) :- up(X, Y), link(Y, Z).
+        up(X, Z) :- link(X, Y), up(Y, Z).
+        from_a(Y) :- link(a, Y).
+        from_a(Z) :- from_a(Y), link(Y, Z).
+        loop(X) :- num(X, Y), num(Y, Z), num(Z, X).
+        cycle(X) :- text(X, Y), text(Y, Z), text(Z, X).
+        clean(X, Y) :- up(X, Y), tag(X), not bad(Y).
+        free(X) :- link(X, _), not up(_, X).
+        mixed(X) :- num(X, X), link(a, _).
+    "#;
+    let program = Program::parse(source).unwrap();
+    let fast = program.solve(Limits::default()).unwrap();
+    let slow = program.solve_naive(Limits::default(), &[]).unwrap();
+    let mut answered = 0;
+    for query in [
+        "up(X, Y)",
+        "from_a(Y)",
+        "loop(X)",
+        "cycle(X)",
+        "clean(X, Y)",
+        "free(X)",
+        "mixed(X)",
+        "link(X, Y)",
+        "num(X, Y)",
+        "text(X, Y)",
+        "up(a, Y)",
+        "up(X, d)",
+    ] {
+        let (a, b) = (fast.query(query).unwrap(), slow.query(query).unwrap());
+        assert_eq!(a, b, "{query}");
+        answered += a.len();
+    }
+    // The comparison is not between two empty answers.
+    assert!(answered > 40, "{answered}");
+}
+
 #[test]
 fn the_step_budget_stops_a_runaway_program() {
     let mut source = String::new();

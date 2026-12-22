@@ -159,6 +159,14 @@ impl Default for Limits {
 /// than this many, so a small budget still lets a small join finish.
 const MIN_BINDINGS: usize = 1_024;
 
+/// The value a literal's first argument has already, from a constant or a bound variable.
+fn known_first<'a>(literal: &'a Literal, binding: &'a Binding) -> Option<&'a Value> {
+    match literal.atom.args.first()? {
+        Term::Const(value) => Some(value),
+        Term::Var(name) => binding.get(name),
+    }
+}
+
 fn max_bindings(limits: Limits) -> usize {
     usize::try_from(limits.max_steps / 8)
         .unwrap_or(usize::MAX)
@@ -499,6 +507,7 @@ impl Program {
                         &mut derived,
                         &mut steps,
                         limits,
+                        semi_naive,
                     )?;
                 }
                 if derived.is_empty() {
@@ -527,6 +536,7 @@ impl Program {
     /// Apply one rule. With a `delta` (the facts derived by the previous pass) only derivations
     /// that use at least one of them are searched: for each positive literal in turn, that literal
     /// is restricted to the delta and the others see every fact. Without one, all facts are used.
+    #[allow(clippy::too_many_arguments)]
     fn apply_rule(
         &self,
         index: usize,
@@ -535,6 +545,7 @@ impl Program {
         derived: &mut BTreeMap<(String, Tuple), Derivation>,
         steps: &mut u64,
         limits: Limits,
+        indexed: bool,
     ) -> Result<(), InferError> {
         let positives: Vec<&Literal> = self.rules[index]
             .body
@@ -542,12 +553,16 @@ impl Program {
             .filter(|literal| !literal.negated)
             .collect();
         let Some(delta) = delta else {
-            return self.join(index, &positives, None, facts, derived, steps, limits);
+            return self.join(
+                index, &positives, None, facts, derived, steps, limits, indexed,
+            );
         };
         for (position, literal) in positives.iter().enumerate() {
             if let Some(changed) = delta.get(&literal.atom.pred) {
                 let restricted = Some((position, changed));
-                self.join(index, &positives, restricted, facts, derived, steps, limits)?;
+                self.join(
+                    index, &positives, restricted, facts, derived, steps, limits, indexed,
+                )?;
             }
         }
         Ok(())
@@ -563,12 +578,14 @@ impl Program {
         derived: &mut BTreeMap<(String, Tuple), Derivation>,
         steps: &mut u64,
         limits: Limits,
+        indexed: bool,
     ) -> Result<(), InferError> {
         let rule = &self.rules[index];
         // Positive literals first, in the rule's order, so the premises of a proof come out in that
         // order too and every variable a negated literal needs is already bound. The restricted
-        // literal stays where it is: with nested-loop joins the order does not change the cost, and
-        // it would only start to matter with indexed joins.
+        // literal stays where it is. The semi-naive path looks tuples up by a known first argument,
+        // so the order now changes the cost; it is kept because the premises of a proof come out in
+        // the rule's order.
         let mut order: Vec<(usize, &Literal)> = positives.iter().copied().enumerate().collect();
         order.extend(
             rule.body
@@ -582,9 +599,30 @@ impl Program {
             let table = facts.get(&literal.atom.pred);
             for (binding, premises, absent) in frontier {
                 let mut any = false;
-                let tuples: Box<dyn Iterator<Item = &Tuple>> = match restricted {
-                    Some((only, changed)) if only == position => Box::new(changed.iter()),
-                    _ => Box::new(table.into_iter().flat_map(BTreeMap::keys)),
+                // With a first argument that is already known, only the tuples that start with it
+                // are candidates: the tables are sorted, so they are one contiguous range. The
+                // naive evaluator keeps scanning every tuple, so it stays an independent reference
+                // for this lookup.
+                let key = if indexed {
+                    known_first(literal, &binding)
+                } else {
+                    None
+                };
+                let tuples: Box<dyn Iterator<Item = &Tuple>> = match (restricted, key) {
+                    (Some((only, changed)), Some(first)) if only == position => Box::new(
+                        changed
+                            .range(vec![first.clone()]..)
+                            .take_while(move |tuple| tuple.first() == Some(first)),
+                    ),
+                    (Some((only, changed)), None) if only == position => Box::new(changed.iter()),
+                    (_, Some(first)) => Box::new(
+                        table
+                            .into_iter()
+                            .flat_map(move |t| t.range(vec![first.clone()]..))
+                            .map(|(tuple, _)| tuple)
+                            .take_while(move |tuple| tuple.first() == Some(first)),
+                    ),
+                    (_, None) => Box::new(table.into_iter().flat_map(BTreeMap::keys)),
                 };
                 for tuple in tuples {
                     *steps += 1;

@@ -175,9 +175,11 @@ fn a_long_answer_list_is_truncated_and_says_so() {
 
 #[test]
 fn it_refuses_to_start_on_anything_it_cannot_trust() {
-    // 150 chained edges make the transitive closure cost more than the million-step budget.
-    let chain: String = (1..150).map(|n| format!("e({n}, {}).\n", n + 1)).collect();
-    let closure = format!("{chain}path(X, Y) :- e(X, Y).\npath(X, Z) :- path(X, Y), e(Y, Z).\n");
+    // A cross product of 1500 nodes needs 2.25 million pairs, more than the million-step budget
+    // whatever the join order or index: the second literal shares no variable with the first. (A
+    // chain of 150 edges used to do this, until joins looked tuples up by their first argument.)
+    let nodes: String = (1..=1500).map(|n| format!("n({n}).\n")).collect();
+    let closure = format!("{nodes}pair(X, Y) :- n(X), n(Y).\n");
     let cases: Vec<Refusal> = vec![
         (
             "an invalid rule",

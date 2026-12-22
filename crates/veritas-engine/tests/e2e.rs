@@ -814,10 +814,16 @@ fn install_and_uninstall_configure_each_agent_in_its_own_files() {
     args.extend(["--install".into(), "codex".into()]);
     let (exit, out, err) = run_with_home(&args, &home, Some(&codex));
     assert_eq!(exit, Some(0), "{out}{err}");
-    assert!(
-        std::fs::read_to_string(codex.join("hooks.json"))
-            .unwrap()
-            .contains("--hook stop")
+    // Under Codex the pre-tool and stop hooks are MCP calls, not commands; a failing Stop must not
+    // trap the session.
+    let hooks_json = std::fs::read_to_string(codex.join("hooks.json")).unwrap();
+    assert!(hooks_json.contains("codex_stop"), "{hooks_json}");
+    assert!(hooks_json.contains("codex_pre_tool_use"), "{hooks_json}");
+    assert!(!hooks_json.contains("--hook stop"), "{hooks_json}");
+    let hooks: Value = serde_json::from_str(&hooks_json).unwrap();
+    assert_eq!(
+        hooks["hooks"]["Stop"][0]["hooks"][0]["onFailure"],
+        "continue"
     );
     let toml = std::fs::read_to_string(codex.join("config.toml")).unwrap();
     assert!(toml.starts_with(operator) && toml.contains("[mcp_servers.veritas-engine]"));
@@ -840,7 +846,8 @@ fn install_and_uninstall_configure_each_agent_in_its_own_files() {
         .flat_map(|entry| entry["hooks"].as_array().unwrap())
         .filter_map(|hook| hook["command"].as_str())
         .collect();
-    assert_eq!(commands.len(), 3, "{commands:?}");
+    // Pre-tool and stop are MCP calls under Codex; two command hooks remain.
+    assert_eq!(commands.len(), 2, "{commands:?}");
     assert!(
         commands.iter().all(|c| c.contains(&wanted)),
         "the hooks still point at the checkout: {commands:?}"

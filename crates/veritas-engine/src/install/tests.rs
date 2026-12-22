@@ -21,7 +21,8 @@ fn commands(settings: &Value, event: &str) -> Vec<String> {
         .unwrap()
         .iter()
         .flat_map(|e| e["hooks"].as_array().unwrap())
-        .map(|h| h["command"].as_str().unwrap().to_owned())
+        // The Codex pre-tool and stop hooks are MCP calls: they name no command.
+        .filter_map(|h| h["command"].as_str().map(str::to_owned))
         .collect()
 }
 
@@ -64,9 +65,19 @@ fn codex_mcp_hook_blocks_failure_and_replaces_old_pre_tool_hook() {
     assert_eq!(hook["tool"], "codex_pre_tool_use");
     assert_eq!(hook["onFailure"], "block");
     assert_eq!(hook["input"]["payload"]["tool_input"], "${tool_input}");
+    let stop = &merged["hooks"]["Stop"][0]["hooks"][0];
+    assert_eq!(stop["tool"], "codex_stop");
+    // Never `block`: a Stop that fails must not trap the session.
+    assert_eq!(stop["onFailure"], "continue");
+    // Without this flag Codex calls the hook again after every block, with no end.
     assert_eq!(
-        super::diagnose_for(&merged, &setup(), Agent::Codex)[0].1,
-        HookState::Installed
+        stop["input"]["payload"]["stop_hook_active"],
+        "${stop_hook_active}"
+    );
+    assert!(
+        super::diagnose_for(&merged, &setup(), Agent::Codex)
+            .iter()
+            .all(|(_, state)| *state == HookState::Installed)
     );
     assert_eq!(
         merge_settings(merged.clone(), &setup().codex_hooks().unwrap()).unwrap(),
@@ -370,10 +381,11 @@ fn install_then_uninstall_restores_what_the_operator_had() {
     let hooks: Value =
         serde_json::from_str(&std::fs::read_to_string(codex.join("hooks.json")).unwrap()).unwrap();
     assert_eq!(
-        commands(&hooks, "Stop").len(),
+        hooks["hooks"]["Stop"].as_array().unwrap().len(),
         2,
         "other tool's hook kept, ours added"
     );
+    assert_eq!(commands(&hooks, "Stop"), ["other-tool stop"]);
     assert!(
         std::fs::read_to_string(codex.join("config.toml"))
             .unwrap()
@@ -502,9 +514,11 @@ fn doctor_reads_each_agents_own_files_and_writes_nothing() {
     let mut moved = setup();
     moved.state = Some("/elsewhere".into());
     let stale = doctor(Agent::Codex, &moved, &h).unwrap();
+    // The MCP hooks (pre-tool, stop) hold no state path: the server's own block does.
     assert_eq!(stale[0].1, HookState::Installed);
+    assert_eq!(stale[3].1, HookState::Installed);
     assert!(
-        stale[1..]
+        stale[1..3]
             .iter()
             .all(|(_, s)| matches!(s, HookState::Stale(_))),
         "{stale:?}"

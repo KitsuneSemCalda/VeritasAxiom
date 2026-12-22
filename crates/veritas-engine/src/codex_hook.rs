@@ -74,6 +74,99 @@ fn evaluate_policy(config: &CodexHookConfig, payload: &Value, record: bool) -> V
     }
 }
 
+/// How a person answered an approval form.
+enum Answer {
+    Approved,
+    Declined,
+    Cancelled,
+    /// The client returned an error: it cannot show the form.
+    Unavailable,
+}
+
+/// Ask the person to approve; anything but an explicit `approve: true` is not approval.
+async fn ask(context: &RequestContext<RoleServer>, message: String) -> Result<Answer, ()> {
+    // The hook timeout excludes human response time; failure or unavailable UI denies.
+    let schema = serde_json::from_value::<rmcp::model::ElicitationSchema>(json!({
+        "type": "object", "properties": {"approve": {"type": "boolean", "title": "Approve this call"}},
+        "required": ["approve"]
+    }))
+    .map_err(|_| ())?;
+    let reply = context
+        .peer
+        .create_elicitation(ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message,
+            requested_schema: schema,
+        })
+        .await;
+    Ok(match reply {
+        Ok(reply)
+            if reply.action == ElicitationAction::Accept
+                && reply
+                    .content
+                    .clone()
+                    .and_then(|value| serde_json::from_value::<Approval>(value).ok())
+                    .is_some_and(|approval| approval.approve) =>
+        {
+            Answer::Approved
+        }
+        Ok(reply) if reply.action == ElicitationAction::Cancel => Answer::Cancelled,
+        Ok(_) => Answer::Declined,
+        Err(_) => Answer::Unavailable,
+    })
+}
+
+/// What the `Stop` hook says for this session, or `None` when nothing is owed or the constitution
+/// cannot be verified (finishing is advisory: the guard is the pre-tool hook).
+fn evaluate_stop(config: &CodexHookConfig, payload: &Value) -> Option<Value> {
+    let constitution = Constitution::load(&config.constitution, &config.manifest).ok()?;
+    let model = build_model(&constitution, Limits::default()).ok()?;
+    let classifier = Classifier::from_model(&model).ok()?;
+    Hook::new(
+        &model,
+        &classifier,
+        config.state.as_deref(),
+        config.protected.clone(),
+    )
+    .for_constitution(&constitution_version(&constitution))
+    .handle(Event::Stop, payload)
+}
+
+/// Return a Codex `Stop` result. When checks are owed, a person decides whether the agent may
+/// finish anyway; no answer, a refusal or a client without the form sends the agent back once.
+///
+/// `stop_hook_active` must arrive as a boolean (the installed template maps it): Codex calls this
+/// hook again after every block, so without that flag the hook could never let go. Any other shape
+/// lets the agent finish.
+pub async fn check_stop(
+    config: Option<&CodexHookConfig>,
+    payload: Value,
+    context: &RequestContext<RoleServer>,
+) -> CallToolResult {
+    let Some(config) = config.cloned() else {
+        return response(json!({}));
+    };
+    if !matches!(payload.get("stop_hook_active"), Some(Value::Bool(_))) {
+        return response(json!({}));
+    }
+    let checked = {
+        let payload = payload.clone();
+        tokio::task::spawn_blocking(move || evaluate_stop(&config, &payload)).await
+    };
+    let Ok(Some(block)) = checked else {
+        return response(json!({}));
+    };
+    let reason = block["reason"].as_str().unwrap_or("checks are owed");
+    let message = format!(
+        "VeritasAxiom: the agent wants to finish, but checks are still owed.\n{reason}\n\
+         Approve finishing anyway?"
+    );
+    match ask(context, message).await {
+        Ok(Answer::Approved) => response(json!({})),
+        _ => response(block),
+    }
+}
+
 /// Return a Codex hook result, eliciting approval for this pending call only.
 pub async fn check(
     config: Option<&CodexHookConfig>,
@@ -128,31 +221,9 @@ pub async fn check(
             let message = format!(
                 "VeritasAxiom: approve this one pending tool call?\nReason: {reason}\nEvent: {input}"
             );
-            // The hook timeout excludes human response time; failure or unavailable UI denies.
-            let schema = match serde_json::from_value::<rmcp::model::ElicitationSchema>(json!({
-                "type": "object", "properties": {"approve": {"type": "boolean", "title": "Approve this call"}},
-                "required": ["approve"]
-            })) {
-                Ok(schema) => schema,
-                Err(_) => return response(denial("VeritasAxiom cannot create the approval form.")),
-            };
-            let reply = context
-                .peer
-                .create_elicitation(ElicitRequestParams::FormElicitationParams {
-                    meta: None,
-                    message,
-                    requested_schema: schema,
-                })
-                .await;
-            match reply {
-                Ok(reply)
-                    if reply.action == ElicitationAction::Accept
-                        && reply
-                            .content
-                            .clone()
-                            .and_then(|value| serde_json::from_value::<Approval>(value).ok())
-                            .is_some_and(|approval| approval.approve) =>
-                {
+            match ask(context, message).await {
+                Err(()) => response(denial("VeritasAxiom cannot create the approval form.")),
+                Ok(Answer::Approved) => {
                     let rechecked = tokio::task::spawn_blocking(move || {
                         evaluate_policy(&config, &payload, false)
                     })
@@ -165,15 +236,14 @@ pub async fn check(
                         ))
                     }
                 }
-                Ok(reply) if reply.action == ElicitationAction::Cancel => response(denial(
+                Ok(Answer::Cancelled) => response(denial(
                     "VeritasAxiom: approval was cancelled. The action was blocked.",
                 )),
-                Err(_) => response(denial(
+                Ok(Answer::Unavailable) => response(denial(
                     "VeritasAxiom: approval is unavailable in this client. The action was blocked; \
                      retry in a Codex session that supports interactive approvals.",
                 )),
-                // Declined, or an answer that does not clearly approve.
-                Ok(_) => response(denial(
+                Ok(Answer::Declined) => response(denial(
                     "VeritasAxiom: approval was declined. The action was blocked.",
                 )),
             }

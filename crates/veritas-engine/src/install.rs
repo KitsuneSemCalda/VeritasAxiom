@@ -84,7 +84,8 @@ impl Setup {
         Ok(json!({ "hooks": hooks }))
     }
 
-    /// Codex uses MCP elicitation for approvals; it must block if the hook fails.
+    /// Codex uses MCP elicitation for approvals; the pre-tool hook must block if it fails, the
+    /// stop hook must not.
     ///
     /// # Errors
     /// A path cannot be represented in the remaining command hooks.
@@ -95,6 +96,14 @@ impl Setup {
             "onFailure": "block",
             "input": {"payload": {"tool_name": "${tool_name}", "tool_input": "${tool_input}",
                 "cwd": "${cwd}", "session_id": "${session_id}"}}
+        }]}]);
+        // `onFailure: continue`: a Stop that fails must not trap the session in a block it cannot
+        // lift. `stop_hook_active` is what lets the hook let go after one block.
+        hooks["hooks"]["Stop"] = json!([{"hooks": [{
+            "type": "mcp_tool", "server": "veritas-hook", "tool": "codex_stop",
+            "onFailure": "continue",
+            "input": {"payload": {"session_id": "${session_id}", "cwd": "${cwd}",
+                "stop_hook_active": "${stop_hook_active}"}}
         }]}]);
         Ok(hooks)
     }
@@ -132,7 +141,7 @@ fn is_ours(entry: &Value) -> bool {
                 .is_some_and(|c| c.contains("veritas-engine") && c.contains(" --hook "))
                 || (hook["type"] == "mcp_tool"
                     && (hook["server"] == "veritas-hook" || hook["server"] == "veritas-engine")
-                    && hook["tool"] == "codex_pre_tool_use")
+                    && (hook["tool"] == "codex_pre_tool_use" || hook["tool"] == "codex_stop"))
         })
     })
 }

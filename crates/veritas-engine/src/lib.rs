@@ -433,6 +433,9 @@ fn json_result(value: &Json) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![Content::text(text)]))
 }
 
+/// The tools only the Codex hook server offers; the normal server never does.
+const CODEX_HOOK_TOOLS: [&str; 2] = ["codex_pre_tool_use", "codex_stop"];
+
 #[tool_router]
 impl EngineServer {
     /// Wrap a solved model and build the classifier from its `keyword/3` facts.
@@ -441,7 +444,9 @@ impl EngineServer {
     /// [`EngineError::Classify`] when a keyword rule is malformed.
     pub fn new(model: Model) -> Result<Self, EngineError> {
         let mut tool_router = Self::tool_router();
-        tool_router.remove_route("codex_pre_tool_use");
+        for name in CODEX_HOOK_TOOLS {
+            tool_router.remove_route(name);
+        }
         Ok(Self {
             classifier: Arc::new(Classifier::from_model(&model)?),
             rules: Arc::new(Rules::from_model(&model)?),
@@ -464,7 +469,7 @@ impl EngineServer {
         self.codex_hook = Some(Arc::new(config));
         let mut router = Self::tool_router();
         for tool in router.list_all() {
-            if tool.name != "codex_pre_tool_use" {
+            if !CODEX_HOOK_TOOLS.contains(&&*tool.name) {
                 router.remove_route(&tool.name);
             }
         }
@@ -481,6 +486,17 @@ impl EngineServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         Ok(codex_hook::check(self.codex_hook.as_deref(), args.payload, &context).await)
+    }
+
+    #[tool(
+        description = "Evaluate a Codex stop hook event and ask a person whether to finish while checks are owed."
+    )]
+    async fn codex_stop(
+        &self,
+        Parameters(args): Parameters<codex_hook::CodexHookArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        Ok(codex_hook::check_stop(self.codex_hook.as_deref(), args.payload, &context).await)
     }
 
     /// Record a step the operator attests, with any origin and authority. Not reachable over MCP:

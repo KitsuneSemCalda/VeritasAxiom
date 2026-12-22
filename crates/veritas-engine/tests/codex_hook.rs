@@ -49,7 +49,7 @@ fn server_with_home(guard_codex_home: bool) -> (tempfile::TempDir, Server) {
     let init = server.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {"elicitation": {"form": {}}}, "clientInfo": {"name": "test", "version": "1"}}));
     assert!(init.get("result").is_some(), "{init}");
     server.notify("notifications/initialized");
-    assert_eq!(server.tool_names(), ["codex_pre_tool_use"]);
+    assert_eq!(server.tool_names(), ["codex_pre_tool_use", "codex_stop"]);
     (dir, server)
 }
 
@@ -241,4 +241,138 @@ fn approval_is_discarded_if_the_manifest_changes_while_the_user_decides() {
     server.send_raw(&json!({"jsonrpc": "2.0", "id": question["id"], "result": {"action": "accept", "content": {"approve": true}}}).to_string());
     let reply = decision(read_for(&mut server, "id", &json!(301)));
     assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+/// A hook server with an evidence directory, and a session that edited a file without testing.
+fn server_owing_tests() -> (tempfile::TempDir, Server) {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("MANIFEST.sha256");
+    std::fs::write(
+        &manifest,
+        veritas_constitution::generate_manifest(&constitution()).unwrap(),
+    )
+    .unwrap();
+    let state = dir.path().join("state");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let edit = json!({"hook_event_name": "PostToolUse", "session_id": "owed", "cwd": project,
+        "tool_name": "Edit", "tool_input": {"file_path": "src/lib.rs"}, "tool_response": {}});
+    let mut recorder = std::process::Command::new(env!("CARGO_BIN_EXE_veritas-engine"))
+        .arg("--constitution")
+        .arg(constitution())
+        .arg("--manifest")
+        .arg(&manifest)
+        .args(["--hook", "post-tool-use", "--state"])
+        .arg(&state)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut recorder.stdin.take().unwrap(),
+        edit.to_string().as_bytes(),
+    )
+    .unwrap();
+    assert!(recorder.wait().unwrap().success());
+    let mut server = Server::spawn_in(
+        env!("CARGO_BIN_EXE_veritas-engine"),
+        &[
+            "--constitution".into(),
+            constitution().into(),
+            "--manifest".into(),
+            manifest.into(),
+            "--state".into(),
+            state.into(),
+            "--codex-hook-server".into(),
+        ],
+        None,
+        &[("CODEX_HOME", "")],
+    );
+    let init = server.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {"elicitation": {"form": {}}}, "clientInfo": {"name": "test", "version": "1"}}));
+    assert!(init.get("result").is_some(), "{init}");
+    server.notify("notifications/initialized");
+    (dir, server)
+}
+
+fn call_stop(server: &mut Server, id: u64, payload: Value) {
+    server.send_raw(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "codex_stop", "arguments": {"payload": payload}}}).to_string());
+}
+
+fn stop_payload(active: Value) -> Value {
+    let mut payload = json!({"session_id": "owed", "cwd": std::env::temp_dir()});
+    if !active.is_null() {
+        payload["stop_hook_active"] = active;
+    }
+    payload
+}
+
+/// What a `Stop` call answers, after replying to a form with `reply` when one is asked.
+fn stop_answer(id: u64, active: Value, reply: Option<Value>) -> (Value, bool) {
+    let (_dir, mut server) = server_owing_tests();
+    call_stop(&mut server, id, stop_payload(active));
+    let mut asked = false;
+    loop {
+        let msg = server.read_json(TIMEOUT).expect("timed out");
+        if msg.get("method") == Some(&json!("elicitation/create")) {
+            asked = true;
+            let result = reply.clone().expect("no form was expected");
+            server.send_raw(
+                &json!({"jsonrpc": "2.0", "id": msg["id"], "result": result}).to_string(),
+            );
+        } else if msg.get("id") == Some(&json!(id)) {
+            return (decision(msg), asked);
+        }
+    }
+}
+
+#[test]
+fn stop_with_checks_owed_lets_a_person_decide() {
+    let approve = json!({"action": "accept", "content": {"approve": true}});
+    let (answer, asked) = stop_answer(501, json!(false), Some(approve));
+    assert!(asked);
+    assert_eq!(
+        answer,
+        json!({}),
+        "an approving person lets the agent finish"
+    );
+    for refusal in [
+        json!({"action": "decline"}),
+        json!({"action": "cancel"}),
+        json!({"action": "accept", "content": {"approve": false}}),
+        json!({"action": "accept", "content": {"approve": "true"}}),
+    ] {
+        let (answer, asked) = stop_answer(502, json!(false), Some(refusal.clone()));
+        assert!(asked);
+        assert_eq!(answer["decision"], "block", "{refusal}");
+        assert!(answer["reason"].as_str().unwrap().contains("tests_passed"));
+    }
+}
+
+#[test]
+fn stop_without_a_client_that_can_ask_still_sends_the_agent_back() {
+    // `Err` from the client: no form can be shown, the agent is blocked as the command hook did.
+    let (_dir, mut server) = server_owing_tests();
+    call_stop(&mut server, 503, stop_payload(json!(false)));
+    let request = read_for(&mut server, "method", &json!("elicitation/create"));
+    server.send_raw(
+        &json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32601, "message": "unsupported"}}).to_string(),
+    );
+    let answer = decision(read_for(&mut server, "id", &json!(503)));
+    assert_eq!(answer["decision"], "block");
+}
+
+#[test]
+fn stop_lets_go_unless_the_flag_proves_it_is_the_first_call() {
+    // Codex calls the hook again after every block. Only a boolean `false` may block: an active
+    // flag, a missing one, or one in any other shape must finish at once and never ask.
+    for (id, active) in [
+        (510, json!(true)),
+        (511, Value::Null),
+        (512, json!("false")),
+        (513, json!(0)),
+    ] {
+        let (answer, asked) = stop_answer(id, active.clone(), None);
+        assert_eq!(answer, json!({}), "{active}");
+        assert!(!asked, "{active}");
+    }
 }

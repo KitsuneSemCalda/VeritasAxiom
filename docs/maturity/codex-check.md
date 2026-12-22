@@ -103,3 +103,21 @@ The Rust protocol tests also cover simultaneous requests, rejection, cancellatio
 an oversized request, a damaged manifest and a manifest changed while approval is pending. They use a
 synthetic MCP client. The CLI TUI was exercised once with simulated input; the desktop UI and a real
 person's interaction were not tested.
+
+## Follow-up: an MCP tool as the `Stop` hook
+
+On 2026-12-21, Codex CLI 0.175.0 on Linux, a temporary `CODEX_HOME` (the account's `auth.json`
+linked, hook trust bypassed for the run), a temporary project, `codex exec --ephemeral -s read-only`,
+and a 40-line stdio MCP server that logged every message and answered the `Stop` hook. Two runs; no
+VeritasAxiom code ran in them.
+
+| Case | Observed |
+|---|---|
+| `Stop` hook of type `mcp_tool` | Codex called the tool at the end of the turn. |
+| The server sends `elicitation/create` during that call | It reached the client, which answered `cancel` (`codex exec` has no person); a form in an interactive session was not measured. |
+| The tool answers `{"decision":"block","reason":...}` | Codex printed "Stop Blocked" and the model followed the reason. |
+| The block repeated, `input` empty | **64 tool calls in 150 s** until the timeout: nothing told the hook the call was a repeat. |
+| `input` mapped `"active": "${stop_hook_active}"` | First call `false`, second `true`; the hook let go and the run ended with exit 0. |
+
+`onFailure: block` needs a synchronous hook that supports blocking (a message in the binary), so the
+installed Stop hook uses `continue`: a hook that fails cannot be allowed to trap the session.

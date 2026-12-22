@@ -363,6 +363,54 @@ fn a_conclusion_made_under_other_rules_is_not_reused_until_derived_again() {
     assert_eq!(facts(&again).len(), 3);
 }
 
+/// After the constitution changes, deriving again must leave the conclusion admissible under the
+/// new version, also after a restart: the justification made under the old rules cannot stand in
+/// for one made under the new rules.
+#[test]
+fn a_conclusion_derived_again_after_a_constitution_change_is_admissible_again() {
+    let site = Site::new();
+    let mut server = site.server();
+    chain(&mut server);
+    derive(&mut server, "affected(X)");
+    drop(server);
+
+    let copy = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(&site.constitution).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, copy.path().join(path.file_name().unwrap())).unwrap();
+    }
+    let knowledge = copy.path().join("KNOWLEDGE.md");
+    let mut text = std::fs::read_to_string(&knowledge).unwrap();
+    text.push_str("\nA note added later.\n");
+    std::fs::write(&knowledge, text).unwrap();
+    let edited = Site {
+        _manifest: tempfile::tempdir().unwrap(),
+        store: tempfile::tempdir().unwrap(),
+        constitution: copy.path().to_path_buf(),
+    };
+    let mut args = edited.args();
+    let position = args.iter().position(|a| a == "--epistemic").unwrap();
+    args[position + 1] = site.store.path().into();
+
+    let mut server = Server::start(EXE, &args);
+    derive(&mut server, "affected(X)");
+    let listed = call(&mut server, json!({"op": "premises"}));
+    assert_eq!(
+        listed["retained_conclusions"].as_array().unwrap().len(),
+        3,
+        "after deriving again under the new rules: {listed}"
+    );
+    drop(server);
+
+    let mut server = Server::start(EXE, &args);
+    let listed = call(&mut server, json!({"op": "premises"}));
+    assert_eq!(
+        listed["retained_conclusions"].as_array().unwrap().len(),
+        3,
+        "after a restart: {listed}"
+    );
+}
+
 /// An agent's own `justify` must not launder a claim nobody supported into a premise: whatever the
 /// engine did not derive itself has to be at least `supported`, however it was justified.
 #[test]
@@ -404,6 +452,14 @@ fn a_justification_the_agent_wrote_does_not_make_an_unsupported_claim_a_premise(
 
 /// The reference constitution plus one block with a rule that uses negation over an input.
 fn site_with_negation() -> Site {
+    site_with_block(
+        "input(neg_item, 1).\ninput(neg_blocked, 1).\ninput(neg_override, 1).\n\
+         neg_clear(X) :- neg_item(X), not neg_blocked(X).\nneg_clear(X) :- neg_override(X).\n",
+    )
+}
+
+/// The reference constitution plus one `veritas` block.
+fn site_with_block(block: &str) -> Site {
     let dir = tempfile::tempdir().unwrap();
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
     for entry in std::fs::read_dir(&source).unwrap() {
@@ -414,8 +470,7 @@ fn site_with_negation() -> Site {
     }
     std::fs::write(
         dir.path().join("NEGATION.md"),
-        "# Negation\n\n```veritas\ninput(neg_item, 1).\ninput(neg_blocked, 1).\ninput(neg_override, 1).\n\
-         neg_clear(X) :- neg_item(X), not neg_blocked(X).\nneg_clear(X) :- neg_override(X).\n```\n",
+        format!("# Negation\n\n```veritas\n{block}```\n"),
     )
     .unwrap();
     let path = dir.path().to_path_buf();
@@ -533,4 +588,46 @@ fn an_absence_that_ends_again_lets_the_conclusion_be_derived_and_trusted_again()
     assert_eq!(facts(&again), ["neg_clear(a)"]);
     let entity = again["derived"][0]["entity"].as_str().unwrap().to_owned();
     assert_eq!(support_of(&mut server, &entity), "valid");
+}
+
+/// Leaving a premise out can make a negated condition true. A way to the fact that only exists in
+/// the world without that premise is not a way to it in the world that has it.
+#[test]
+fn an_alternative_proof_must_hold_with_every_original_fact_present() {
+    let site = site_with_block(
+        "input(nz_a, 1).\ninput(nz_c, 1).\ninput(nz_d, 1).\nnz_b(X) :- nz_d(X).\n\
+         nz_r(X) :- nz_c(X), nz_d(X).\nnz_r(X) :- nz_a(X), not nz_b(X).\n",
+    );
+    let mut server = site.server();
+    premise(&mut server, "p-a", "nz_a(x)");
+    premise(&mut server, "p-c", "nz_c(x)");
+    premise(&mut server, "p-d", "nz_d(x)");
+    let answer = derive(&mut server, "nz_r(X)");
+    assert_eq!(facts(&answer), ["nz_r(x)"]);
+    let kept = &answer["derived"][0];
+    assert_eq!(kept["premises"], json!(["p-c", "p-d"]), "{answer}");
+    assert_eq!(
+        kept["alternatives"],
+        json!([]),
+        "an alternative that needs nz_d to be absent was offered while nz_d(x) holds: {answer}"
+    );
+}
+
+/// The control: an alternative whose negated condition also holds with every fact present stays.
+#[test]
+fn an_alternative_proof_resting_on_a_true_absence_is_kept() {
+    let site = site_with_block(
+        "input(ny_a, 1).\ninput(ny_c, 1).\ninput(ny_b, 1).\n\
+         ny_r(X) :- ny_c(X).\nny_r(X) :- ny_a(X), not ny_b(X).\n",
+    );
+    let mut server = site.server();
+    premise(&mut server, "p-a", "ny_a(x)");
+    premise(&mut server, "p-c", "ny_c(x)");
+    let answer = derive(&mut server, "ny_r(X)");
+    let kept = &answer["derived"][0];
+    let mut all = vec![kept["premises"].clone()];
+    all.extend(kept["alternatives"].as_array().unwrap().iter().cloned());
+    all.sort_by_key(ToString::to_string);
+    assert_eq!(all, [json!(["p-a"]), json!(["p-c"])], "{answer}");
+    assert_eq!(kept["alternatives_exhaustive"], json!(false), "{answer}");
 }

@@ -51,6 +51,8 @@ A row with Basis `name` is never above PARTIAL in this pass, whatever the test i
 | FUTURE | 2 (HI-4, HI-5) | 2 |
 | **Total** | **65** | **65** |
 
+SC-8 and SC-9 were added on 2026-12-21 (both COVERED): COVERED 13, PARTIAL 51, UNTESTED 1, FUTURE 2, total 67.
+
 The counts are computed from the tables below (`Coverage` column), not estimated.
 
 ## 1. Constitutional integrity
@@ -114,6 +116,8 @@ The counts are computed from the tables below (`Coverage` column), not estimated
 | SC-5 | An agent's conflict does not contradict what the server computed or observed. | `truth.rs` `conflict`, `maintain` | `an_agent_conflict_does_not_contradict_what_the_server_computed`, `challenge_puts_both_agent_claims_in_question_and_spares_what_the_server_computed` | a conflict between agent claims | Planned: let any conflict contradict | name | PARTIAL |
 | SC-6 | Research counts only for the question it was recorded for. | `research.rs`, `decide.rs` | `shared_evidence.rs::research_recorded_for_one_question_does_not_satisfy_another` | `new_behavior_owes_recorded_research_a_trivial_edit_does_not_and_a_changed_spec_reopens_it` | Planned: ignore the question | name | PARTIAL |
 | SC-7 | **Agent-declared evidence cannot sustain a claim beyond its admissible scope.** | `knowledge.rs` | partly SC-1 to SC-5; no test states the general scope rule | — | — | read (grep) | PARTIAL: see H3 |
+| SC-8 | A justification's identity covers the constitution version, the rules of its proof, its premises and its conclusion, so a conclusion derived again under changed rules gets a justification that stands. | `derive.rs` `derive` (justification id) | `inference_e2e.rs::a_conclusion_derived_again_after_a_constitution_change_is_admissible_again` (failed before the fix, also after a restart) | `a_conclusion_made_under_other_rules_is_not_reused_until_derived_again` | Planned: drop the version from the id | read | COVERED |
+| SC-9 | An alternative way to a conclusion must hold with every original fact present (a negated condition true only because a premise was left out is refused), and the list says it is not exhaustive. | `derive.rs` `absences_hold_in`, `alternatives_exhaustive`, `alternatives_search_cut` | `inference_e2e.rs::an_alternative_proof_must_hold_with_every_original_fact_present` (failed before the fix) | `an_alternative_proof_resting_on_a_true_absence_is_kept` | Planned: skip the absence check | read | COVERED |
 
 ## 7. Inference and proof verification
 

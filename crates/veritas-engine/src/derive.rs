@@ -135,6 +135,19 @@ fn facts(premises: &[(String, String)], without: Option<&str>) -> Vec<TaskFact> 
         .collect()
 }
 
+/// Whether every negated condition a proof relied on also holds in `world`. A proof found with a
+/// premise left out can rest on an absence that only exists because that premise is missing; it
+/// is no way to the fact in the world that has the premise. A condition that cannot be checked
+/// counts as not holding.
+fn absences_hold_in(world: &Model, proof: &ProofGraph) -> bool {
+    proof.nodes.iter().all(|node| match &node.basis {
+        Basis::Rule { absent, .. } => absent
+            .iter()
+            .all(|literal| matches!(world.query(literal), Ok(found) if found.is_empty())),
+        _ => true,
+    })
+}
+
 /// The premises (entities) and rules a proof used.
 fn used(model: &Model, proof: &ProofGraph) -> (Vec<String>, Vec<String>) {
     let mut premises = BTreeSet::new();
@@ -305,27 +318,36 @@ pub(crate) fn derive(
             continue;
         }
         // Other ways to the same fact: leave each used premise out in turn.
-        let mut sets = vec![premises.clone()];
+        // Each way to the fact keeps the rules its own proof used.
+        let mut sets = vec![(premises.clone(), rules.clone())];
+        let mut search_cut = false;
         for leave in &premises {
             if sets.len() > MAX_ALTERNATIVES {
+                search_cut = true;
                 break;
             }
+            // An error here (a budget, say) is not "no other way": the search is incomplete.
             let Ok(without) = model.with_task_facts(&facts(&allowed.premises, Some(leave))) else {
+                search_cut = true;
                 continue;
             };
-            let Ok(Some(other)) = without.explain(&ground) else {
-                continue;
+            let other = match without.explain(&ground) {
+                Ok(Some(other)) => other,
+                Ok(None) => continue,
+                Err(_) => {
+                    search_cut = true;
+                    continue;
+                }
             };
-            if check(&without, &other).is_err() {
+            if check(&without, &other).is_err() || !absences_hold_in(&base, &other) {
                 continue;
             }
-            let (alternative, _) = used(&without, &other);
-            if !alternative.is_empty() && !sets.contains(&alternative) {
-                sets.push(alternative);
+            let (alternative, alternative_rules) = used(&without, &other);
+            if !alternative.is_empty() && !sets.iter().any(|(p, _)| *p == alternative) {
+                sets.push((alternative, alternative_rules));
             }
         }
         let entity = format!("d:{}", &digest(&ground)[..24]);
-        let rule = format!("datalog@{}:{}", short(&version), rules.join(","));
         let mut fresh = false;
         let ledger_state = store.ledger.state(model, &entity, "verification");
         store
@@ -335,10 +357,18 @@ pub(crate) fn derive(
                 }
                 s.graph.declare(&entity, "conclusion")?;
                 s.graph.set_statement(&entity, &ground)?;
-                for set in &sets {
+                for (set, set_rules) in &sets {
+                    let rule = format!("datalog@{}:{}", short(&version), set_rules.join(","));
+                    // The identity covers what made the justification: the constitution version
+                    // (in full), the rules this proof used, the premises and the conclusion. The
+                    // same premises under other rules are another justification.
                     let id = format!(
                         "j:{}",
-                        &digest(&format!("{entity}|{}", set.join(",")))[..16]
+                        &digest(&format!(
+                            "{entity}|{version}|{}|{}",
+                            set_rules.join(","),
+                            set.join(",")
+                        ))[..16]
                     );
                     if s.graph.justifications().iter().any(|j| j.id == id) {
                         continue;
@@ -347,7 +377,7 @@ pub(crate) fn derive(
                         id,
                         conclusion: entity.clone(),
                         premises: set.clone(),
-                        rule: rule.clone(),
+                        rule,
                         engine: true,
                     })?;
                 }
@@ -375,7 +405,10 @@ pub(crate) fn derive(
             .map_err(|e| format!("could not keep {ground}: {e}"))?;
         kept.push(json!({
             "fact": ground, "entity": entity, "kept": true, "new": fresh,
-            "premises": premises, "alternatives": sets.iter().skip(1).collect::<Vec<_>>(),
+            "premises": premises, "alternatives": sets.iter().skip(1).map(|(p, _)| p).collect::<Vec<_>>(),
+            // Alternatives come from leaving one premise out at a time, and the search stops at a
+            // bound: this list is what was found, not every way to the fact.
+            "alternatives_exhaustive": false, "alternatives_search_cut": search_cut,
             "rules": rules, "proof_checked": true,
         }));
     }

@@ -19,7 +19,7 @@ maturity grade: each line is a result or a gap.
 | Check | Command | Result |
 |---|---|---|
 | format, lint | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (pinned 1.95) | clean |
-| tests | `cargo test --workspace --no-fail-fast` | 776 passed, 0 failed, 64 suites |
+| tests | `cargo test --workspace --no-fail-fast` | 935 passed, 0 failed, 78 suites (2026-12-21, tree with the uncommitted Codex Stop work) |
 | dependencies | `cargo deny check` | advisories, bans, licenses, sources ok |
 | secrets | `gitleaks detect --config .gitleaks.toml` | no leaks in 5630 commits |
 | fuzz | `cargo +nightly fuzz run <t> -- -max_total_time=45` for 8 targets | no crash |
@@ -63,11 +63,30 @@ library crate added 4661 lines. Mutation testing asks whether they detect a chan
 4. **Classifier below its own thresholds.** `eval/classifier-examples.jsonl`: skill 73.3%, risk
    76.7%, 1 underestimate. See `evaluation.md`.
 
+5. **A justification id ignored the rules (fixed, 2026-12-21).** `derive` identified a justification by
+   conclusion and premises only. After the constitution changed, deriving again produced the same id,
+   the new justification was dropped as a duplicate, and the conclusion stayed "derived under another
+   version" for good. The id now covers version, rules, premises and conclusion. Test failed first.
+6. **Alternative proofs (fixed, 2026-12-21).** Each alternative inherited the rules of the first proof,
+   and one found by leaving a premise out could rest on a negated condition that is true only in that
+   smaller world. Now each carries its own rules, the negated conditions are checked against the full
+   fact set, and the output says `alternatives_exhaustive: false` and whether the bounded search was cut
+   (`alternatives_search_cut`, also set when a search errored). Test failed first.
+7. **Error swallowed into an empty answer (refuted as a gap).** `decide::column` turns a failed query
+   into an empty list and `Model::query` answers an undefined predicate with no rows. The check was
+   tried (refuse when the constitution lacks a predicate `decide` reads): for the reference constitution
+   the cell check already refuses to start without `unknown_action`; `decide` already fails when `overall`
+   does not have exactly one value; `derive` with no `premise_admissible` admits nothing. The guard was
+   removed as code without a caller. Left open: `Model::query` cannot tell an undefined predicate from an
+   empty one, and the `unwrap_or_default` calls in `epistemic.rs` (hash of a record that cannot be
+   serialized, which `serde_json` does not fail on for these types) and `knowledge.rs` (`climb`, an
+   unknown target counts as the lowest level) were read and not changed.
+
 ## Open, in the order they block other work
 
 1. Persist decisions (needed by any decision view, audit or timeline).
 2. Capability model for commands, replacing the static list for unknown tools.
-3. Codex compatibility: payloads were captured on 0.175.0; test exit status remains unavailable
+3. Codex compatibility (coverage by version: `enforcement-coverage.md`): payloads were captured on 0.175.0; test exit status remains unavailable
    to `PostToolUse`, and the approval adapter still needs coverage beyond the measured client and
    platform. See `codex-check.md`.
 4. The 21 surviving mutants in `veritas-infer` (the join bound and the parser).

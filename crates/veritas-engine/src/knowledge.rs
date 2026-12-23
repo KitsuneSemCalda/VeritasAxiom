@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 use crate::EngineServer;
 use crate::decide::column;
 use crate::epistemic::Request;
+use crate::operation::{Operation, StepArgs};
 use crate::store::Store;
 use crate::truth::{Conflict, Justification, Support};
 
@@ -96,19 +97,19 @@ pub(crate) fn refuse(message: impl std::fmt::Display) -> McpError {
 }
 
 impl EngineServer {
-    fn step_request(args: &KnowledgeArgs, op: &str) -> Result<Request, McpError> {
-        Ok(Request {
-            entity: need(&args.entity, "entity", op)?.to_owned(),
-            kind: need(&args.kind, "kind", op)?.to_owned(),
-            axis: need(&args.axis, "axis", op)?.to_owned(),
-            to: need(&args.to, "to", op)?.to_owned(),
-            rule: need(&args.rule, "rule", op)?.to_owned(),
-            evidence: args.evidence.clone(),
+    fn step_request(step: &StepArgs<'_>) -> Request {
+        Request {
+            entity: step.entity.to_owned(),
+            kind: step.kind.to_owned(),
+            axis: step.axis.to_owned(),
+            to: step.to.to_owned(),
+            rule: step.rule.to_owned(),
+            evidence: step.evidence.to_vec(),
             // Never from the payload: whoever speaks here speaks for an agent.
             origin: "agent_declared".to_owned(),
             authority: None,
-            justification: need(&args.justification, "justification", op)?.to_owned(),
-        })
+            justification: step.justification.to_owned(),
+        }
     }
 
     /// Reaching `supported` or `verified` on the verification axis needs evidence that exists:
@@ -146,11 +147,9 @@ impl EngineServer {
     /// # Errors
     /// The refusal or protocol error of the operation; a refused operation changes nothing.
     pub fn run_knowledge(&self, args: &KnowledgeArgs) -> Result<Json, McpError> {
+        let operation = Operation::try_from(args)?;
         // The intent operations are made of the ones below and call back into this function.
-        if matches!(
-            args.op.as_str(),
-            "assert" | "support" | "challenge" | "explain"
-        ) {
+        if matches!(operation, Operation::Intent) {
             return self.intent(args);
         }
         let model = self.model();
@@ -159,17 +158,13 @@ impl EngineServer {
             .lock()
             .map_err(|_| McpError::internal_error("the epistemic store is poisoned", None))?;
         let persisted = store.is_persisted();
-        let op = args.op.as_str();
         // Nothing that reports what is valid may report a conclusion the rules no longer give.
-        if matches!(op, "state" | "owed" | "maintain" | "premises" | "derive") {
+        if operation.needs_revalidation() {
             crate::derive::revalidate(model, &mut store).map_err(refuse)?;
         }
-        match op {
-            "state" => {
-                let entity = need(&args.entity, "entity", op)?;
-                Ok(entity_view(&store, model, entity))
-            }
-            "owed" => {
+        match operation {
+            Operation::State { entity } => Ok(entity_view(&store, model, entity)),
+            Operation::Owed => {
                 let assessment = store.graph.assess(model, &store.ledger);
                 let mut contradicted = Vec::new();
                 let mut stale = Vec::new();
@@ -192,16 +187,16 @@ impl EngineServer {
                     "open_conflicts": assessment.open_conflicts.iter().take(LIST_SHOWN).collect::<Vec<_>>(),
                 }))
             }
-            "what_if" => {
-                let request = Self::step_request(args, op)?;
+            Operation::WhatIf(step) => {
+                let request = Self::step_request(&step);
                 let effect = store
                     .graph
                     .what_if(model, &store.ledger, request)
                     .map_err(|e| refuse(e.to_string()))?;
                 Ok(json!({"lost": effect.lost, "kept": effect.kept, "conflicts": effect.conflicts}))
             }
-            "step" => {
-                let request = Self::step_request(args, op)?;
+            Operation::Step(step) => {
+                let request = Self::step_request(&step);
                 Self::evidence_exists(&store, &request)?;
                 let version = store.version.clone();
                 let mut recorded = None;
@@ -213,11 +208,11 @@ impl EngineServer {
                     .map_err(refuse)?;
                 Ok(json!({"recorded": recorded, "persisted": persisted}))
             }
-            "declare" => {
-                let (entity, kind) = (
-                    need(&args.entity, "entity", op)?,
-                    need(&args.kind, "kind", op)?,
-                );
+            Operation::Declare {
+                entity,
+                kind,
+                statement,
+            } => {
                 let known = kind.chars().all(|c| c.is_ascii_lowercase() || c == '_')
                     && model
                         .query(&format!("domain(kind, {kind})"))
@@ -237,7 +232,6 @@ impl EngineServer {
                          `observe`, `calculate` and `profiles`, not declared",
                     ));
                 }
-                let statement = args.statement.as_deref();
                 store
                     .change(|s| {
                         s.graph.declare(entity, kind)?;
@@ -249,27 +243,32 @@ impl EngineServer {
                     .map_err(refuse)?;
                 Ok(json!({"declared": entity, "statement": statement, "persisted": persisted}))
             }
-            "justify" => {
+            Operation::Justify {
+                id,
+                conclusion,
+                premises,
+                rule,
+            } => {
                 let j = Justification {
-                    id: need(&args.id, "id", op)?.to_owned(),
-                    conclusion: need(&args.conclusion, "conclusion", op)?.to_owned(),
-                    premises: args.premises.clone(),
-                    rule: need(&args.rule, "rule", op)?.to_owned(),
+                    id: id.to_owned(),
+                    conclusion: conclusion.to_owned(),
+                    premises: premises.to_vec(),
+                    rule: rule.to_owned(),
                     engine: false,
                 };
                 store.justify(j).map_err(refuse)?;
-                Ok(json!({"justified": args.conclusion, "persisted": persisted}))
+                Ok(json!({"justified": conclusion, "persisted": persisted}))
             }
-            "conflict" => {
+            Operation::Conflict { id, a, b } => {
                 let c = Conflict {
-                    id: need(&args.id, "id", op)?.to_owned(),
-                    a: need(&args.a, "a", op)?.to_owned(),
-                    b: need(&args.b, "b", op)?.to_owned(),
+                    id: id.to_owned(),
+                    a: a.to_owned(),
+                    b: b.to_owned(),
                 };
                 store.conflict(c).map_err(refuse)?;
-                Ok(json!({"conflict": args.id, "persisted": persisted}))
+                Ok(json!({"conflict": id, "persisted": persisted}))
             }
-            "maintain" => {
+            Operation::Maintain => {
                 let version = store.version.clone();
                 let mut added = Vec::new();
                 store
@@ -281,7 +280,7 @@ impl EngineServer {
                     .map_err(refuse)?;
                 Ok(json!({"recorded": added, "persisted": persisted}))
             }
-            "premises" => {
+            Operation::Premises => {
                 let found = crate::derive::admissible(model, &store);
                 Ok(json!({
                     "admissible": found.premises.iter().map(|(e, t)| json!({"entity": e, "statement": t})).collect::<Vec<_>>(),
@@ -289,16 +288,22 @@ impl EngineServer {
                     "excluded": found.excluded,
                 }))
             }
-            "derive" => {
-                let query = need(&args.query, "query", op)?;
+            Operation::Derive { query } => {
                 crate::derive::derive(model, &mut store, query, crate::check_proof).map_err(refuse)
             }
-            "observe" => self.observe_check(args, &mut store),
-            "calculate" => self.calculate_claim(args, &mut store),
-            "profiles" => self.sync_profiles(&mut store),
-            other => Err(refuse(format!(
-                "unknown op {other:?}; use state, owed, what_if, step, declare, justify, conflict, maintain, premises, derive, observe, calculate, profiles, assert, support, challenge or explain"
-            ))),
+            Operation::Observe { claim, check } => self.observe_check(claim, check, &mut store),
+            Operation::Calculate {
+                claim,
+                function,
+                calc_args,
+                expect,
+            } => self.calculate_claim(claim, function, calc_args, expect, &mut store),
+            Operation::Profiles => self.sync_profiles(&mut store),
+            // Handled before the lock was taken; not a state a caller can produce.
+            Operation::Intent => Err(McpError::internal_error(
+                "an intent operation reached the primitive handlers",
+                None,
+            )),
         }
     }
 }
@@ -383,10 +388,7 @@ impl EngineServer {
     /// the shared evidence, never from the call. The evidence entity is `obs:<check>:<tree>`, so a
     /// change of the tree is a different observation, and an older one for the same check goes
     /// stale (and with it whatever rested only on it).
-    fn observe_check(&self, args: &KnowledgeArgs, store: &mut Store) -> Result<Json, McpError> {
-        let op = "observe";
-        let claim = need(&args.entity, "entity", op)?;
-        let check = need(&args.check, "check", op)?;
+    fn observe_check(&self, claim: &str, check: &str, store: &mut Store) -> Result<Json, McpError> {
         if !check.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
             return Err(refuse(format!("{check:?} is not a check name")));
         }
@@ -562,11 +564,15 @@ impl EngineServer {
     /// computation is recorded as `calc:<hash>` evidence with origin `computed` and the claim is
     /// supported by it. A different result records nothing and says what the result is, so a
     /// wrong expectation is corrected rather than stored.
-    fn calculate_claim(&self, args: &KnowledgeArgs, store: &mut Store) -> Result<Json, McpError> {
-        let op = "calculate";
-        let claim = need(&args.entity, "entity", op)?;
-        let function = need(&args.function, "function", op)?;
-        if args.expect.is_empty() {
+    fn calculate_claim(
+        &self,
+        claim: &str,
+        function: &str,
+        calc_args: &[String],
+        expect: &[String],
+        store: &mut Store,
+    ) -> Result<Json, McpError> {
+        if expect.is_empty() {
             return Err(refuse(
                 "`calculate` needs `expect`: the result the claim asserts",
             ));
@@ -574,18 +580,17 @@ impl EngineServer {
         if store.graph.kind_of(claim) != Some("claim") {
             return Err(refuse(format!("{claim} is not a declared claim")));
         }
-        let got =
-            veritas_calc::call(function, &args.calc_args).map_err(|e| refuse(e.to_string()))?;
-        if got != args.expect {
+        let got = veritas_calc::call(function, calc_args).map_err(|e| refuse(e.to_string()))?;
+        if got != expect {
             return Err(refuse(format!(
                 "the calculation gives {got:?}, not {:?}: nothing was recorded",
-                args.expect
+                expect
             )));
         }
         // A calculation proves one mathematical proposition: that this function of these arguments
         // gives this result. It supports the claim that states exactly that and no other; an
         // authentic calculation says nothing about a claim on some other subject.
-        let proposition = calculation_proposition(function, &args.calc_args, &got)?;
+        let proposition = calculation_proposition(function, calc_args, &got)?;
         if store.graph.statement_of(claim) != Some(proposition.as_str()) {
             return Err(refuse(format!(
                 "a calculation supports only the claim that states what it computed: declare the \
@@ -603,7 +608,7 @@ impl EngineServer {
             let mut hasher = Sha256::new();
             for part in std::iter::once(env!("CARGO_PKG_VERSION").to_owned())
                 .chain(std::iter::once(function.to_owned()))
-                .chain(args.calc_args.iter().cloned())
+                .chain(calc_args.iter().cloned())
                 .chain(std::iter::once("=>".to_owned()))
                 .chain(got.iter().cloned())
             {
@@ -620,7 +625,7 @@ impl EngineServer {
             why: format!(
                 "the server computed {function}({}) = {got:?} with veritas-calc; the agent only \
                  stated the expected result",
-                args.calc_args.join(", ")
+                calc_args.join(", ")
             ),
         };
         store

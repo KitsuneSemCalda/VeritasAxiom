@@ -23,6 +23,7 @@ mod intent;
 mod knowledge;
 mod matrix;
 pub mod observatory;
+mod operation;
 mod options;
 pub mod profiles;
 pub mod promotion;

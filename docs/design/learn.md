@@ -1,7 +1,7 @@
 # `veritas-learn`: inductive learning of Datalog rules (proposal)
 
-Status: **proposed**. No code exists. Nothing here is decided until the operator approves the
-questions at the end.
+Status: **proposed**, with the operator's answers to the five questions recorded in
+[Decisions](#decisions). No code exists yet.
 
 ## Purpose
 
@@ -80,7 +80,10 @@ Bias {
   `Program::parse` enforces anyway; the generator also avoids producing unsafe clauses to save budget.
 - Negation uses the engine's stratification. A candidate that does not stratify is skipped and
   counted, not an error.
-- `recursion` is off for the first version (see Increments).
+- `recursion` is a bias flag, default false. Decision 1 puts it in v1, so a body may use the target
+  predicate. Recursive candidates must stratify, are evaluated under the same step budget, and
+  coverage of a recursive clause is always measured on the whole program (the clause plus the
+  rest of the hypothesis), never alone.
 
 ### Hypothesis and report
 
@@ -108,8 +111,9 @@ Deterministic sequential covering:
 1. Enumerate candidate clauses for the target by increasing body length, in a fixed canonical order
    (predicate order from the bias, then variable naming by first occurrence). Isomorphic clauses
    (equal up to variable renaming) are generated once.
-2. Reject a candidate whose measured coverage of negatives exceeds `max_false_positives` (default 0)
-   or whose coverage of positives is below `min_support` (default 2). A rule that fits one example
+2. Reject a candidate whose measured coverage of negatives exceeds `max_false_positives` or whose
+   coverage of positives is below `min_support`. Both are fields of the bias, defaults 0 and 2
+   (decision 4). A rule that fits one example
    is memorization, not a rule.
 3. Keep the candidate covering the most uncovered positives; break ties by fewer body literals,
    then by canonical text order. Remove the positives it covers and repeat until none remain,
@@ -145,7 +149,7 @@ decide today.
 4. **Ledger.** If the operator wants the system to remember that a rule was proposed, it is recorded
    as an entity `learned:<id>` whose origin is not in `trusted_origin`. The existing step tables then
    make it unable to satisfy a premise on its own; a test says so.
-5. **Agent surface.** Open question 2.
+5. **Agent surface.** A read-only, capped `learn` operation of the `knowledge` tool (decision 2).
 
 ### Guards that need an adversarial test
 
@@ -192,22 +196,44 @@ STRONG only after the mutation was seen to fail its test.
 
 ## Not in the first version
 
-Recursion, predicate invention, numeric thresholds, statistical noise models, ranking by anything but
+Predicate invention, numeric thresholds, statistical noise models, ranking by anything but
 the integer counts, and a trained or remote component of any kind. Each can be added on a measured
 need; none is needed to learn `grandparent` from `parent`.
 
-## Questions for the operator
+## Decisions
 
-1. **Scope of v1.** Non-recursive clauses with optional negation, as above. Is recursion needed
-   (`ancestor`) in the first version? It enlarges the search and the way a hostile dataset can spend
-   the budget.
-2. **Agent access.** Should an agent be able to run a bounded, read-only `learn` operation through
-   the existing `knowledge` tool (no persistence, report returned), or is learning operator-only
-   through the CLI? Recommended: operator-only first; add the tool operation later if a use appears.
-3. **Where datasets come from.** Hand-written JSON by the operator, or also exported from the
-   decisions record and the epistemic ledger? The export touches data that was designed to hold no
-   arguments or values (`observatory.md`), so it needs its own review.
-4. **Defaults.** `max_false_positives = 0` and `min_support = 2`. Keep, or does the operator want
-   noise tolerance from the start?
-5. **Promotion format.** A fenced block in a proposals file the operator pastes by hand (as
-   proposed), or a patch file for `git apply`.
+Answered by the operator; each changes the plan above as noted.
+
+1. **Recursion: in v1.** `ancestor` from `parent` must be learnable. Cost: a larger search and a
+   new way for a hostile dataset to spend the budget, so the recursive case gets its own tests (a
+   self-joining dataset ends in `exhausted`; an unstratifiable candidate is skipped and counted;
+   the learner and `solve_naive` agree on every recursive candidate).
+2. **Access: both.** The operator uses the CLI. An agent may call a `learn` operation of the
+   existing `knowledge` tool. The agent's operation is read-only and stricter than the CLI's: fixed
+   caps that a request cannot raise, the dataset passed inline and size-limited, no file read, no
+   write, and the report returned without being stored. Only the CLI persists a report or promotes
+   one. A test shows the agent path cannot create a file in the state directory.
+3. **Datasets: both.** Hand-written JSON first. Export from the decisions record and the epistemic
+   ledger is a later increment with its own review, because `decisions.jsonl` was designed to hold
+   no arguments or values (`observatory.md`); an export may only contain fields that file already
+   keeps, and a test puts a secret in every position, as that file's test does.
+4. **Noise: both.** The defaults stay `max_false_positives = 0` and `min_support = 2`; the bias can
+   raise the first and change the second, and the report prints the values used. A rule accepted
+   with false positives is marked in the report, and `--promote-learned` states it in the proposal.
+5. **Promotion: both formats.** `--promote-learned` writes the `veritas` block and a patch against
+   `constitution/`, both under the state directory's proposals folder. Neither is applied by the
+   engine: the patch is generated from a read of the constitution and never applied, and a test
+   checks `constitution/` and the manifest are byte-identical afterwards.
+
+## Increments
+
+In this order, each ending in a commit with its tests and checks:
+
+1. Crate with dataset, canonical version and typed errors.
+2. Evaluation by `veritas-infer` with integer metrics, differential against `solve_naive`.
+3. Non-recursive search, then recursion, with the guards above.
+4. Engine CLI: `--learn`, report storage, observatory listing.
+5. `--promote-learned`: block and patch, constitution untouched.
+6. The agent's read-only `learn` operation.
+7. Export from decisions and the ledger.
+8. `docs/security-boundaries.md` rows, benchmarks in `docs/maturity/baseline.md`, final report.

@@ -384,6 +384,13 @@ async fn the_proof_shows_the_evidence_and_is_marked_verified() {
         body["verified"]["negations_confirmed_against_model"],
         json!(["waived(\"src/a.rs\")"])
     );
+    // What the independent checker did not establish is said, not left to the key's name.
+    let scope = body["verified"]["independence"].as_str().unwrap();
+    assert!(
+        scope.contains("only against the model that produced"),
+        "{scope}"
+    );
+    assert!(scope.contains("label nobody verified"), "{scope}");
 }
 
 #[tokio::test]

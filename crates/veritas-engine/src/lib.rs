@@ -319,9 +319,14 @@ pub(crate) fn check_proof(model: &Model, graph: &ProofGraph) -> Result<Json, Str
     for claim in &report.negations_assumed {
         match model.query(claim) {
             Ok(found) if found.is_empty() => {}
-            _ => {
+            Ok(_) => {
                 return Err(format!(
                     "{claim} is claimed absent but the model derives it"
+                ));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{claim} is claimed absent but cannot be checked against the model: {error}"
                 ));
             }
         }
@@ -329,6 +334,10 @@ pub(crate) fn check_proof(model: &Model, graph: &ProofGraph) -> Result<Json, Str
     Ok(json!({
         "nodes": report.nodes,
         "negations_confirmed_against_model": report.negations_assumed,
+        "independence": "premises, rule applications, substitutions and conclusions were checked \
+            by veritas-proof, which shares no code with the engine; the negations listed were \
+            confirmed only against the model that produced the proof, and an evidence source is \
+            a label nobody verified",
     }))
 }
 

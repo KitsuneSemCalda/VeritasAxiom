@@ -21,7 +21,7 @@ pub(crate) struct Research {
     /// Sources that are recorded and do not count, with why.
     pub(crate) not_counted: Vec<(String, String)>,
     pub(crate) needed: usize,
-    pub(crate) open_conflicts: Vec<String>,
+    pub(crate) open_conflicts: Vec<crate::names::ConflictId>,
 }
 
 impl Research {
@@ -138,7 +138,9 @@ pub(crate) fn assess(model: &Model, store: &Store, question: Option<&str>) -> Op
         .into_iter()
         .filter(|id| {
             store.graph.conflicts().iter().any(|c| {
-                &c.id == id && (c.a.starts_with(SOURCE_PREFIX) || c.b.starts_with(SOURCE_PREFIX))
+                &c.id == id
+                    && (c.a.as_str().starts_with(SOURCE_PREFIX)
+                        || c.b.as_str().starts_with(SOURCE_PREFIX))
             })
         })
         .collect();

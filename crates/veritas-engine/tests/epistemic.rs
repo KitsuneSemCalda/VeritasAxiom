@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use veritas_constitution::{Constitution, generate_manifest};
+use veritas_engine::names::EntityId;
 use veritas_engine::{Ledger, Refusal, Request, build_model, constitution_version};
 use veritas_infer::{Limits, Model};
 
@@ -22,12 +23,12 @@ fn load() -> (Model, String) {
 
 fn step(entity: &str, axis: &str, to: &str, origin: &str, evidence: &[&str]) -> Request {
     Request {
-        entity: entity.into(),
+        entity: entity.parse().unwrap(),
         kind: "claim".into(),
         axis: axis.into(),
         to: to.into(),
         rule: "r1".into(),
-        evidence: evidence.iter().map(|e| (*e).into()).collect(),
+        evidence: evidence.iter().map(|e| e.parse().unwrap()).collect(),
         origin: origin.into(),
         authority: None,
         justification: "because".into(),
@@ -269,10 +270,30 @@ fn an_entity_keeps_its_kind_and_inputs_cannot_carry_syntax() {
             "{axis} {to} {origin} {kind}"
         );
     }
-    let mut weird = step("c3\n", "verification", "unverified", "human", &[]);
-    assert!(ledger.apply(&model, &version, weird.clone()).is_err());
-    weird.entity = "x".repeat(200);
-    assert!(ledger.apply(&model, &version, weird).is_err());
+    // An entity name with a control character, or too long, cannot be built at all.
+    assert!("c3\n".parse::<EntityId>().is_err());
+    assert!("x".repeat(200).parse::<EntityId>().is_err());
+    // A stored history that carries one is refused as damaged rather than replayed.
+    let mut stored = Ledger::new();
+    stored
+        .apply(
+            &model,
+            &version,
+            step("c4", "verification", "unverified", "agent_declared", &[]),
+        )
+        .unwrap();
+    let good = stored.to_jsonl();
+    for name in ["c4\\n", ""] {
+        let edited = good.replace("\"entity\":\"c4\"", &format!("\"entity\":\"{name}\""));
+        assert_ne!(edited, good);
+        assert!(
+            matches!(
+                Ledger::from_jsonl(&model, &edited),
+                Err(Refusal::Corrupt(_))
+            ),
+            "{name:?}"
+        );
+    }
 }
 
 fn built() -> (Model, String, Ledger, String) {

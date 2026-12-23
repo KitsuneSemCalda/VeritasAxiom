@@ -9,6 +9,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+
 /// Longest [`Symbol`].
 pub const SYMBOL_MAX: usize = 64;
 /// Longest [`Label`].
@@ -44,8 +46,42 @@ pub enum NameError {
 macro_rules! name_type {
     ($(#[$doc:meta])* $name:ident, $check:ident, $error:expr) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        ///
+        /// Stored and sent as the plain string; reading one back checks it again.
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
         pub struct $name(String);
+
+        impl From<$name> for String {
+            fn from(name: $name) -> Self {
+                name.0
+            }
+        }
+
+        impl PartialEq<str> for $name {
+            fn eq(&self, other: &str) -> bool {
+                self.0 == other
+            }
+        }
+
+        impl PartialEq<String> for $name {
+            fn eq(&self, other: &String) -> bool {
+                &self.0 == other
+            }
+        }
+
+        /// Sound because the derived `Hash` and `Ord` are those of the inner string.
+        impl std::borrow::Borrow<str> for $name {
+            fn borrow(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl PartialEq<&str> for $name {
+            fn eq(&self, other: &&str) -> bool {
+                self.0 == *other
+            }
+        }
 
         impl $name {
             /// The text.
@@ -110,6 +146,59 @@ name_type!(
     is_label,
     NameError::Label
 );
+name_type!(
+    /// The name of an entity: a claim, a piece of evidence, a rule, a conclusion. The same name is
+    /// the same entity.
+    EntityId,
+    is_label,
+    NameError::Label
+);
+name_type!(
+    /// The id of a piece of evidence a step cites. Whether it names an entity of kind evidence is
+    /// the graph's question, not this type's.
+    EvidenceId,
+    is_label,
+    NameError::Label
+);
+name_type!(
+    /// The name of a justification, unique in the graph.
+    JustificationId,
+    is_label,
+    NameError::Label
+);
+name_type!(
+    /// The name of a conflict, unique in the graph.
+    ConflictId,
+    is_label,
+    NameError::Label
+);
+
+/// Each of `items` as a name of type `T`; the first that is not one is the error.
+///
+/// # Errors
+/// [`NameError`] for the first item that does not have the shape of a `T`.
+pub fn all<'a, T, S>(items: impl IntoIterator<Item = &'a S>) -> Result<Vec<T>, NameError>
+where
+    S: AsRef<str> + 'a + ?Sized,
+    T: TryFrom<&'a str, Error = NameError>,
+{
+    items
+        .into_iter()
+        .map(|item| T::try_from(item.as_ref()))
+        .collect()
+}
+
+/// Every kind of name here is a label, so one can be cited as another without a check.
+macro_rules! label_from {
+    ($($from:ident => $to:ident),* $(,)?) => {$(
+        impl From<$from> for $to {
+            fn from(name: $from) -> Self {
+                Self(name.0)
+            }
+        }
+    )*};
+}
+label_from!(EntityId => EvidenceId, ConflictId => EvidenceId, EvidenceId => EntityId);
 
 #[cfg(test)]
 mod tests {
@@ -152,6 +241,17 @@ mod tests {
     }
 
     /// Every symbol is a label, and the text is kept as it came.
+    #[test]
+    fn a_name_is_stored_as_a_plain_string_and_checked_when_read() {
+        let id: EntityId = "claim-1".parse().unwrap();
+        assert_eq!(serde_json::to_string(&id).unwrap(), "\"claim-1\"");
+        assert_eq!(serde_json::from_str::<EntityId>("\"claim-1\"").unwrap(), id);
+        assert!(serde_json::from_str::<EntityId>("\"\"").is_err());
+        assert!(serde_json::from_str::<EntityId>("\"a\\nb\"").is_err());
+        assert!(serde_json::from_str::<Symbol>("\"Not A Symbol\"").is_err());
+        assert!(id == "claim-1");
+    }
+
     #[test]
     fn symbols_are_labels_and_round_trip() {
         for text in ["a", "verification", "x_9"] {

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use veritas_constitution::{Constitution, generate_manifest};
+use veritas_engine::names::EntityId;
 use veritas_engine::{
     Conflict, Graph, Justification, Ledger, Refusal, Request, Support, build_model,
     constitution_version,
@@ -34,9 +35,9 @@ fn graph(entities: &[&str]) -> Graph {
 
 fn just(id: &str, conclusion: &str, premises: &[&str]) -> Justification {
     Justification {
-        id: id.into(),
-        conclusion: conclusion.into(),
-        premises: premises.iter().map(|p| (*p).into()).collect(),
+        id: id.parse().unwrap(),
+        conclusion: conclusion.parse().unwrap(),
+        premises: premises.iter().map(|p| (*p).parse().unwrap()).collect(),
         rule: "modus_ponens".into(),
         engine: false,
     }
@@ -44,12 +45,12 @@ fn just(id: &str, conclusion: &str, premises: &[&str]) -> Justification {
 
 fn change(entity: &str, axis: &str, to: &str) -> Request {
     Request {
-        entity: entity.into(),
+        entity: entity.parse().unwrap(),
         kind: "claim".into(),
         axis: axis.into(),
         to: to.into(),
         rule: "observation".into(),
-        evidence: vec!["obs-1".into()],
+        evidence: vec!["obs-1".parse().unwrap()],
         origin: "observed".into(),
         authority: None,
         justification: "the file changed".into(),
@@ -148,9 +149,9 @@ fn a_conflict_between_valid_entities_contradicts_both_once() {
     let (model, v) = load();
     let mut g = graph(&["p", "q", "r"]);
     g.conflict(Conflict {
-        id: "c1".into(),
-        a: "p".into(),
-        b: "q".into(),
+        id: "c1".parse().unwrap(),
+        a: "p".parse().unwrap(),
+        b: "q".parse().unwrap(),
     })
     .unwrap();
     let mut ledger = Ledger::new();
@@ -171,9 +172,9 @@ fn a_conflict_between_valid_entities_contradicts_both_once() {
     // A contradicted premise takes its conclusions with it.
     let mut g2 = graph(&["p", "q", "k"]);
     g2.conflict(Conflict {
-        id: "c1".into(),
-        a: "p".into(),
-        b: "q".into(),
+        id: "c1".parse().unwrap(),
+        a: "p".parse().unwrap(),
+        b: "q".parse().unwrap(),
     })
     .unwrap();
     g2.justify(just("j", "k", &["p"])).unwrap();
@@ -216,17 +217,17 @@ fn a_bad_graph_is_refused_at_the_door() {
     assert!(g.justify(just("j", "b", &["a"])).is_err(), "a repeated id");
     assert!(
         g.conflict(Conflict {
-            id: "c".into(),
-            a: "a".into(),
-            b: "a".into()
+            id: "c".parse().unwrap(),
+            a: "a".parse().unwrap(),
+            b: "a".parse().unwrap()
         })
         .is_err()
     );
     assert!(
         g.conflict(Conflict {
-            id: "c".into(),
-            a: "a".into(),
-            b: "ghost".into()
+            id: "c".parse().unwrap(),
+            a: "a".parse().unwrap(),
+            b: "ghost".parse().unwrap()
         })
         .is_err()
     );
@@ -276,7 +277,7 @@ proptest! {
         }
         let mut ledger = Ledger::new();
         for i in &bad { ledger.apply(&model, &v, change(&names[*i], "freshness", "stale")).unwrap(); }
-        let want: BTreeSet<String> = reference(N, &kept, &bad).into_iter().map(|i| names[i].clone()).collect();
+        let want: BTreeSet<EntityId> = reference(N, &kept, &bad).into_iter().map(|i| names[i].parse().unwrap()).collect();
         prop_assert_eq!(&g.assess(&model, &ledger).valid, &want);
 
         let added = g.maintain(&model, &v, &mut ledger).unwrap();

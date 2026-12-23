@@ -24,7 +24,7 @@ use crate::decide::column;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The entity (a name; the same name is the same entity).
-    pub entity: String,
+    pub entity: EntityId,
     /// Its kind, fixed on first use.
     pub kind: String,
     /// `verification`, `standing` or `freshness`.
@@ -34,7 +34,7 @@ pub struct Request {
     /// The rule or procedure that justifies the step.
     pub rule: String,
     /// The evidence used, by id.
-    pub evidence: Vec<String>,
+    pub evidence: Vec<EvidenceId>,
     /// Where the support comes from. The caller sets this from who is asking, never from a payload.
     pub origin: String,
     /// Who answers for the step, when someone does.
@@ -76,6 +76,14 @@ pub enum Refusal {
 
 impl std::error::Error for Refusal {}
 
+impl From<crate::names::NameError> for Refusal {
+    fn from(error: crate::names::NameError) -> Self {
+        Self::Unknown(format!(
+            "a name is empty, long or has a control character ({error})"
+        ))
+    }
+}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, why) = match self {
@@ -88,7 +96,7 @@ impl fmt::Display for Refusal {
     }
 }
 
-use crate::names::{is_label as label, is_symbol as symbol};
+use crate::names::{EntityId, EvidenceId, is_symbol as symbol};
 
 /// Whether a ground query has an answer. A query that fails to parse has none.
 fn holds(model: &Model, query: &str) -> bool {
@@ -193,9 +201,9 @@ impl Ledger {
     fn push(&mut self, record: Record) -> &Record {
         let r = &record.request;
         self.latest
-            .insert((r.entity.clone(), r.axis.clone()), r.to.clone());
+            .insert((r.entity.clone().into(), r.axis.clone()), r.to.clone());
         self.kinds
-            .entry(r.entity.clone())
+            .entry(r.entity.clone().into())
             .or_insert_with(|| r.kind.clone());
         self.records.push(record);
         &self.records[self.records.len() - 1]
@@ -213,18 +221,13 @@ impl Ledger {
                 return Err(Refusal::Unknown(format!("{what} {value:?} is not a name")));
             }
         }
-        if !label(&r.entity) || r.evidence.iter().any(|e| !label(e)) {
-            return Err(Refusal::Unknown(
-                "an entity or evidence id is empty, too long or has a control character".into(),
-            ));
-        }
         if !holds(model, &format!("domain(kind, {})", r.kind)) {
             return Err(Refusal::Unknown(format!("{} is not a kind", r.kind)));
         }
         if !holds(model, &format!("domain(provenance, {})", r.origin)) {
             return Err(Refusal::Unknown(format!("{} is not an origin", r.origin)));
         }
-        if let Some(kind) = self.kinds.get(&r.entity)
+        if let Some(kind) = self.kinds.get(r.entity.as_str())
             && *kind != r.kind
         {
             return Err(Refusal::Unknown(format!(
@@ -232,7 +235,7 @@ impl Ledger {
                 r.entity, r.kind
             )));
         }
-        let Some(from) = self.state(model, &r.entity, &r.axis) else {
+        let Some(from) = self.state(model, r.entity.as_str(), &r.axis) else {
             return Err(Refusal::Unknown(format!("{} is not an axis", r.axis)));
         };
         let step = |pred: &str| format!("{pred}({}, {from}, {})", r.axis, r.to);

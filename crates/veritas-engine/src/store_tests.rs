@@ -30,17 +30,17 @@ fn built(dir: &Path) -> String {
         declare(&mut s, e, k);
     }
     s.justify(Justification {
-        id: "j1".into(),
-        conclusion: "c".into(),
-        premises: vec!["a".into()],
+        id: "j1".parse().unwrap(),
+        conclusion: "c".parse().unwrap(),
+        premises: vec!["a".parse().unwrap()],
         rule: "r".into(),
         engine: false,
     })
     .unwrap();
     s.conflict(Conflict {
-        id: "x1".into(),
-        a: "a".into(),
-        b: "b".into(),
+        id: "x1".parse().unwrap(),
+        a: "a".parse().unwrap(),
+        b: "b".parse().unwrap(),
     })
     .unwrap();
     std::fs::read_to_string(dir.join("epistemic.jsonl")).unwrap()

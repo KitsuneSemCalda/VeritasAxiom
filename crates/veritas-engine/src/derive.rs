@@ -15,6 +15,7 @@ use veritas_infer::{Basis, Model, ProofGraph, TaskFact, Term, parse_query_atom};
 
 use crate::decide::column;
 use crate::epistemic::Request;
+use crate::names::{self, EntityId, JustificationId, NameError};
 use crate::store::Store;
 use crate::truth::Justification;
 
@@ -185,14 +186,14 @@ fn render(
     Some(format!("{}({})", atom.pred, args?.join(", ")))
 }
 
-fn step(entity: &str, to: &str, evidence: &[String], version: &str) -> Request {
-    Request {
-        entity: entity.to_owned(),
+fn step(entity: &str, to: &str, evidence: &[String], version: &str) -> Result<Request, NameError> {
+    Ok(Request {
+        entity: EntityId::try_from(entity)?,
         kind: "conclusion".to_owned(),
         axis: "verification".to_owned(),
         to: to.to_owned(),
         rule: "datalog_derivation".to_owned(),
-        evidence: evidence.to_vec(),
+        evidence: names::all(evidence)?,
         origin: "computed".to_owned(),
         authority: None,
         justification: format!(
@@ -200,7 +201,7 @@ fn step(entity: &str, to: &str, evidence: &[String], version: &str) -> Request {
              independent verifier",
             short(version)
         ),
-    }
+    })
 }
 
 /// A kept conclusion is only as good as the rules that gave it. Its recorded premises are the
@@ -243,8 +244,8 @@ pub(crate) fn revalidate(model: &Model, store: &mut Store) -> Result<Vec<String>
                     .graph
                     .justifications()
                     .iter()
-                    .filter(|j| &j.conclusion == entity)
-                    .flat_map(|j| j.premises.iter().map(String::as_str))
+                    .filter(|j| j.conclusion == *entity)
+                    .flat_map(|j| j.premises.iter().map(EntityId::as_str))
                     .collect();
                 let mut evidence: Vec<String> = allowed
                     .premises
@@ -255,11 +256,12 @@ pub(crate) fn revalidate(model: &Model, store: &mut Store) -> Result<Vec<String>
                 if evidence.is_empty() {
                     evidence.push("rules-rechecked".to_owned());
                 }
+                let evidence = names::all(&evidence)?;
                 s.ledger.apply(
                     model,
                     &version,
                     Request {
-                        entity: entity.clone(),
+                        entity: EntityId::try_from(entity.as_str())?,
                         kind: s.graph.kind_of(entity).unwrap_or("conclusion").to_owned(),
                         axis: "freshness".to_owned(),
                         to: stale.clone(),
@@ -370,13 +372,13 @@ pub(crate) fn derive(
                             set.join(",")
                         ))[..16]
                     );
-                    if s.graph.justifications().iter().any(|j| j.id == id) {
+                    if s.graph.justifications().iter().any(|j| j.id == id.as_str()) {
                         continue;
                     }
                     s.graph.justify(Justification {
-                        id,
-                        conclusion: entity.clone(),
-                        premises: set.clone(),
+                        id: JustificationId::try_from(id)?,
+                        conclusion: EntityId::try_from(entity.as_str())?,
+                        premises: names::all(set)?,
                         rule,
                         engine: true,
                     })?;
@@ -384,19 +386,19 @@ pub(crate) fn derive(
                 let at = ledger_state.as_deref().unwrap_or("unknown");
                 if at == "unknown" {
                     s.ledger
-                        .apply(model, &version, step(&entity, "unverified", &[], &version))?;
+                        .apply(model, &version, step(&entity, "unverified", &[], &version)?)?;
                 }
                 if matches!(at, "unknown" | "unverified") {
                     s.ledger.apply(
                         model,
                         &version,
-                        step(&entity, "supported", &premises, &version),
+                        step(&entity, "supported", &premises, &version)?,
                     )?;
                 }
                 // Derived again, with a proof the independent checker accepted, from what is
                 // admissible now: a conclusion made stale earlier is current again.
                 if s.ledger.state(model, &entity, "freshness").as_deref() == Some("stale") {
-                    let mut again = step(&entity, "current", &premises, &version);
+                    let mut again = step(&entity, "current", &premises, &version)?;
                     again.axis = "freshness".to_owned();
                     s.ledger.apply(model, &version, again)?;
                 }

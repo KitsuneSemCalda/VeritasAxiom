@@ -29,11 +29,11 @@ pub const MAX_EDGES: usize = 10_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Justification {
     /// Its name, unique in the graph.
-    pub id: String,
+    pub id: JustificationId,
     /// What it supports.
-    pub conclusion: String,
+    pub conclusion: EntityId,
     /// What it rests on: evidence, claims, rules, axioms or other conclusions.
-    pub premises: Vec<String>,
+    pub premises: Vec<EntityId>,
     /// The rule or procedure that connects them.
     pub rule: String,
     /// Made by the Datalog engine's own `derive`, which is the only caller that sets it. The
@@ -47,11 +47,11 @@ pub struct Justification {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conflict {
     /// Its name, unique in the graph.
-    pub id: String,
+    pub id: ConflictId,
     /// One side.
-    pub a: String,
+    pub a: EntityId,
     /// The other.
-    pub b: String,
+    pub b: EntityId,
 }
 
 /// What can be said about an entity.
@@ -68,11 +68,11 @@ pub enum Support {
 /// The dependency graph.
 #[derive(Debug, Default, Clone)]
 pub struct Graph {
-    kinds: BTreeMap<String, String>,
+    kinds: BTreeMap<EntityId, String>,
     justifications: Vec<Justification>,
     conflicts: Vec<Conflict>,
     /// The formal content of an entity: one ground atom the logic engine may use as a premise.
-    statements: BTreeMap<String, String>,
+    statements: BTreeMap<EntityId, String>,
 }
 
 /// Longest entity name that can carry a statement: the engine labels each fact it is given with
@@ -85,25 +85,25 @@ pub const MAX_STATEMENT: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assessment {
     /// Every entity in the graph that is valid.
-    pub valid: BTreeSet<String>,
+    pub valid: BTreeSet<EntityId>,
     /// Derived entities the ledger still calls fine but that no justification supports.
-    pub unsupported: BTreeSet<String>,
+    pub unsupported: BTreeSet<EntityId>,
     /// Conflicts whose two sides are both valid.
-    pub open_conflicts: Vec<String>,
+    pub open_conflicts: Vec<ConflictId>,
 }
 
 /// The effect a change would have, before it is made.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Consequences {
     /// Entities that stop being valid.
-    pub lost: BTreeSet<String>,
+    pub lost: BTreeSet<EntityId>,
     /// Derived entities that lost a justification and are still supported by another.
-    pub kept: BTreeSet<String>,
+    pub kept: BTreeSet<EntityId>,
     /// Conflicts that become open.
-    pub conflicts: Vec<String>,
+    pub conflicts: Vec<ConflictId>,
 }
 
-use crate::names::is_label as name_ok;
+use crate::names::{ConflictId, EntityId, EvidenceId, JustificationId, is_label as name_ok};
 
 impl Graph {
     /// An empty graph.
@@ -117,17 +117,17 @@ impl Graph {
     /// # Errors
     /// [`Refusal::Unknown`] for a bad name or a different kind than before.
     pub fn declare(&mut self, entity: &str, kind: &str) -> Result<(), Refusal> {
-        if !name_ok(entity) || !name_ok(kind) {
+        let (Ok(id), true) = (EntityId::try_from(entity), name_ok(kind)) else {
             return Err(Refusal::Unknown(
                 "a name is empty, long or has a control character".into(),
             ));
-        }
+        };
         match self.kinds.get(entity) {
             Some(old) if old != kind => Err(Refusal::Unknown(format!(
                 "{entity} is a {old}, not a {kind}"
             ))),
             _ => {
-                self.kinds.insert(entity.to_owned(), kind.to_owned());
+                self.kinds.insert(id, kind.to_owned());
                 Ok(())
             }
         }
@@ -161,7 +161,10 @@ impl Graph {
                 "{entity} already states {old}; a different claim is a different entity"
             ))),
             _ => {
-                self.statements.insert(entity.to_owned(), text.to_owned());
+                self.statements.insert(
+                    EntityId::try_from(entity).map_err(|e| Refusal::Unknown(e.to_string()))?,
+                    text.to_owned(),
+                );
                 Ok(())
             }
         }
@@ -186,7 +189,7 @@ impl Graph {
     /// [`Refusal`] for an undeclared entity, a repeated id, no premises, a conclusion that is its
     /// own premise, or too many edges.
     pub fn justify(&mut self, j: Justification) -> Result<(), Refusal> {
-        if !name_ok(&j.id) || j.rule.trim().is_empty() {
+        if j.rule.trim().is_empty() {
             return Err(Refusal::Missing("an id and a rule".into()));
         }
         if j.premises.is_empty() {
@@ -224,7 +227,7 @@ impl Graph {
     /// # Errors
     /// [`Refusal`] for an undeclared entity, a repeated id, the same entity twice or too many edges.
     pub fn conflict(&mut self, c: Conflict) -> Result<(), Refusal> {
-        if !name_ok(&c.id) || c.a == c.b {
+        if c.a == c.b {
             return Err(Refusal::Unknown(
                 "a conflict needs an id and two different entities".into(),
             ));
@@ -297,7 +300,7 @@ impl Graph {
         let clean: BTreeMap<&str, bool> = self
             .kinds
             .keys()
-            .map(|e| (e.as_str(), Self::clean(model, ledger, e)))
+            .map(|e| (e.as_str(), Self::clean(model, ledger, e.as_str())))
             .collect();
         let mut valid: BTreeSet<&str> = clean
             .iter()
@@ -309,7 +312,7 @@ impl Graph {
         let mut missing: Vec<usize> = Vec::with_capacity(self.justifications.len());
         let mut used_by: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (index, j) in self.justifications.iter().enumerate() {
-            let premises: BTreeSet<&str> = j.premises.iter().map(String::as_str).collect();
+            let premises: BTreeSet<&str> = j.premises.iter().map(EntityId::as_str).collect();
             missing.push(premises.len());
             for p in premises {
                 used_by.entry(p).or_default().push(index);
@@ -328,7 +331,7 @@ impl Graph {
         let unsupported = derived
             .iter()
             .filter(|c| clean[**c] && !valid.contains(**c))
-            .map(|c| (*c).to_owned())
+            .filter_map(|c| EntityId::try_from(*c).ok())
             .collect();
         let open_conflicts = self
             .conflicts
@@ -337,7 +340,10 @@ impl Graph {
             .map(|c| c.id.clone())
             .collect();
         Assessment {
-            valid: valid.into_iter().map(str::to_owned).collect(),
+            valid: valid
+                .into_iter()
+                .filter_map(|e| EntityId::try_from(e).ok())
+                .collect(),
             unsupported,
             open_conflicts,
         }
@@ -357,7 +363,7 @@ impl Graph {
         let mut trial = ledger.clone();
         trial.apply(model, "what-if", request.clone())?;
         let after = self.assess(model, &trial);
-        let lost: BTreeSet<String> = before.valid.difference(&after.valid).cloned().collect();
+        let lost: BTreeSet<EntityId> = before.valid.difference(&after.valid).cloned().collect();
         // A derived entity that had a justification using something now lost, and is still valid.
         let kept = self
             .justifications
@@ -409,7 +415,7 @@ impl Graph {
             let report = self.assess(model, ledger);
             let mut requests = Vec::new();
             for entity in &report.unsupported {
-                let lost: Vec<String> = self
+                let lost: Vec<EvidenceId> = self
                     .justifications
                     .iter()
                     .filter(|j| &j.conclusion == entity)
@@ -418,6 +424,7 @@ impl Graph {
                     .cloned()
                     .collect::<BTreeSet<_>>()
                     .into_iter()
+                    .map(EvidenceId::from)
                     .collect();
                 requests.push(self.request(
                     entity,
@@ -432,7 +439,10 @@ impl Graph {
                     // A conflict is an incompatibility to investigate, not a way to knock out
                     // what the server itself computed or observed: when exactly one side is the
                     // server's, the other side is the one put in question.
-                    let protected = (server_made(ledger, &c.a), server_made(ledger, &c.b));
+                    let protected = (
+                        server_made(ledger, c.a.as_str()),
+                        server_made(ledger, c.b.as_str()),
+                    );
                     for (side, safe) in [(&c.a, protected.0), (&c.b, protected.1)] {
                         if safe && !(protected.0 && protected.1) {
                             continue;
@@ -441,7 +451,7 @@ impl Graph {
                             side,
                             "standing",
                             &contradicted,
-                            vec![c.id.clone()],
+                            vec![c.id.clone().into()],
                             "two valid entities conflict",
                         ));
                     }
@@ -459,14 +469,14 @@ impl Graph {
 
     fn request(
         &self,
-        entity: &str,
+        entity: &EntityId,
         axis: &str,
         to: &str,
-        evidence: Vec<String>,
+        evidence: Vec<EvidenceId>,
         why: &str,
     ) -> Request {
         Request {
-            entity: entity.to_owned(),
+            entity: entity.clone(),
             kind: self.kinds.get(entity).cloned().unwrap_or_default(),
             axis: axis.to_owned(),
             to: to.to_owned(),

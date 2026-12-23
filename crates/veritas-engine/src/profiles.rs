@@ -21,6 +21,7 @@ use veritas_infer::Model;
 
 use crate::capability::{Profile, Registry, file_digest, resolve};
 use crate::epistemic::{Refusal, Request};
+use crate::names::{EntityId, EvidenceId, JustificationId, NameError};
 use crate::store::Store;
 use crate::truth::{Graph, Justification, MAX_STATEMENT_ENTITY};
 
@@ -41,19 +42,26 @@ pub struct Synced {
     pub skipped: Vec<(String, String)>,
 }
 
-fn step(entity: &str, kind: &str, axis: &str, to: &str, evidence: &str, why: String) -> Request {
-    Request {
-        entity: entity.to_owned(),
+fn step(
+    entity: &str,
+    kind: &str,
+    axis: &str,
+    to: &str,
+    evidence: &str,
+    why: String,
+) -> Result<Request, NameError> {
+    Ok(Request {
+        entity: EntityId::try_from(entity)?,
         kind: kind.to_owned(),
         axis: axis.to_owned(),
         to: to.to_owned(),
         rule: RULE.to_owned(),
-        evidence: vec![evidence.to_owned()],
+        evidence: vec![EvidenceId::try_from(evidence)?],
         // The server's, never a payload's.
         origin: "observed".to_owned(),
         authority: None,
         justification: why,
-    }
+    })
 }
 
 fn state(store: &Store, model: &Model, entity: &str, axis: &str) -> String {
@@ -87,7 +95,7 @@ fn climb(
                 ORDER[at + 1],
                 evidence,
                 why.to_owned(),
-            ),
+            )?,
         )?;
     }
 }
@@ -128,7 +136,7 @@ fn mark_stale(
         s.ledger.apply(
             model,
             version,
-            step(entity, kind, "freshness", "stale", RULE, why.to_owned()),
+            step(entity, kind, "freshness", "stale", RULE, why.to_owned())?,
         )?;
         out.push(entity.to_owned());
     }
@@ -232,9 +240,9 @@ pub(crate) fn sync(
                     justify_once(
                         &mut s.graph,
                         Justification {
-                            id: format!("j:{claim}:{evidence}"),
-                            conclusion: claim.clone(),
-                            premises: vec![evidence.clone()],
+                            id: JustificationId::try_from(format!("j:{claim}:{evidence}"))?,
+                            conclusion: EntityId::try_from(claim.as_str())?,
+                            premises: vec![EntityId::try_from(evidence.as_str())?],
                             rule: RULE.to_owned(),
                             engine: false,
                         },
@@ -253,7 +261,7 @@ pub(crate) fn sync(
                                 &evidence,
                                 "a profile of the file now on the PATH supports it again"
                                     .to_owned(),
-                            ),
+                            )?,
                         )?;
                     }
                 }

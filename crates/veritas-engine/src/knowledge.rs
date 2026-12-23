@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 use crate::EngineServer;
 use crate::decide::column;
 use crate::epistemic::Request;
+use crate::names::{self, ConflictId, EntityId, EvidenceId, JustificationId, NameError};
 use crate::operation::{Operation, StepArgs};
 use crate::store::Store;
 use crate::truth::{Conflict, Justification, Support};
@@ -97,19 +98,20 @@ pub(crate) fn refuse(message: impl std::fmt::Display) -> McpError {
 }
 
 impl EngineServer {
-    fn step_request(step: &StepArgs<'_>) -> Request {
-        Request {
-            entity: step.entity.to_owned(),
+    fn step_request(step: &StepArgs<'_>) -> Result<Request, McpError> {
+        let name = |e: NameError| refuse(format!("{e}"));
+        Ok(Request {
+            entity: EntityId::try_from(step.entity).map_err(name)?,
             kind: step.kind.to_owned(),
             axis: step.axis.to_owned(),
             to: step.to.to_owned(),
             rule: step.rule.to_owned(),
-            evidence: step.evidence.to_vec(),
+            evidence: names::all(step.evidence).map_err(name)?,
             // Never from the payload: whoever speaks here speaks for an agent.
             origin: "agent_declared".to_owned(),
             authority: None,
             justification: step.justification.to_owned(),
-        }
+        })
     }
 
     /// Reaching `supported` or `verified` on the verification axis needs evidence that exists:
@@ -124,7 +126,7 @@ impl EngineServer {
             return Ok(());
         }
         for id in &request.evidence {
-            match store.graph.kind_of(id) {
+            match store.graph.kind_of(id.as_str()) {
                 Some("evidence") => {}
                 Some(kind) => {
                     return Err(refuse(format!(
@@ -188,7 +190,7 @@ impl EngineServer {
                 }))
             }
             Operation::WhatIf(step) => {
-                let request = Self::step_request(&step);
+                let request = Self::step_request(&step)?;
                 let effect = store
                     .graph
                     .what_if(model, &store.ledger, request)
@@ -196,7 +198,7 @@ impl EngineServer {
                 Ok(json!({"lost": effect.lost, "kept": effect.kept, "conflicts": effect.conflicts}))
             }
             Operation::Step(step) => {
-                let request = Self::step_request(&step);
+                let request = Self::step_request(&step)?;
                 Self::evidence_exists(&store, &request)?;
                 let version = store.version.clone();
                 let mut recorded = None;
@@ -249,10 +251,11 @@ impl EngineServer {
                 premises,
                 rule,
             } => {
+                let name = |e: NameError| refuse(format!("{e}"));
                 let j = Justification {
-                    id: id.to_owned(),
-                    conclusion: conclusion.to_owned(),
-                    premises: premises.to_vec(),
+                    id: JustificationId::try_from(id).map_err(name)?,
+                    conclusion: EntityId::try_from(conclusion).map_err(name)?,
+                    premises: names::all(premises).map_err(name)?,
                     rule: rule.to_owned(),
                     engine: false,
                 };
@@ -260,10 +263,11 @@ impl EngineServer {
                 Ok(json!({"justified": conclusion, "persisted": persisted}))
             }
             Operation::Conflict { id, a, b } => {
+                let name = |e: NameError| refuse(format!("{e}"));
                 let c = Conflict {
-                    id: id.to_owned(),
-                    a: a.to_owned(),
-                    b: b.to_owned(),
+                    id: ConflictId::try_from(id).map_err(name)?,
+                    a: EntityId::try_from(a).map_err(name)?,
+                    b: EntityId::try_from(b).map_err(name)?,
                 };
                 store.conflict(c).map_err(refuse)?;
                 Ok(json!({"conflict": id, "persisted": persisted}))
@@ -322,18 +326,18 @@ fn server_step(
     to: &str,
     evidence: &str,
     v: &Voucher<'_>,
-) -> Request {
-    Request {
-        entity: entity.to_owned(),
+) -> Result<Request, NameError> {
+    Ok(Request {
+        entity: EntityId::try_from(entity)?,
         kind: kind.to_owned(),
         axis: axis.to_owned(),
         to: to.to_owned(),
         rule: v.rule.to_owned(),
-        evidence: vec![evidence.to_owned()],
+        evidence: vec![EvidenceId::try_from(evidence)?],
         origin: v.origin.to_owned(),
         authority: None,
         justification: v.why.clone(),
-    }
+    })
 }
 
 /// Add the justification unless this very one is already there: recording the same thing twice is
@@ -377,7 +381,7 @@ fn climb(
                 ORDER[at + 1],
                 evidence,
                 voucher,
-            ),
+            )?,
         )?;
     }
 }
@@ -483,7 +487,7 @@ impl EngineServer {
                                 "stale",
                                 &observation,
                                 &voucher,
-                            ),
+                            )?,
                         )?;
                         stale.push(old);
                     }
@@ -501,9 +505,9 @@ impl EngineServer {
                 justify_once(
                     s,
                     Justification {
-                        id: format!("j:{claim}:{observation}"),
-                        conclusion: claim.to_owned(),
-                        premises: vec![observation.clone()],
+                        id: JustificationId::try_from(format!("j:{claim}:{observation}"))?,
+                        conclusion: EntityId::try_from(claim)?,
+                        premises: vec![EntityId::try_from(observation.as_str())?],
                         rule: "hook_observation".to_owned(),
                         engine: false,
                     },
@@ -521,7 +525,7 @@ impl EngineServer {
                             "current",
                             &observation,
                             &voucher,
-                        ),
+                        )?,
                     )?;
                 }
                 Ok(())
@@ -653,9 +657,9 @@ impl EngineServer {
                 justify_once(
                     s,
                     Justification {
-                        id: format!("j:{claim}:{calculation}"),
-                        conclusion: claim.to_owned(),
-                        premises: vec![calculation.clone()],
+                        id: JustificationId::try_from(format!("j:{claim}:{calculation}"))?,
+                        conclusion: EntityId::try_from(claim)?,
+                        premises: vec![EntityId::try_from(calculation.as_str())?],
                         rule: "veritas_calc".to_owned(),
                         engine: false,
                     },

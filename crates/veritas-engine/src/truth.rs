@@ -103,9 +103,7 @@ pub struct Consequences {
     pub conflicts: Vec<String>,
 }
 
-fn name_ok(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
-}
+use crate::names::is_label as name_ok;
 
 impl Graph {
     /// An empty graph.

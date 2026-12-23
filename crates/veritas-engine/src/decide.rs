@@ -43,11 +43,7 @@ fn invalid(message: impl Into<String>) -> DecideError {
 
 /// A bare lowercase symbol: the only shape accepted for action and measurement names.
 pub(crate) fn symbol(name: &str, what: &str) -> Result<(), String> {
-    let mut chars = name.chars();
-    let ok = chars.next().is_some_and(|c| c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && name.len() <= 64;
-    if ok {
+    if crate::names::is_symbol(name) {
         Ok(())
     } else {
         Err(format!(

@@ -88,24 +88,11 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// A short name that cannot carry Datalog syntax into a query.
-fn symbol(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 64
-        && text.starts_with(|c: char| c.is_ascii_lowercase())
-        && text
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-}
+use crate::names::{is_label as label, is_symbol as symbol};
 
 /// Whether a ground query has an answer. A query that fails to parse has none.
 fn holds(model: &Model, query: &str) -> bool {
     model.query(query).is_ok_and(|answers| !answers.is_empty())
-}
-
-/// A name for an entity or an evidence id: wider than a symbol, still no control characters.
-fn label(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 128 && !text.chars().any(char::is_control)
 }
 
 /// A fingerprint of the constitution's text, to say which version allowed a step.

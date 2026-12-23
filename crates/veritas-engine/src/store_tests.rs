@@ -236,7 +236,7 @@ fn a_failed_write_changes_nothing() {
 fn a_failure_says_what_kind_it_is() {
     let dir = tempfile::tempdir().unwrap();
     let text = built(dir.path());
-    let first = Store::open(&model(), "v1".into(), dir.path()).unwrap();
+    let first = reopen(dir.path()).unwrap();
     assert!(matches!(
         Store::open(&model(), "v1".into(), dir.path()),
         Err(StoreError::InUse(_))

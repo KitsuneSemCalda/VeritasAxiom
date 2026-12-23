@@ -22,6 +22,7 @@ mod install;
 mod intent;
 mod knowledge;
 mod matrix;
+pub mod names;
 pub mod observatory;
 mod operation;
 mod options;

@@ -181,6 +181,7 @@ optional, frontmatter parsing; adapted from ai-memory-wiki) and `veritas-constit
 `.constitution/` markdown, refuses anything that does not match `MANIFEST.sha256`, extracts the
 `veritas` fenced blocks, manifest kept outside the tree) and `veritas-knowledge` (stdio MCP server,
 tool `constitution_get`, and with `--library <dir>` the tools `library_query`, `skill_get` and `library_write`; refuses to start on a manifest mismatch or a link in the library tree) and `veritas-library` (markdown entries, agent proposals quarantined in `pending/` until the operator approves them, rebuildable SQLite FTS5 index) `veritas-infer` (Datalog engine: stratified negation, step budget, per-task `input` facts with evidence, proof graphs, no IO) and `veritas-proof` (independent checker for those proofs: shares no code with the engine). `constitution/` is the reference constitution (its manifest is the operator's and is never committed; tests generate one in a temp directory) and
+`veritas-learn` (in progress, per [`docs/design/learn.md`](docs/design/learn.md): versioned datasets of ground atoms so far, no IO; learned rules are only ever candidates for the operator) and
 `veritas-calc` (pure exact decimals, money, dates, aggregates; no IO, no clock, no floats) and
 `veritas-classify` (lexical skill and risk classifier fed by `keyword/3` facts, plus an evaluation
 harness) and `veritas-engine` (stdio MCP server: tools `decide`, `infer`, `infer_explain`, `route`, `knowledge` and

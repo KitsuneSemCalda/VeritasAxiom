@@ -1,0 +1,238 @@
+//! Examples of what should and should not hold, and the version that names them.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::error::LearnError;
+use crate::fact::{Fact, Label};
+
+/// Most background facts.
+pub const MAX_BACKGROUND: usize = 10_000;
+/// Most examples of each polarity.
+pub const MAX_EXAMPLES: usize = 10_000;
+/// Largest dataset JSON accepted, in bytes.
+pub const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// One labeled ground atom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Example {
+    id: Label,
+    atom: Fact,
+    source: Label,
+}
+
+impl Example {
+    /// Build an example from text.
+    ///
+    /// # Errors
+    /// As [`Fact::parse`] and [`Label::new`].
+    pub fn new(id: &str, atom: &str, source: &str) -> Result<Self, LearnError> {
+        Ok(Self {
+            id: Label::new("id", id)?,
+            atom: Fact::parse(atom)?,
+            source: Label::new("source", source)?,
+        })
+    }
+
+    /// The id, unique within a dataset.
+    #[must_use]
+    pub fn id(&self) -> &Label {
+        &self.id
+    }
+
+    /// The atom the example is about.
+    #[must_use]
+    pub fn atom(&self) -> &Fact {
+        &self.atom
+    }
+
+    /// Where the claim came from, as its author labeled it.
+    #[must_use]
+    pub fn source(&self) -> &Label {
+        &self.source
+    }
+}
+
+/// The name of a dataset's content: SHA-256 of its canonical encoding, in lowercase hex.
+///
+/// It is integrity, not authenticity: it shows that a dataset changed, not who changed it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DatasetVersion(String);
+
+impl DatasetVersion {
+    /// The 64 hex digits.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Background facts and labeled examples, checked and in canonical order.
+///
+/// Negatives are explicit: an atom that is not listed is unknown, not false.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dataset {
+    background: Vec<Fact>,
+    positives: Vec<Example>,
+    negatives: Vec<Example>,
+}
+
+impl Dataset {
+    /// Check and order a dataset. Background facts are sorted and deduplicated; examples are sorted
+    /// by id, so the same content in any order is the same dataset.
+    ///
+    /// # Errors
+    /// [`LearnError::TooLarge`] over a limit, [`LearnError::DuplicateId`] when an id is reused
+    /// anywhere in the dataset, [`LearnError::Contradiction`] when one atom is both positive and
+    /// negative.
+    pub fn new(
+        background: Vec<Fact>,
+        positives: Vec<Example>,
+        negatives: Vec<Example>,
+    ) -> Result<Self, LearnError> {
+        let over = |what, count: usize, limit| {
+            if count > limit {
+                Err(LearnError::TooLarge { what, limit })
+            } else {
+                Ok(())
+            }
+        };
+        over("the background", background.len(), MAX_BACKGROUND)?;
+        over("the positive examples", positives.len(), MAX_EXAMPLES)?;
+        over("the negative examples", negatives.len(), MAX_EXAMPLES)?;
+
+        let mut background = background;
+        background.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        background.dedup();
+        let (mut positives, mut negatives) = (positives, negatives);
+        positives.sort_by(|a, b| a.id.cmp(&b.id));
+        negatives.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut ids = BTreeSet::new();
+        for example in positives.iter().chain(&negatives) {
+            if !ids.insert(example.id.as_str()) {
+                return Err(LearnError::DuplicateId(example.id.as_str().to_owned()));
+            }
+        }
+        let positive_atoms: BTreeSet<&str> = positives.iter().map(|e| e.atom.as_str()).collect();
+        if let Some(clash) = negatives
+            .iter()
+            .find(|e| positive_atoms.contains(e.atom.as_str()))
+        {
+            return Err(LearnError::Contradiction(clash.atom.as_str().to_owned()));
+        }
+        Ok(Self {
+            background,
+            positives,
+            negatives,
+        })
+    }
+
+    /// Read the JSON form:
+    /// `{"background": ["parent(a, b)"], "positives": [{"id", "atom", "source"}], "negatives": [...]}`.
+    /// Every field is required in an example; an unknown field is refused, so a typo cannot silently
+    /// drop an example's source.
+    ///
+    /// # Errors
+    /// [`LearnError::Json`] for malformed JSON or a field the format does not define,
+    /// [`LearnError::TooLarge`] over [`MAX_JSON_BYTES`], then everything [`Dataset::new`] refuses.
+    pub fn from_json(json: &str) -> Result<Self, LearnError> {
+        if json.len() > MAX_JSON_BYTES {
+            return Err(LearnError::TooLarge {
+                what: "the dataset JSON",
+                limit: MAX_JSON_BYTES,
+            });
+        }
+        let file: File = serde_json::from_str(json).map_err(|e| LearnError::Json(e.to_string()))?;
+        let examples = |list: Vec<ExampleFile>| -> Result<Vec<Example>, LearnError> {
+            list.iter()
+                .map(|e| Example::new(&e.id, &e.atom, &e.source))
+                .collect()
+        };
+        let background = file
+            .background
+            .iter()
+            .map(|text| Fact::parse(text))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::new(
+            background,
+            examples(file.positives)?,
+            examples(file.negatives)?,
+        )
+    }
+
+    /// The background facts, sorted and unique.
+    #[must_use]
+    pub fn background(&self) -> &[Fact] {
+        &self.background
+    }
+
+    /// The positive examples, by id.
+    #[must_use]
+    pub fn positives(&self) -> &[Example] {
+        &self.positives
+    }
+
+    /// The negative examples, by id.
+    #[must_use]
+    pub fn negatives(&self) -> &[Example] {
+        &self.negatives
+    }
+
+    /// The canonical encoding that [`Dataset::version`] hashes: a header, then one line per fact
+    /// or example, tab-separated. No field can hold a tab or a newline (labels refuse control
+    /// characters, and a fact spells them as escapes), so two datasets share an encoding only when
+    /// they are equal.
+    #[must_use]
+    pub fn canonical(&self) -> String {
+        let mut out = String::from("veritas-learn dataset v1\n");
+        for fact in &self.background {
+            let _ = writeln!(out, "B\t{}", fact.as_str());
+        }
+        for (tag, list) in [("P", &self.positives), ("N", &self.negatives)] {
+            for e in list {
+                let _ = writeln!(
+                    out,
+                    "{tag}\t{}\t{}\t{}",
+                    e.id.as_str(),
+                    e.source.as_str(),
+                    e.atom.as_str()
+                );
+            }
+        }
+        out
+    }
+
+    /// The version of this content.
+    #[must_use]
+    pub fn version(&self) -> DatasetVersion {
+        let digest = Sha256::digest(self.canonical().as_bytes());
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        DatasetVersion(hex)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    background: Vec<String>,
+    #[serde(default)]
+    positives: Vec<ExampleFile>,
+    #[serde(default)]
+    negatives: Vec<ExampleFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExampleFile {
+    id: String,
+    atom: String,
+    source: String,
+}

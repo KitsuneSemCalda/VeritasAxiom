@@ -1417,6 +1417,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "veritas-learn"
+version = "0.1.5"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "veritas-infer",
+]
+
+[[package]]
 name = "veritas-library"
 version = "0.1.5"
 dependencies = [

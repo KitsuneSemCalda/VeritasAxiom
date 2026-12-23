@@ -8,6 +8,7 @@ members = [
     "crates/veritas-engine",
     "crates/veritas-infer",
     "crates/veritas-knowledge",
+    "crates/veritas-learn",
     "crates/veritas-library",
     "crates/veritas-proof",
 ]

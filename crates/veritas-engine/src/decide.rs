@@ -159,10 +159,17 @@ pub fn decide(
     }
 
     for fact in input.observed {
-        if fact.pred() != "observed_evidence" {
-            return Err(invalid(format!("{} is not observed evidence", fact.pred())));
+        match fact.pred() {
+            "observed_evidence" => task.push(fact),
+            // Only when the rules declare it: a constitution that never asked for the tree state
+            // behaves as before, and one that did gets it.
+            "observed_tree" => {
+                if model.knows("observed_tree") {
+                    task.push(fact);
+                }
+            }
+            other => return Err(invalid(format!("{other} is not observed evidence"))),
         }
-        task.push(fact);
     }
 
     let mut measured = Vec::new();

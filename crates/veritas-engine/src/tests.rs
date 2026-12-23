@@ -895,3 +895,59 @@ async fn decide_says_which_origins_can_satisfy_an_owed_check() {
     let none = decided(&server, decide_args(None, &["read_files"])).await;
     assert_eq!(none["required_checks"]["accepted_origins"], json!({}));
 }
+
+// ---- the tree state offered as an observation -----------------------------------------------
+
+fn decide_with_tree(model: &veritas_infer::Model) -> Result<Json, crate::decide::DecideError> {
+    let classifier = veritas_classify::Classifier::from_model(model).unwrap();
+    crate::decide::decide(
+        model,
+        &classifier,
+        crate::decide::DecideInput {
+            actions: ["edit_source".to_owned()].into(),
+            observed: vec![
+                TaskFact::computed("observed_evidence(tests_passed)", "hook:observed").unwrap(),
+                TaskFact::computed("observed_tree(not_compared)", "hook:observed").unwrap(),
+            ],
+            ..Default::default()
+        },
+    )
+}
+
+/// The tree state is offered to every decision, but a constitution that never declared it as an
+/// input is not changed by it: the fact is dropped, not an error and not a new way to decide.
+#[test]
+fn the_tree_state_is_ignored_unless_the_constitution_declares_it() {
+    let reference = reference();
+    assert!(!reference.model().knows("observed_tree"));
+    assert!(decide_with_tree(reference.model()).is_ok());
+}
+
+/// A constitution that declares `observed_tree/1` receives it, and the rules can use it.
+#[test]
+fn the_tree_state_reaches_a_constitution_that_declares_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+    let copy = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(&root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|e| e == "md") {
+            std::fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+        }
+    }
+    let extra = "# Tree\n\n```veritas\ninput(observed_tree, 1).\n```\n";
+    let mut principles = std::fs::read_to_string(copy.path().join("PRINCIPLES.md")).unwrap();
+    principles.push('\n');
+    principles.push_str(extra);
+    std::fs::write(copy.path().join("PRINCIPLES.md"), principles).unwrap();
+    let manifest_dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_dir.path().join("MANIFEST.sha256");
+    std::fs::write(
+        &manifest,
+        veritas_constitution::generate_manifest(copy.path()).unwrap(),
+    )
+    .unwrap();
+    let constitution = Constitution::load(copy.path(), &manifest).unwrap();
+    let model = build_model(&constitution, Limits::default()).unwrap();
+    assert!(model.knows("observed_tree"));
+    assert!(decide_with_tree(&model).is_ok());
+}

@@ -599,13 +599,24 @@ pub(crate) fn observe(
         now: now(),
     };
     let view = session_view(&records, &here);
-    let facts = view
+    let mut facts: Vec<TaskFact> = view
         .evidence
         .keys()
         .filter_map(|kind| {
             TaskFact::computed(&format!("observed_evidence({kind})"), "hook:observed").ok()
         })
         .collect();
+    // Whether the standing evidence was compared with this working tree. Offered as a fact so the
+    // constitution may require it; `decide` hands it to the rules only when they declare it as an
+    // input, so nothing changes until the operator asks for it.
+    if !facts.is_empty() {
+        let state = if view.tree_checked {
+            "verified"
+        } else {
+            "not_compared"
+        };
+        facts.extend(TaskFact::computed(&format!("observed_tree({state})"), "hook:observed").ok());
+    }
     let mut report = json!({
         "shared": true,
         "standing": view.evidence,

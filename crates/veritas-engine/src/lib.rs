@@ -59,6 +59,7 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
+pub use store::StoreError;
 use thiserror::Error;
 pub use truth::{Assessment, Conflict, Consequences, Graph, Justification, Support};
 use veritas_classify::{
@@ -520,10 +521,12 @@ impl EngineServer {
             .map_err(|_| "the store is poisoned".to_owned())?;
         let version = store.version.clone();
         let mut recorded = None;
-        store.change(|s| {
-            recorded = Some(s.ledger.apply(&self.model, &version, request)?.clone());
-            Ok(())
-        })?;
+        store
+            .change(|s| {
+                recorded = Some(s.ledger.apply(&self.model, &version, request)?.clone());
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
         recorded.ok_or_else(|| "nothing was recorded".to_owned())
     }
 
@@ -531,12 +534,12 @@ impl EngineServer {
     /// against the current rules; a file that does not replay is an error).
     ///
     /// # Errors
-    /// A message when the stored state cannot be read or does not replay.
+    /// [`StoreError`] when the stored state cannot be read or does not replay.
     pub fn with_store(
         mut self,
         version: String,
         dir: Option<&std::path::Path>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, StoreError> {
         let store = match dir {
             Some(dir) => store::Store::open(&self.model, version, dir)?,
             None => store::Store::ephemeral(version),

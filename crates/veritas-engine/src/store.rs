@@ -26,6 +26,49 @@ use veritas_infer::Model;
 use crate::epistemic::{Ledger, Record, Refusal, hex};
 use crate::truth::{Conflict, Graph, Justification};
 
+/// Why the epistemic file could not be opened, read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The file system refused; `what` says to what.
+    #[error("{what} {}: {source}", path.display())]
+    Io {
+        /// What was being done.
+        what: &'static str,
+        /// The file or directory.
+        path: PathBuf,
+        /// The operating system's answer.
+        source: std::io::Error,
+    },
+    /// Another server holds the lock on the directory.
+    #[error("{} is in use by another veritas-engine", .0.display())]
+    InUse(PathBuf),
+    /// A line is not a record, or breaks the chain of the file.
+    #[error("line {line}: {message}")]
+    Corrupt {
+        /// 1-based line number.
+        line: usize,
+        /// What is wrong with it.
+        message: String,
+    },
+    /// A line is well formed and chained but the rules do not allow it today.
+    #[error("line {line}: {source}")]
+    Replay {
+        /// 1-based line number.
+        line: usize,
+        /// The refusal.
+        source: Refusal,
+    },
+    /// The recorded steps do not replay against the current constitution.
+    #[error("{0}")]
+    History(Refusal),
+    /// The change itself was refused; nothing was written.
+    #[error("{0}")]
+    Refused(Refusal),
+    /// A line could not be put into JSON.
+    #[error("could not encode a line: {0}")]
+    Encode(#[from] serde_json::Error),
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Event {
@@ -53,8 +96,8 @@ struct Sealed {
 }
 
 /// What a line's hash covers: its position, the hash before it and its own content.
-fn seal_hash(seq: u64, prev: &str, line: &Line) -> Result<String, String> {
-    let body = serde_json::to_string(line).map_err(|e| e.to_string())?;
+fn seal_hash(seq: u64, prev: &str, line: &Line) -> Result<String, StoreError> {
+    let body = serde_json::to_string(line)?;
     let mut hasher = Sha256::new();
     hasher.update(seq.to_be_bytes());
     hasher.update((prev.len() as u64).to_be_bytes());
@@ -64,7 +107,7 @@ fn seal_hash(seq: u64, prev: &str, line: &Line) -> Result<String, String> {
 }
 
 /// The JSON line for `line` at the tip of a chain, which moves to it.
-fn seal_line(next_seq: &mut u64, tip: &mut String, line: Line) -> Result<String, String> {
+fn seal_line(next_seq: &mut u64, tip: &mut String, line: Line) -> Result<String, StoreError> {
     let hash = seal_hash(*next_seq, tip, &line)?;
     let sealed = Sealed {
         seq: *next_seq,
@@ -73,7 +116,7 @@ fn seal_line(next_seq: &mut u64, tip: &mut String, line: Line) -> Result<String,
         line,
     };
     *next_seq += 1;
-    Ok(serde_json::to_string(&sealed).map_err(|e| e.to_string())? + "\n")
+    Ok(serde_json::to_string(&sealed)? + "\n")
 }
 
 /// Ledger, graph and where they live.
@@ -115,25 +158,29 @@ impl Store {
     ///
     /// # Errors
     /// A message when the file cannot be read or does not replay.
-    pub fn open(model: &Model, version: String, dir: &Path) -> Result<Self, String> {
+    pub fn open(model: &Model, version: String, dir: &Path) -> Result<Self, StoreError> {
         let file = dir.join("epistemic.jsonl");
         // One writer: two servers appending to one chain would break it for both.
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let io = |what, path: &Path| {
+            let path = path.to_owned();
+            move |source| StoreError::Io { what, path, source }
+        };
+        std::fs::create_dir_all(dir).map_err(io("create", dir))?;
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
             .open(dir.join("epistemic.lock"))
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+            .map_err(io("open the lock in", dir))?;
         lock.try_lock()
-            .map_err(|_| format!("{} is in use by another veritas-engine", dir.display()))?;
+            .map_err(|_| StoreError::InUse(dir.to_owned()))?;
         let mut store = Self::ephemeral(version);
         store.file = Some(file.clone());
         store._lock = Some(std::sync::Arc::new(lock));
         let mut text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("{}: {e}", file.display())),
+            Err(e) => return Err(io("read", &file)(e)),
         };
         let whole = text.rfind('\n').map_or(0, |end| end + 1);
         if whole < text.len() {
@@ -143,12 +190,7 @@ impl Store {
                 .write(true)
                 .open(&file)
                 .and_then(|f| f.set_len(whole as u64).and_then(|()| f.sync_all()));
-            cut.map_err(|e| {
-                format!(
-                    "could not drop the unfinished line of {}: {e}",
-                    file.display()
-                )
-            })?;
+            cut.map_err(io("drop the unfinished last line of", &file))?;
         }
         let sealed = store.load(model, &text)?;
         if !sealed && !text.is_empty() {
@@ -165,12 +207,18 @@ impl Store {
     ///
     /// # Errors
     /// A message when the file cannot be read or does not replay.
-    pub fn open_read_only(model: &Model, version: String, dir: &Path) -> Result<Self, String> {
+    pub fn open_read_only(model: &Model, version: String, dir: &Path) -> Result<Self, StoreError> {
         let file = dir.join("epistemic.jsonl");
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("{}: {e}", file.display())),
+            Err(source) => {
+                return Err(StoreError::Io {
+                    what: "read",
+                    path: file,
+                    source,
+                });
+            }
         };
         let complete = text.rfind('\n').map_or("", |end| &text[..=end]);
         let mut store = Self::ephemeral(version);
@@ -179,54 +227,63 @@ impl Store {
     }
 
     /// Replay `text`; true when its lines were sealed, false for a file from before the seal.
-    fn load(&mut self, model: &Model, text: &str) -> Result<bool, String> {
+    fn load(&mut self, model: &Model, text: &str) -> Result<bool, StoreError> {
         let sealed = text
             .lines()
             .next()
             .is_some_and(|first| serde_json::from_str::<Sealed>(first).is_ok());
         let mut steps = String::new();
         for (n, raw) in text.lines().enumerate() {
-            let at = |e: &dyn std::fmt::Display| format!("line {}: {e}", n + 1);
+            let corrupt = |message: String| StoreError::Corrupt {
+                line: n + 1,
+                message,
+            };
             let line = if sealed {
-                let s: Sealed = serde_json::from_str(raw).map_err(|e| at(&e))?;
+                let s: Sealed = serde_json::from_str(raw).map_err(|e| corrupt(e.to_string()))?;
                 if s.seq != self.next_seq
                     || s.prev != self.tip
                     || s.hash != seal_hash(s.seq, &s.prev, &s.line)?
                 {
-                    return Err(at(&"breaks the chain of the file"));
+                    return Err(corrupt("breaks the chain of the file".into()));
                 }
                 self.next_seq += 1;
                 self.tip = s.hash;
                 s.line
             } else {
-                serde_json::from_str::<Line>(raw).map_err(|e| at(&e))?
+                serde_json::from_str::<Line>(raw).map_err(|e| corrupt(e.to_string()))?
             };
             match line {
-                Line::Graph(event) => self.replay(event).map_err(|e| at(&e))?,
+                Line::Graph(event) => self.replay(event).map_err(|source| StoreError::Replay {
+                    line: n + 1,
+                    source,
+                })?,
                 Line::Step(record) => {
-                    let record = *record;
-                    steps.push_str(&serde_json::to_string(&record).map_err(|e| e.to_string())?);
+                    steps.push_str(&serde_json::to_string(&*record)?);
                     steps.push('\n');
                 }
             }
         }
-        self.ledger = Ledger::from_jsonl(model, &steps).map_err(|e| e.to_string())?;
+        self.ledger = Ledger::from_jsonl(model, &steps).map_err(StoreError::History)?;
         Ok(sealed)
     }
 
     /// Seal a file written before lines were: the same lines, chained, put in place atomically.
-    fn rewrite_sealed(&mut self, text: &str) -> Result<(), String> {
+    fn rewrite_sealed(&mut self, text: &str) -> Result<(), StoreError> {
         let Some(file) = self.file.clone() else {
             return Ok(());
         };
         let mut out = String::new();
         let (mut seq, mut tip) = (0, String::new());
         for raw in text.lines() {
-            let line: Line = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+            let line: Line = serde_json::from_str(raw)?;
             out.push_str(&seal_line(&mut seq, &mut tip, line)?);
         }
         let temp = file.with_extension("jsonl.tmp");
-        let io = |e: std::io::Error| format!("could not seal {}: {e}", file.display());
+        let io = |source| StoreError::Io {
+            what: "seal",
+            path: file.clone(),
+            source,
+        };
         let mut handle = std::fs::File::create(&temp).map_err(io)?;
         handle
             .write_all(out.as_bytes())
@@ -255,26 +312,30 @@ impl Store {
     /// Add a justification.
     ///
     /// # Errors
-    /// The refusal, or the write failing.
-    pub fn justify(&mut self, j: Justification) -> Result<(), String> {
+    /// [`StoreError::Refused`], or the write failing.
+    pub fn justify(&mut self, j: Justification) -> Result<(), StoreError> {
         self.change(|s| s.replay(Event::Justify(j)))
     }
 
     /// Add a conflict.
     ///
     /// # Errors
-    /// The refusal, or the write failing.
-    pub fn conflict(&mut self, c: Conflict) -> Result<(), String> {
+    /// [`StoreError::Refused`], or the write failing.
+    pub fn conflict(&mut self, c: Conflict) -> Result<(), StoreError> {
         self.change(|s| s.replay(Event::Conflict(c)))
     }
 
     /// Run `change` on a copy that records its own lines; keep it only if it and the write succeed.
+    ///
+    /// # Errors
+    /// [`StoreError::Refused`] when `change` is refused, or the write failing; memory and file are
+    /// as they were in both cases.
     pub fn change(
         &mut self,
         change: impl FnOnce(&mut Self) -> Result<(), Refusal>,
-    ) -> Result<(), String> {
+    ) -> Result<(), StoreError> {
         let mut trial = self.clone();
-        change(&mut trial).map_err(|e| e.to_string())?;
+        change(&mut trial).map_err(StoreError::Refused)?;
         let mut lines = String::new();
         for line in trial.new_lines(self) {
             lines.push_str(&seal_line(&mut trial.next_seq, &mut trial.tip, line)?);
@@ -330,16 +391,34 @@ impl Store {
         out
     }
 
-    fn write(&self, lines: &str) -> Result<(), String> {
+    /// Append `lines` and make them durable. A write that fails part way is cut back to where the
+    /// file was, so the next change does not land after a fragment.
+    fn write(&self, lines: &str) -> Result<(), StoreError> {
         let (Some(file), false) = (&self.file, lines.is_empty()) else {
             return Ok(());
         };
-        std::fs::OpenOptions::new()
+        let io = |what, source| StoreError::Io {
+            what,
+            path: file.clone(),
+            source,
+        };
+        let mut handle = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(file)
-            .and_then(|mut f| f.write_all(lines.as_bytes()).and_then(|()| f.sync_data()))
-            .map_err(|e| format!("could not write {}: {e}", file.display()))
+            .map_err(|e| io("open for appending", e))?;
+        let before = handle.metadata().map_err(|e| io("measure", e))?.len();
+        let written = handle
+            .write_all(lines.as_bytes())
+            .and_then(|()| handle.sync_data());
+        if let Err(source) = written {
+            handle
+                .set_len(before)
+                .and_then(|()| handle.sync_data())
+                .map_err(|e| io("undo a partial write to", e))?;
+            return Err(io("write", source));
+        }
+        Ok(())
     }
 }
 

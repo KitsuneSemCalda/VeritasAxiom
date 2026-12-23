@@ -49,10 +49,10 @@ fn built(dir: &Path) -> String {
 /// Open again. The lock of the store just dropped can still be held for a moment by a child that
 /// another test is starting (it holds a copy of the descriptor until `exec`), so "in use" is
 /// retried; any other answer is final.
-fn reopen(dir: &Path) -> Result<Store, String> {
+fn reopen(dir: &Path) -> Result<Store, StoreError> {
     for _ in 0..200 {
         match Store::open(&model(), "v1".into(), dir) {
-            Err(e) if e.contains("in use by another") => {
+            Err(StoreError::InUse(_)) => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             other => return other,
@@ -228,4 +228,33 @@ fn a_failed_write_changes_nothing() {
         reopen(dir.path()).unwrap().graph.kind_of("z"),
         Some("claim")
     );
+}
+
+/// The kind of failure is a value, and a cause is kept: a second server is `InUse`, a damaged
+/// chain is `Corrupt` with its line, an unreadable file is `Io` with the operating system's error.
+#[test]
+fn a_failure_says_what_kind_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = built(dir.path());
+    let first = Store::open(&model(), "v1".into(), dir.path()).unwrap();
+    assert!(matches!(
+        Store::open(&model(), "v1".into(), dir.path()),
+        Err(StoreError::InUse(_))
+    ));
+    drop(first);
+    let lines: Vec<&str> = text.lines().collect();
+    put(dir.path(), &(lines[1..].join("\n") + "\n"));
+    assert!(matches!(
+        reopen(dir.path()),
+        Err(StoreError::Corrupt { line: 1, .. })
+    ));
+    // A directory where the file should be: the read fails and the cause is still there.
+    std::fs::remove_file(dir.path().join("epistemic.jsonl")).unwrap();
+    std::fs::create_dir(dir.path().join("epistemic.jsonl")).unwrap();
+    let error = reopen(dir.path()).err().unwrap();
+    assert!(
+        matches!(error, StoreError::Io { what: "read", .. }),
+        "{error}"
+    );
+    assert!(std::error::Error::source(&error).is_some());
 }

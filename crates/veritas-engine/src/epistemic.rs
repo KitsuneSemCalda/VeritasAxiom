@@ -74,6 +74,8 @@ pub enum Refusal {
     Corrupt(String),
 }
 
+impl std::error::Error for Refusal {}
+
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, why) = match self {

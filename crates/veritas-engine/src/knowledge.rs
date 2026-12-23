@@ -91,8 +91,8 @@ pub(crate) fn need<'a>(
         .ok_or_else(|| McpError::invalid_params(format!("`{op}` needs `{name}`"), None))
 }
 
-pub(crate) fn refuse(message: impl Into<String>) -> McpError {
-    McpError::invalid_params(message.into(), None)
+pub(crate) fn refuse(message: impl std::fmt::Display) -> McpError {
+    McpError::invalid_params(message.to_string(), None)
 }
 
 impl EngineServer {

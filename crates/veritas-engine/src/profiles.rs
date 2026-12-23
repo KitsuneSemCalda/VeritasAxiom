@@ -283,6 +283,6 @@ pub fn sync_into(
     registry: &Registry,
     path_var: &OsStr,
 ) -> Result<Synced, String> {
-    let mut store = Store::open(model, version.to_owned(), dir)?;
+    let mut store = Store::open(model, version.to_owned(), dir).map_err(|e| e.to_string())?;
     sync(model, &mut store, registry, path_var)
 }

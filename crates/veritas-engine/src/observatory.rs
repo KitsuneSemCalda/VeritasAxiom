@@ -236,7 +236,7 @@ impl Observatory<'_> {
         let dir = self.epistemic.as_deref().ok_or(
             "the Observatory was started without --epistemic, so there is no ledger to show",
         )?;
-        Store::open_read_only(self.model, self.version.clone(), dir)
+        Store::open_read_only(self.model, self.version.clone(), dir).map_err(|e| e.to_string())
     }
 
     fn overview(&self) -> Json {

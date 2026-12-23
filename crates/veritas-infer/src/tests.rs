@@ -406,6 +406,57 @@ fn the_first_argument_lookup_keeps_a_long_closure_inside_the_default_budget() {
     }
 }
 
+fn facts_of(count: usize) -> String {
+    let mut source: String = (0..count).map(|i| format!("n({i}). ")).collect();
+    source.push_str("p(X) :- n(X).");
+    source
+}
+
+/// The step budget is exact: `p(X) :- n(X)` examines each of 1000 tuples once, so 1000 steps are
+/// enough and 999 are not. A budget that is used up exactly still finishes.
+#[test]
+fn the_step_budget_is_exact_at_its_edge() {
+    let program = Program::parse(&facts_of(1000)).unwrap();
+    assert!(program.solve(Limits { max_steps: 1000 }).is_ok());
+    assert!(matches!(
+        program.solve(Limits { max_steps: 999 }),
+        Err(InferError::BudgetExceeded { .. })
+    ));
+}
+
+/// A join holds at most `max_steps / 8` partial bindings, and never fewer than 1024: with a budget
+/// of 8192 the bound is 1024, so a literal that yields 1024 bindings is fine and 1025 is not, though
+/// the steps are far below the budget in both.
+#[test]
+fn the_partial_binding_bound_is_exact_at_its_edge() {
+    let limits = Limits { max_steps: 8192 };
+    assert!(
+        Program::parse(&facts_of(1024))
+            .unwrap()
+            .solve(limits)
+            .is_ok()
+    );
+    assert!(matches!(
+        Program::parse(&facts_of(1025)).unwrap().solve(limits),
+        Err(InferError::BudgetExceeded { .. })
+    ));
+}
+
+/// A solved model reports the rules it came from, in source order; facts count as rules without a
+/// body, and the index is the one a proof refers to.
+#[test]
+fn a_model_reports_its_rules_in_source_order() {
+    let program = Program::parse("a(1). b(X) :- a(X).").unwrap();
+    let model = program.solve(Limits::default()).unwrap();
+    let rules = model.rules();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0].head.pred, "a");
+    assert!(rules[0].body.is_empty());
+    assert_eq!(rules[1].head.pred, "b");
+    assert_eq!(rules[1].body.len(), 1);
+    assert_eq!(model.rule_text(1).as_deref(), Some("b(X) :- a(X)."));
+}
+
 /// The proof of a fact found by a delta pass lists its premises in the rule's order, also when
 /// the recursive literal is the second one.
 #[test]

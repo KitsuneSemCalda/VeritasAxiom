@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use veritas_infer::Model;
 
 use crate::epistemic::{Ledger, Record, Refusal, hex};
+use crate::names::ConstitutionVersion;
 use crate::truth::{Conflict, Graph, Justification};
 
 /// Why the epistemic file could not be opened, read or written.
@@ -127,7 +128,7 @@ pub struct Store {
     /// What depends on what.
     pub graph: Graph,
     /// The fingerprint of the constitution steps are recorded under.
-    pub version: String,
+    pub version: ConstitutionVersion,
     /// Bytes of an unfinished last line that [`Store::open`] dropped; 0 when the file was whole.
     pub recovered_bytes: usize,
     /// The position and hash the next line chains to.
@@ -141,7 +142,7 @@ pub struct Store {
 impl Store {
     /// A store that lives in memory only.
     #[must_use]
-    pub fn ephemeral(version: String) -> Self {
+    pub fn ephemeral(version: ConstitutionVersion) -> Self {
         Self {
             ledger: Ledger::new(),
             graph: Graph::new(),
@@ -158,7 +159,11 @@ impl Store {
     ///
     /// # Errors
     /// A message when the file cannot be read or does not replay.
-    pub fn open(model: &Model, version: String, dir: &Path) -> Result<Self, StoreError> {
+    pub fn open(
+        model: &Model,
+        version: ConstitutionVersion,
+        dir: &Path,
+    ) -> Result<Self, StoreError> {
         let file = dir.join("epistemic.jsonl");
         // One writer: two servers appending to one chain would break it for both.
         let io = |what, path: &Path| {
@@ -207,7 +212,11 @@ impl Store {
     ///
     /// # Errors
     /// A message when the file cannot be read or does not replay.
-    pub fn open_read_only(model: &Model, version: String, dir: &Path) -> Result<Self, StoreError> {
+    pub fn open_read_only(
+        model: &Model,
+        version: ConstitutionVersion,
+        dir: &Path,
+    ) -> Result<Self, StoreError> {
         let file = dir.join("epistemic.jsonl");
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

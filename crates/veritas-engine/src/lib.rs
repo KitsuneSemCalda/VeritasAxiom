@@ -465,7 +465,7 @@ impl EngineServer {
             skills: None,
             model: Arc::new(model),
             store: Arc::new(std::sync::Mutex::new(store::Store::ephemeral(
-                "none".into(),
+                names::ConstitutionVersion::of_digest(b"none"),
             ))),
             evidence: None,
             learned: Arc::default(),
@@ -539,7 +539,7 @@ impl EngineServer {
     /// [`StoreError`] when the stored state cannot be read or does not replay.
     pub fn with_store(
         mut self,
-        version: String,
+        version: names::ConstitutionVersion,
         dir: Option<&std::path::Path>,
     ) -> Result<Self, StoreError> {
         let store = match dir {

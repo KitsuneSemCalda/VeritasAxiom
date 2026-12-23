@@ -406,7 +406,7 @@ fn run_hook(
                 protected_paths(args),
             )
             .with_guarded(guarded.0, guarded.1)
-            .for_constitution(&veritas_engine::constitution_version(constitution));
+            .for_constitution(veritas_engine::constitution_version(constitution).as_str());
             hook.handle(event, &payload)
         }
         Err(reason) => (event == Event::PreToolUse).then(|| Hook::fail_closed(&reason)),
@@ -423,7 +423,7 @@ fn run_hook(
 fn record_in_ledger(
     args: &Args,
     model: &veritas_infer::Model,
-    version: &str,
+    version: &veritas_engine::names::ConstitutionVersion,
     registry: &veritas_engine::capability::Registry,
 ) -> serde_json::Value {
     let Some(dir) = args.epistemic.as_deref() else {
@@ -440,7 +440,11 @@ fn record_in_ledger(
 
 /// `--observatory`: a read-only page about what the system knows and decided, on this machine only.
 /// The address has a secret in it and is printed here, to the operator, and nowhere else.
-fn run_observatory(args: &Args, model: &veritas_infer::Model, version: &str) -> ExitCode {
+fn run_observatory(
+    args: &Args,
+    model: &veritas_infer::Model,
+    version: &veritas_engine::names::ConstitutionVersion,
+) -> ExitCode {
     use veritas_engine::observatory::{Observatory, new_token, serve};
     let token = match new_token() {
         Ok(token) => token,
@@ -465,7 +469,7 @@ fn run_observatory(args: &Args, model: &veritas_infer::Model, version: &str) -> 
     };
     let observatory = Observatory {
         model,
-        version: version.to_owned(),
+        version: version.clone(),
         state: args.state.clone(),
         epistemic: args.epistemic.clone(),
     };
@@ -483,7 +487,11 @@ fn run_observatory(args: &Args, model: &veritas_infer::Model, version: &str) -> 
 /// `--scan`, `--capabilities` and `--inspect`: what programs are on this machine and what they say
 /// about themselves. Nothing here changes a decision: the registry is information, and a program
 /// is only run, to read its help, inside a sandbox (and never when there is none).
-fn run_capabilities(args: &Args, model: &veritas_infer::Model, version: &str) -> ExitCode {
+fn run_capabilities(
+    args: &Args,
+    model: &veritas_infer::Model,
+    version: &veritas_engine::names::ConstitutionVersion,
+) -> ExitCode {
     use veritas_engine::capability::{Registry, Sandbox, inventory, probe};
     let fail = |message: String| {
         eprintln!("veritas-engine: {message}");
@@ -1097,7 +1105,7 @@ async fn main() -> ExitCode {
             protected_paths(&args),
         )
         .with_guarded(guarded.0, guarded.1)
-        .for_constitution(&veritas_engine::constitution_version(&constitution));
+        .for_constitution(veritas_engine::constitution_version(&constitution).as_str());
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         println!(
             "{}",
@@ -1167,7 +1175,7 @@ async fn main() -> ExitCode {
             state: Some(state),
             session: std::env::var("CLAUDE_CODE_SESSION_ID").ok(),
             cwd: std::env::current_dir().unwrap_or_default(),
-            constitution: veritas_engine::constitution_version(&constitution),
+            constitution: veritas_engine::constitution_version(&constitution).to_string(),
         })
     } else {
         server

@@ -103,7 +103,9 @@ pub struct Consequences {
     pub conflicts: Vec<ConflictId>,
 }
 
-use crate::names::{ConflictId, EntityId, EvidenceId, JustificationId, is_label as name_ok};
+use crate::names::{
+    ConflictId, ConstitutionVersion, EntityId, EvidenceId, JustificationId, is_label as name_ok,
+};
 
 impl Graph {
     /// An empty graph.
@@ -361,7 +363,8 @@ impl Graph {
     ) -> Result<Consequences, Refusal> {
         let before = self.assess(model, ledger);
         let mut trial = ledger.clone();
-        trial.apply(model, "what-if", request.clone())?;
+        let what_if = ConstitutionVersion::try_from("what-if")?;
+        trial.apply(model, &what_if, request.clone())?;
         let after = self.assess(model, &trial);
         let lost: BTreeSet<EntityId> = before.valid.difference(&after.valid).cloned().collect();
         // A derived entity that had a justification using something now lost, and is still valid.
@@ -394,7 +397,7 @@ impl Graph {
     pub fn maintain(
         &self,
         model: &Model,
-        constitution: &str,
+        constitution: &ConstitutionVersion,
         ledger: &mut Ledger,
     ) -> Result<Vec<Record>, Refusal> {
         let effect = |pred: &str, axis: &str| {

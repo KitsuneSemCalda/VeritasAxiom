@@ -49,7 +49,7 @@ pub struct Observatory<'a> {
     /// The constitution's model, to label entities.
     pub model: &'a Model,
     /// The constitution's version, shown on the overview.
-    pub version: String,
+    pub version: crate::names::ConstitutionVersion,
     /// The hooks' state directory: decisions, the registry, the promotion counts.
     pub state: Option<PathBuf>,
     /// The epistemic ledger's directory.

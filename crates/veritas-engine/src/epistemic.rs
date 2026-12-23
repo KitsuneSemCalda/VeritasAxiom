@@ -54,7 +54,7 @@ pub struct Record {
     /// The value before.
     pub from: String,
     /// The version of the constitution that allowed it.
-    pub constitution: String,
+    pub constitution: ConstitutionVersion,
     /// Hash of the previous record (empty for the first).
     pub prev: String,
     /// Hash of this one.
@@ -96,7 +96,7 @@ impl fmt::Display for Refusal {
     }
 }
 
-use crate::names::{EntityId, EvidenceId, is_symbol as symbol};
+use crate::names::{ConstitutionVersion, EntityId, EvidenceId, is_symbol as symbol};
 
 /// Whether a ground query has an answer. A query that fails to parse has none.
 fn holds(model: &Model, query: &str) -> bool {
@@ -105,7 +105,7 @@ fn holds(model: &Model, query: &str) -> bool {
 
 /// A fingerprint of the constitution's text, to say which version allowed a step.
 #[must_use]
-pub fn constitution_version(constitution: &Constitution) -> String {
+pub fn constitution_version(constitution: &Constitution) -> ConstitutionVersion {
     let mut hasher = Sha256::new();
     let mut files: Vec<&str> = constitution.files().collect();
     files.sort_unstable();
@@ -115,7 +115,7 @@ pub fn constitution_version(constitution: &Constitution) -> String {
         hasher.update(constitution.file(name).unwrap_or_default().as_bytes());
         hasher.update([0]);
     }
-    hex(&hasher.finalize())
+    ConstitutionVersion::of_digest(&hasher.finalize())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -178,7 +178,7 @@ impl Ledger {
     pub fn apply(
         &mut self,
         model: &Model,
-        constitution: &str,
+        constitution: &ConstitutionVersion,
         request: Request,
     ) -> Result<&Record, Refusal> {
         let from = self.check(model, &request)?;
@@ -186,7 +186,7 @@ impl Ledger {
             seq: self.records.len() as u64,
             request,
             from,
-            constitution: constitution.to_owned(),
+            constitution: constitution.clone(),
             prev: self
                 .records
                 .last()

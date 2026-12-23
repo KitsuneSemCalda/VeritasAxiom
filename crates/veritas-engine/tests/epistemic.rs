@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use veritas_constitution::{Constitution, generate_manifest};
-use veritas_engine::names::EntityId;
+use veritas_engine::names::{ConstitutionVersion, EntityId};
 use veritas_engine::{Ledger, Refusal, Request, build_model, constitution_version};
 use veritas_infer::{Limits, Model};
 
-fn load() -> (Model, String) {
+fn load() -> (Model, ConstitutionVersion) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
     let manifest_dir = tempfile::tempdir().unwrap();
     let manifest = manifest_dir.path().join("MANIFEST.sha256");
@@ -296,7 +296,7 @@ fn an_entity_keeps_its_kind_and_inputs_cannot_carry_syntax() {
     }
 }
 
-fn built() -> (Model, String, Ledger, String) {
+fn built() -> (Model, ConstitutionVersion, Ledger, String) {
     let (model, version) = load();
     let mut ledger = Ledger::new();
     for to in ["unverified", "supported"] {
@@ -387,7 +387,7 @@ fn a_forged_but_well_chained_promotion_is_refused() {
     for to in ["unverified", "supported", "verified"] {
         weak.apply(
             &weak_model,
-            "weak",
+            &"weak".parse().unwrap(),
             step("c1", "verification", to, "agent_declared", &["e"]),
         )
         .unwrap();

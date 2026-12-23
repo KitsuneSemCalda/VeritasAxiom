@@ -27,7 +27,7 @@ fn model() -> &'static Model {
 fn observatory() -> Observatory<'static> {
     Observatory {
         model: model(),
-        version: "test".into(),
+        version: "test".parse().unwrap(),
         state: None,
         epistemic: None,
     }

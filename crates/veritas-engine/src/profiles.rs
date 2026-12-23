@@ -21,7 +21,7 @@ use veritas_infer::Model;
 
 use crate::capability::{Profile, Registry, file_digest, resolve};
 use crate::epistemic::{Refusal, Request};
-use crate::names::{EntityId, EvidenceId, JustificationId, NameError};
+use crate::names::{ConstitutionVersion, EntityId, EvidenceId, JustificationId, NameError};
 use crate::store::Store;
 use crate::truth::{Graph, Justification, MAX_STATEMENT_ENTITY};
 
@@ -71,7 +71,7 @@ fn state(store: &Store, model: &Model, entity: &str, axis: &str) -> String {
 fn climb(
     s: &mut Store,
     model: &Model,
-    version: &str,
+    version: &ConstitutionVersion,
     (entity, kind): (&str, &str),
     to: &str,
     evidence: &str,
@@ -127,7 +127,7 @@ fn is_stale(store: &Store, model: &Model, entity: &str) -> bool {
 fn mark_stale(
     s: &mut Store,
     model: &Model,
-    version: &str,
+    version: &ConstitutionVersion,
     (entity, kind): (&str, &str),
     why: &str,
     out: &mut Vec<String>,
@@ -286,11 +286,11 @@ pub(crate) fn sync(
 /// A message when the ledger cannot be opened, or refuses a step.
 pub fn sync_into(
     model: &Model,
-    version: &str,
+    version: &ConstitutionVersion,
     dir: &std::path::Path,
     registry: &Registry,
     path_var: &OsStr,
 ) -> Result<Synced, String> {
-    let mut store = Store::open(model, version.to_owned(), dir).map_err(|e| e.to_string())?;
+    let mut store = Store::open(model, version.clone(), dir).map_err(|e| e.to_string())?;
     sync(model, &mut store, registry, path_var)
 }

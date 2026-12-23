@@ -9,7 +9,9 @@ use serde_json::{Value as Json, json};
 use crate::EngineServer;
 use crate::decide::column;
 use crate::epistemic::Request;
-use crate::names::{self, ConflictId, EntityId, EvidenceId, JustificationId, NameError};
+use crate::names::{
+    self, ConflictId, ConstitutionVersion, EntityId, EvidenceId, JustificationId, NameError,
+};
 use crate::operation::{Operation, StepArgs};
 use crate::store::Store;
 use crate::truth::{Conflict, Justification, Support};
@@ -355,7 +357,7 @@ const ORDER: [&str; 4] = ["unknown", "unverified", "supported", "verified"];
 fn climb(
     s: &mut Store,
     model: &veritas_infer::Model,
-    version: &str,
+    version: &ConstitutionVersion,
     entity: (&str, &str),
     to: &str,
     evidence: &str,

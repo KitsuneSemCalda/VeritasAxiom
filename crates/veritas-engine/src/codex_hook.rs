@@ -60,7 +60,7 @@ fn evaluate_policy(config: &CodexHookConfig, payload: &Value, record: bool) -> V
             config.protected.clone(),
         )
         .with_guarded(config.guarded.clone(), config.kept.clone())
-        .for_constitution(&constitution_version(&constitution));
+        .for_constitution(constitution_version(&constitution).as_str());
         Ok(if record {
             hook.handle(Event::PreToolUse, payload)
         } else {
@@ -128,7 +128,7 @@ fn evaluate_stop(config: &CodexHookConfig, payload: &Value) -> Option<Value> {
         config.state.as_deref(),
         config.protected.clone(),
     )
-    .for_constitution(&constitution_version(&constitution))
+    .for_constitution(constitution_version(&constitution).as_str())
     .handle(Event::Stop, payload)
 }
 

@@ -15,7 +15,7 @@ use veritas_infer::{Basis, Model, ProofGraph, TaskFact, Term, parse_query_atom};
 
 use crate::decide::column;
 use crate::epistemic::Request;
-use crate::names::{self, EntityId, JustificationId, NameError};
+use crate::names::{self, ConstitutionVersion, EntityId, JustificationId, NameError};
 use crate::store::Store;
 use crate::truth::Justification;
 
@@ -39,11 +39,8 @@ pub(crate) struct Admissible {
     pub excluded: Vec<Json>,
 }
 
-/// The first twelve characters of the constitution version a derivation was made under.
-fn short(version: &str) -> &str {
-    &version[..version.len().min(12)]
-}
-
+/// What may be used as a premise now, what stands from earlier derivations, and what was left
+/// out and why.
 pub(crate) fn admissible(model: &Model, store: &Store) -> Admissible {
     let assessment = store.graph.assess(model, &store.ledger);
     let allowed_verification = column(model, "premise_admissible(V)", "V");
@@ -57,7 +54,7 @@ pub(crate) fn admissible(model: &Model, store: &Store) -> Admissible {
             Some((pred, arity))
         })
         .collect();
-    let here = format!("datalog@{}", short(&store.version));
+    let here = format!("datalog@{}", store.version.short());
     let mut out = Admissible {
         premises: Vec::new(),
         retained: Vec::new(),
@@ -186,7 +183,12 @@ fn render(
     Some(format!("{}({})", atom.pred, args?.join(", ")))
 }
 
-fn step(entity: &str, to: &str, evidence: &[String], version: &str) -> Result<Request, NameError> {
+fn step(
+    entity: &str,
+    to: &str,
+    evidence: &[String],
+    version: &ConstitutionVersion,
+) -> Result<Request, NameError> {
     Ok(Request {
         entity: EntityId::try_from(entity)?,
         kind: "conclusion".to_owned(),
@@ -199,7 +201,7 @@ fn step(entity: &str, to: &str, evidence: &[String], version: &str) -> Result<Re
         justification: format!(
             "derived by the constitution's rules ({}) from stored premises; proof checked by the \
              independent verifier",
-            short(version)
+            version.short()
         ),
     })
 }
@@ -360,7 +362,7 @@ pub(crate) fn derive(
                 s.graph.declare(&entity, "conclusion")?;
                 s.graph.set_statement(&entity, &ground)?;
                 for (set, set_rules) in &sets {
-                    let rule = format!("datalog@{}:{}", short(&version), set_rules.join(","));
+                    let rule = format!("datalog@{}:{}", version.short(), set_rules.join(","));
                     // The identity covers what made the justification: the constitution version
                     // (in full), the rules this proof used, the premises and the conclusion. The
                     // same premises under other rules are another justification.
@@ -421,6 +423,6 @@ pub(crate) fn derive(
         "excluded": allowed.excluded,
         "truncated": answers.len() > MAX_ANSWERS,
         "persisted": store.is_persisted(),
-        "constitution": short(&version),
+        "constitution": version.short(),
     }))
 }

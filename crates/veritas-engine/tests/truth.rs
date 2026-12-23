@@ -6,14 +6,14 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use veritas_constitution::{Constitution, generate_manifest};
-use veritas_engine::names::EntityId;
+use veritas_engine::names::{ConstitutionVersion, EntityId};
 use veritas_engine::{
     Conflict, Graph, Justification, Ledger, Refusal, Request, Support, build_model,
     constitution_version,
 };
 use veritas_infer::{Limits, Model};
 
-fn load() -> (Model, String) {
+fn load() -> (Model, ConstitutionVersion) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
     let dir = tempfile::tempdir().unwrap();
     let manifest = dir.path().join("MANIFEST.sha256");
@@ -189,7 +189,11 @@ fn a_step_the_constitution_forbids_is_not_made_by_maintenance_either() {
     let g = graph(&["e"]);
     let mut ledger = Ledger::new();
     ledger
-        .apply(&model, "v", change("e", "standing", "refuted"))
+        .apply(
+            &model,
+            &"v".parse().unwrap(),
+            change("e", "standing", "refuted"),
+        )
         .unwrap();
     // refuted is terminal: a what-if that would reopen it is refused, like the real step.
     assert!(

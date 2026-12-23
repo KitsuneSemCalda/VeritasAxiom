@@ -25,7 +25,7 @@ fn declare(s: &mut Store, entity: &str, kind: &str) {
 
 /// A store with two claims, a justification and a conflict, and the file it wrote.
 fn built(dir: &Path) -> String {
-    let mut s = Store::open(&model(), "v1".into(), dir).unwrap();
+    let mut s = Store::open(&model(), "v1".parse().unwrap(), dir).unwrap();
     for (e, k) in [("a", "claim"), ("b", "claim"), ("c", "claim")] {
         declare(&mut s, e, k);
     }
@@ -51,14 +51,14 @@ fn built(dir: &Path) -> String {
 /// retried; any other answer is final.
 fn reopen(dir: &Path) -> Result<Store, StoreError> {
     for _ in 0..200 {
-        match Store::open(&model(), "v1".into(), dir) {
+        match Store::open(&model(), "v1".parse().unwrap(), dir) {
             Err(StoreError::InUse(_)) => {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             other => return other,
         }
     }
-    Store::open(&model(), "v1".into(), dir)
+    Store::open(&model(), "v1".parse().unwrap(), dir)
 }
 
 fn put(dir: &Path, text: &str) {
@@ -238,7 +238,7 @@ fn a_failure_says_what_kind_it_is() {
     let text = built(dir.path());
     let first = reopen(dir.path()).unwrap();
     assert!(matches!(
-        Store::open(&model(), "v1".into(), dir.path()),
+        Store::open(&model(), "v1".parse().unwrap(), dir.path()),
         Err(StoreError::InUse(_))
     ));
     drop(first);

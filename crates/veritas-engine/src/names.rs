@@ -167,6 +167,30 @@ name_type!(
     NameError::Label
 );
 name_type!(
+    /// The fingerprint of the constitution a step or a derivation was made under. Built from the
+    /// constitution's text by [`ConstitutionVersion::of_digest`]; one read back from a file or
+    /// given by a caller is only known to be a well-formed name, and is compared, never trusted.
+    ConstitutionVersion,
+    is_label,
+    NameError::Label
+);
+
+impl ConstitutionVersion {
+    /// The version whose text is the lowercase hex of `digest`.
+    #[must_use]
+    pub fn of_digest(digest: &[u8]) -> Self {
+        Self(digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// The first twelve characters: enough to tell versions apart in a rule name or a message,
+    /// not to identify one; identity always uses the whole.
+    #[must_use]
+    pub fn short(&self) -> &str {
+        &self.0[..self.0.len().min(12)]
+    }
+}
+
+name_type!(
     /// The name of a conflict, unique in the graph.
     ConflictId,
     is_label,
@@ -250,6 +274,19 @@ mod tests {
         assert!(serde_json::from_str::<EntityId>("\"a\\nb\"").is_err());
         assert!(serde_json::from_str::<Symbol>("\"Not A Symbol\"").is_err());
         assert!(id == "claim-1");
+    }
+
+    #[test]
+    fn a_constitution_version_is_the_hex_of_a_digest_and_has_a_short_form() {
+        let version = ConstitutionVersion::of_digest(&[0x00, 0xab, 0xff, 0x10]);
+        assert_eq!(version.as_str(), "00abff10");
+        assert_eq!(version.short(), "00abff10");
+        let full = ConstitutionVersion::of_digest(&[0x5a; 32]);
+        assert_eq!(full.as_str().len(), 64);
+        assert_eq!(full.short(), "5a5a5a5a5a5a");
+        // What a record carries and what the hash of a record covers is the same plain text.
+        assert_eq!(serde_json::to_string(&full).unwrap(), format!("\"{full}\""));
+        assert_eq!(crate::epistemic::hex(&[0x5a; 32]), full.as_str());
     }
 
     #[test]

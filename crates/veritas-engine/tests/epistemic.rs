@@ -434,3 +434,30 @@ fn a_human_origin_needs_an_authority() {
     let record = ledger.apply(&model, &version, request).unwrap();
     assert_eq!(record.request.authority.as_deref(), Some("the owner"));
 }
+
+/// `Ledger::check` reads these predicates; a query for a name the constitution lacks answers "no
+/// bindings", the same as an empty relation, so a misspelling in the engine would turn a
+/// requirement off without a sign. The reference constitution defines every one of them. (A
+/// constitution that leaves a `step_needs_*` rule out has chosen to ask for nothing there; that is
+/// its operator's decision, and `a_forged_but_well_chained_promotion_is_refused` relies on it.)
+#[test]
+fn every_predicate_the_ledger_reads_is_defined_by_the_reference_constitution() {
+    let (model, _) = load();
+    for pred in [
+        "domain",
+        "initial_state",
+        "trusted_origin",
+        "origin_needs_authority",
+        "step_needs_evidence",
+        "step_needs_trusted_origin",
+        "verification_step",
+        "standing_step",
+        "freshness_step",
+        "invalidation_effect",
+        "conflict_effect",
+        "premise_admissible",
+    ] {
+        assert!(model.knows(pred), "{pred}");
+    }
+    assert!(!model.knows("step_needs_trusted_orign"));
+}

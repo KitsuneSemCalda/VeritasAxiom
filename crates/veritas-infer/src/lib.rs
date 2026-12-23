@@ -401,6 +401,13 @@ impl Program {
         self.solve_with(limits, &[])
     }
 
+    /// Whether `pred` appears in the program: as a fact, a rule head, a body literal or an
+    /// `input` declaration.
+    #[must_use]
+    pub fn knows(&self, pred: &str) -> bool {
+        self.arity.contains_key(pred)
+    }
+
     /// Like [`Program::solve`], with `task` facts asserted for this call only.
     ///
     /// Only predicates declared with `input(name, arity).` accept task facts, so a caller cannot
@@ -708,6 +715,14 @@ impl Model {
     /// As [`Program::solve_with`].
     pub fn with_task_facts(&self, task: &[TaskFact]) -> Result<Self, InferError> {
         self.program.solve_with(self.limits, task)
+    }
+
+    /// Whether the program mentions `pred` at all (as a fact, a rule head or in a body). A query
+    /// for a predicate it does not know answers with no bindings, exactly as a query that simply
+    /// has none; this is how a caller tells a misspelt or missing name from an empty answer.
+    #[must_use]
+    pub fn knows(&self, pred: &str) -> bool {
+        self.program.knows(pred)
     }
 
     /// Every binding of the variables in `query` (an atom such as `ancestor(alice, X)`).

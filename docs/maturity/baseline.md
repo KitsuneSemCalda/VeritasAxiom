@@ -64,6 +64,23 @@ next literal. The tables are sorted maps, so a known first argument is one conti
 that range lookup on the semi-naive path only; the naive evaluator still scans and stays the reference.
 Not done, because nothing measured asks for it: indexes on other columns, join reordering, symbol
 interning, or avoiding the clone of the premises per candidate (the remaining cost grows as about n^2.5).
+
+### The path a real call takes (`cargo run --release -p veritas-engine --example bench_constitution`)
+
+Median of 21 runs, same machine, 2026-12-23, reference constitution. Re-measured the synthetic
+workloads above on the same day: chain 150 took 32 ms (naive 11.1 s), the 600-node scaling chain 889 ms.
+
+| Step | Median |
+|---|---|
+| load and verify the constitution | 0.5 ms |
+| parse, solve and validate every block (once, at start) | 5-6 ms |
+| re-solve with two per-call facts | 1.2-1.4 ms |
+| query one predicate on the solved model | about 1 µs |
+
+Finding: the constitution costs milliseconds at start and about a millisecond per call, so no
+optimization of `veritas-infer` is justified by the real workload. The synthetic chains only matter
+for a library that grows by orders of magnitude. The example refuses to time a call whose facts were
+rejected. Optimization stays closed until a measured workload asks for it.
 `max_steps` now counts tuples examined, which are fewer: a program that exhausted the budget before can
 finish, the reverse cannot happen. The property `semi_naive_equals_naive` runs 400 cases and did **not**
 catch a deliberately wrong lookup at that size (it did at 30 000, `PROPTEST_CASES=30000`); the

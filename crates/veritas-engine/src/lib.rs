@@ -961,7 +961,7 @@ impl EngineServer {
                 None,
             ));
         }
-        let (observed, report) = match &self.evidence {
+        let (observed, report, tree) = match &self.evidence {
             Some(context) => {
                 let seen = evidence::observe(
                     context.state.as_deref(),
@@ -969,6 +969,7 @@ impl EngineServer {
                     context.cwd.to_str(),
                     Some(&context.constitution),
                 );
+                let (facts, tree) = (seen.facts, seen.tree);
                 let mut report = seen.report;
                 if self.session_conflict() {
                     report["session_conflict"] = Json::from(
@@ -976,11 +977,11 @@ impl EngineServer {
                          reads none of them",
                     );
                 }
-                (seen.facts, report)
+                (facts, report, tree)
             }
             None => {
                 let seen = evidence::observe(None, None, None, None);
-                (seen.facts, seen.report)
+                (seen.facts, seen.report, None)
             }
         };
         // The knowledge store is the witness for research: the server counts what was recorded.
@@ -1005,6 +1006,7 @@ impl EngineServer {
                 if let Some(dir) = self.evidence.as_deref().and_then(|c| c.state.as_deref()) {
                     let consulted = evidence::observed_entities(
                         &report,
+                        tree.as_ref(),
                         self.evidence.as_deref().and_then(|c| c.cwd.to_str()),
                     );
                     let entry = decisions::Entry::from_decision(

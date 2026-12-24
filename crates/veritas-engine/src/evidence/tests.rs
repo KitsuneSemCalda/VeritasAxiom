@@ -558,9 +558,58 @@ fn only_a_check_named_like_one_becomes_an_observed_entity_name() {
         "Upper": "x",
         "a\nb": "x",
     }});
-    let names = observed_entities(&report, None);
+    let names = observed_entities(&report, None, None);
     assert_eq!(names, ["obs:tests_passed:untracked"]);
-    assert!(observed_entities(&json!({"shared": false}), None).is_empty());
+    assert!(observed_entities(&json!({"shared": false}), None, None).is_empty());
+}
+
+#[test]
+fn the_tree_a_decision_checked_is_the_tree_its_record_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::write(root.join("a.rs"), "x").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "c"]);
+    let cwd = root.to_str().unwrap().to_owned();
+    let fresh = tree_fingerprint(&root).unwrap();
+    let report = json!({"standing": {"tests_passed": "cargo test"}});
+
+    // `session_view` keeps the fingerprint it compared with.
+    let record = |tree: Option<&str>| {
+        json!({"k": "evidence", "e": "tests_passed", "cmd": "cargo test", "scope": "full",
+               "cwd": cwd, "at": 1_000, "tree": tree})
+    };
+    let here = Here {
+        cwd: Some(&cwd),
+        constitution: None,
+        now: 1_000,
+    };
+    assert_eq!(
+        session_view(&[record(Some(&fresh))], &here).tree,
+        Some(Some(fresh.clone()))
+    );
+    assert_eq!(session_view(&[record(None)], &here).tree, None, "not read");
+
+    // The names carry the tree that was read, not one read again now: an edit between the two
+    // reads (or a read that failed) cannot make the record name another tree.
+    let checked = Some("0123456789abcdef".to_owned());
+    assert_eq!(
+        observed_entities(&report, Some(&checked), Some(&cwd)),
+        ["obs:tests_passed:0123456789ab"]
+    );
+    assert_eq!(
+        observed_entities(&report, Some(&None), Some(&cwd)),
+        ["obs:tests_passed:untracked"]
+    );
+    // Nothing was read yet: it is read here, once, for the names.
+    assert_eq!(
+        observed_entities(&report, None, Some(&cwd)),
+        [format!("obs:tests_passed:{}", &fresh[..12])]
+    );
+    // Nothing stands: nothing to name, and no read.
+    let empty = json!({"standing": {}});
+    assert!(observed_entities(&empty, None, Some(&cwd)).is_empty());
 }
 
 /// A directory tree built from `(path, contents)` pairs.

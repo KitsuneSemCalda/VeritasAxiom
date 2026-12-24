@@ -681,6 +681,14 @@ Carry the same metrics into the independent trials in P12.
   calls per case. On a synthetic 32 MiB tree, median `decide` latency for
   `push` was 6.52 ms with state disabled, 101.53 ms with empty session
   evidence and 197.67 ms with an observed test run.
+  Progress (`d61a08664` plus this change): the tree is now read once per decision. `session_view`
+  keeps the fingerprint it compared with (`View::tree`, `Observation::tree`) and
+  `observed_entities` names that tree instead of reading it again; it reads on its own only when
+  the check did not read it and evidence stands, and not at all when nothing stands. Test
+  `the_tree_a_decision_checked_is_the_tree_its_record_names` (seen to fail when the names are read
+  again). Workspace: 1,081 passed, 0 failed, 1 ignored. Open: the release benchmark was not
+  repeated, so the latencies above are unchanged; `tree_fingerprint` still reads every file's
+  contents on each call (a stat cache would weaken "an external edit invalidates evidence").
 
 - [ ] Profile realistic programs and synthetic joins before changing execution. Measure
   selectivity, bound columns, scans, binding allocation, premise copies, parsing and repeated

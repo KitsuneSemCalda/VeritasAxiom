@@ -509,6 +509,10 @@ pub(crate) struct View {
     pub compacted: u64,
     /// Whether the working tree could be compared with the tree the evidence was recorded on.
     pub tree_checked: bool,
+    /// The tree as read for that comparison: `None` when it was not read, `Some(None)` when it was
+    /// read and could not be fingerprinted. Kept so the decision's record names the tree that was
+    /// checked instead of reading it a second time.
+    pub tree: Option<Option<String>>,
 }
 
 /// Replay a session's records and keep the evidence that still describes this place and time.
@@ -591,6 +595,9 @@ pub(crate) fn session_view(records: &[Json], here: &Here<'_>) -> View {
         _ => None,
     };
     view.tree_checked = recorded && current.is_some();
+    if recorded && here.cwd.is_some() {
+        view.tree = Some(current.clone());
+    }
     for (kind, (command, tree)) in standing {
         // A record made on a hashed tree needs the same comparison now. Without it (git failed,
         // a file is unreadable, the tree outgrew its limits) the run cannot be shown to still
@@ -636,6 +643,8 @@ pub struct EvidenceContext {
 pub(crate) struct Observation {
     pub facts: Vec<TaskFact>,
     pub report: Json,
+    /// The tree fingerprint `session_view` read, as in [`View::tree`].
+    pub tree: Option<Option<String>>,
 }
 
 /// The observed evidence of one session in one directory, as `decide` input, with a report that
@@ -649,6 +658,7 @@ pub(crate) fn observe(
     let unbound = |why: &str, fix: &str| Observation {
         facts: Vec::new(),
         report: json!({"shared": false, "why_not": why, "what_to_do": fix}),
+        tree: None,
     };
     let Some(state) = state else {
         return unbound(
@@ -711,19 +721,33 @@ pub(crate) fn observe(
              pipe, no `&&`, no package or filter) after your last edit"
         );
     }
-    Observation { facts, report }
+    Observation {
+        facts,
+        report,
+        tree: view.tree,
+    }
 }
 
 /// The ledger entities a report of standing evidence stands for: `obs:<check>:<tree>`, the names
 /// the server's `observe` operation gives what the hooks saw. Whether such an entity exists in the
 /// ledger is for the reader to look up; this only names what a decision was handed.
-pub(crate) fn observed_entities(report: &Json, cwd: Option<&str>) -> Vec<String> {
-    let Some(standing) = report["standing"].as_object() else {
+///
+/// `read` is the tree the decision's own check read ([`Observation::tree`]); the names carry that
+/// tree, so they cannot disagree with what was compared. The tree is read here only when that check
+/// did not read it and there is evidence to name, and never when nothing stands.
+pub(crate) fn observed_entities(
+    report: &Json,
+    read: Option<&Option<String>>,
+    cwd: Option<&str>,
+) -> Vec<String> {
+    let Some(standing) = report["standing"].as_object().filter(|s| !s.is_empty()) else {
         return Vec::new();
     };
-    let tree = cwd
-        .and_then(|dir| tree_fingerprint(Path::new(dir)))
-        .map_or_else(|| "untracked".to_owned(), |t| t.chars().take(12).collect());
+    let fingerprint = match read {
+        Some(read) => read.clone(),
+        None => cwd.and_then(|dir| tree_fingerprint(Path::new(dir))),
+    };
+    let tree = fingerprint.map_or_else(|| "untracked".to_owned(), |t| t.chars().take(12).collect());
     standing
         .keys()
         .filter(|check| check.chars().all(|c| c.is_ascii_lowercase() || c == '_'))

@@ -1055,6 +1055,7 @@ impl Hook<'_> {
     ) -> Vec<String> {
         let mut names = crate::evidence::observed_entities(
             &seen.report,
+            seen.tree.as_ref(),
             payload.get("cwd").and_then(Json::as_str),
         );
         if let Some(registry) = self

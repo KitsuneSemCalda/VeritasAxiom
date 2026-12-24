@@ -63,6 +63,11 @@ pub(crate) enum Operation<'a> {
         expect: &'a [String],
     },
     Profiles,
+    /// A search for rules over inline examples. Touches nothing.
+    Learn {
+        dataset: &'a str,
+        bias: &'a str,
+    },
     /// `assert`, `support`, `challenge` or `explain`: made of the operations above.
     Intent,
 }
@@ -133,11 +138,15 @@ impl<'a> TryFrom<&'a KnowledgeArgs> for Operation<'a> {
                 expect: &args.expect,
             },
             "profiles" => Self::Profiles,
+            "learn" => Self::Learn {
+                dataset: need(&args.dataset, "dataset", op)?,
+                bias: need(&args.bias, "bias", op)?,
+            },
             "assert" | "support" | "challenge" | "explain" => Self::Intent,
             other => {
                 return Err(refuse(format!(
                     "unknown op {other:?}; use state, owed, what_if, step, declare, justify, \
-                     conflict, maintain, premises, derive, observe, calculate, profiles, assert, \
+                     conflict, maintain, premises, derive, observe, calculate, profiles, learn, assert, \
                      support, challenge or explain"
                 )));
             }
@@ -173,6 +182,7 @@ mod tests {
             ("derive", "query"),
             ("observe", "entity"),
             ("calculate", "entity"),
+            ("learn", "dataset"),
         ] {
             let a = args(op);
             assert_eq!(

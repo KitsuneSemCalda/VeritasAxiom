@@ -66,8 +66,24 @@ fn reserved(model: &Model, bias: &BiasFile) -> BTreeSet<String> {
         .collect()
 }
 
-fn parse_bias(text: &str, model: &Model) -> Result<(Bias, SearchLimits), String> {
+/// What an agent's call may spend: far below the library's ceilings, and not its to change.
+fn agent_limits() -> SearchLimits {
+    SearchLimits {
+        max_candidates: 2_000,
+        max_evaluations: 300,
+        solve: Limits { max_steps: 20_000 },
+    }
+}
+
+fn parse_bias(text: &str, model: &Model, own_limits: bool) -> Result<(Bias, SearchLimits), String> {
     let file: BiasFile = serde_json::from_str(text).map_err(|e| format!("the bias file: {e}"))?;
+    if !own_limits
+        && (file.max_candidates.is_some()
+            || file.max_evaluations.is_some()
+            || file.max_steps.is_some())
+    {
+        return Err("the search limits are fixed for this call; leave them out".to_owned());
+    }
     let body: Vec<(&str, usize)> = file
         .body
         .iter()
@@ -99,7 +115,11 @@ fn parse_bias(text: &str, model: &Model) -> Result<(Bias, SearchLimits), String>
         bias.holdout_one_in = v;
     }
     bias.reserved = reserved(model, &file);
-    let mut limits = SearchLimits::default();
+    let mut limits = if own_limits {
+        SearchLimits::default()
+    } else {
+        agent_limits()
+    };
     if let Some(v) = file.max_candidates {
         limits.max_candidates = v;
     }
@@ -168,10 +188,39 @@ fn stored(report: &Report) -> Json {
 pub fn run(model: &Model, dataset: &Path, bias: &Path, state: &Path) -> Result<Report, String> {
     let data = read_capped(dataset, MAX_JSON_BYTES as u64, "dataset")?;
     let dataset = Dataset::from_json(&data).map_err(|e| e.to_string())?;
-    let (bias, limits) = parse_bias(&read_capped(bias, BIAS_BYTES, "bias")?, model)?;
+    let (bias, limits) = parse_bias(&read_capped(bias, BIAS_BYTES, "bias")?, model, true)?;
     let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
     write(state, &report)?;
     Ok(report)
+}
+
+/// Largest dataset and bias an agent may send inline.
+pub const AGENT_DATASET_BYTES: usize = 64 * 1024;
+/// Largest bias an agent may send inline.
+pub const AGENT_BIAS_BYTES: usize = 8 * 1024;
+
+/// The agent's `learn`: the same search over inline text, with fixed budgets. It reads no file and
+/// writes nothing, and the answer is a candidate, not evidence: no entity is created and no
+/// decision reads it.
+///
+/// # Errors
+/// An input over its cap, or anything [`run`] refuses (a limit field in the bias included).
+pub fn run_inline(model: &Model, dataset: &str, bias: &str) -> Result<Json, String> {
+    if dataset.len() > AGENT_DATASET_BYTES || bias.len() > AGENT_BIAS_BYTES {
+        return Err(format!(
+            "the dataset is at most {AGENT_DATASET_BYTES} bytes and the bias {AGENT_BIAS_BYTES}"
+        ));
+    }
+    let dataset = Dataset::from_json(dataset).map_err(|e| e.to_string())?;
+    let (bias, limits) = parse_bias(bias, model, false)?;
+    let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
+    let mut answer = stored(&report);
+    answer["persisted"] = Json::Bool(false);
+    answer["meaning"] = Json::String(
+        "a candidate from your examples, kept nowhere and read by no decision; the operator promotes rules, not you"
+            .to_owned(),
+    );
+    Ok(answer)
 }
 
 fn write(state: &Path, report: &Report) -> Result<(), String> {

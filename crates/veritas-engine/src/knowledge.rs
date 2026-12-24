@@ -25,7 +25,7 @@ const LIST_SHOWN: usize = 100;
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct KnowledgeArgs {
     /// `state`, `owed`, `what_if`, `step`, `declare`, `justify`, `conflict`, `maintain`,
-    /// `premises`, `derive`, `observe`, `calculate`, or by intent `assert`, `support`, `challenge`
+    /// `premises`, `derive`, `observe`, `calculate`, `learn`, or by intent `assert`, `support`, `challenge`
     /// and `explain`.
     pub op: String,
     /// The entity, for `state`, `what_if`, `step` and `declare`.
@@ -83,6 +83,14 @@ pub struct KnowledgeArgs {
     /// For `derive`: an atom with variables, such as `affected(X)`.
     #[serde(default)]
     pub query: Option<String>,
+    /// For `learn`: a dataset as JSON text, at most 64 KiB (`background`, `positives`,
+    /// `negatives`).
+    #[serde(default)]
+    pub dataset: Option<String>,
+    /// For `learn`: the bias as JSON text, at most 8 KiB (`target`, `body` and optional limits on
+    /// the shape of a rule; the search budget is fixed).
+    #[serde(default)]
+    pub bias: Option<String>,
 }
 
 pub(crate) fn need<'a>(
@@ -155,6 +163,10 @@ impl EngineServer {
         // The intent operations are made of the ones below and call back into this function.
         if matches!(operation, Operation::Intent) {
             return self.intent(args);
+        }
+        // Reads and writes nothing of the store: no lock, no entity, no file.
+        if let Operation::Learn { dataset, bias } = operation {
+            return crate::learned::run_inline(self.model(), dataset, bias).map_err(refuse);
         }
         let model = self.model();
         let mut store = self
@@ -306,7 +318,7 @@ impl EngineServer {
             } => self.calculate_claim(claim, function, calc_args, expect, &mut store),
             Operation::Profiles => self.sync_profiles(&mut store),
             // Handled before the lock was taken; not a state a caller can produce.
-            Operation::Intent => Err(McpError::internal_error(
+            Operation::Intent | Operation::Learn { .. } => Err(McpError::internal_error(
                 "an intent operation reached the primitive handlers",
                 None,
             )),

@@ -249,6 +249,23 @@ investigate, revalidate, what lost support), `what_if`, `step`, `declare`, `just
   or unparseable line stops the server with exit 1. A change is applied to a copy, written and
   synced, and only then kept. Without the flag the state lives for the session and answers say
   `persisted: false`.
+- What the file proves, and what it does not. Each line carries `seq`, the hash of the line before
+  it and its own hash, so an edit, a deleted or inserted line in the middle, a duplicate and a swap
+  are all caught (tested in `store_tests.rs`). That is internal integrity only:
+  - **Truncation at a line boundary** (a valid prefix) is not detectable. The chain says nothing
+    about lines that are no longer there, so cutting the newest records returns the file to an
+    earlier valid state (`cutting_off_the_newest_lines_is_the_limit_of_a_chain`). A torn last line
+    (no newline) is different: it was never completed, so the writer drops it, reports the byte
+    count in `recovered_bytes`, and the viewer ignores it without writing.
+  - **Full replacement** with a rebuilt chain is not detectable either: the hash is unkeyed, so
+    anyone who can write the file can recompute every `hash`. The chain gives no authorship (who
+    wrote it) and no freshness (that it is the latest).
+  - What protects the file is who can write it: the hook asks for a write to the state directory
+    and `scripts/jail.sh` can mount it read-only. An anchor outside the file would be needed to
+    detect truncation or replacement. Before proposing one, name the threat (an agent or process
+    with write access to the state directory), the missing guarantee (freshness and authorship),
+    the trusted party (the operator, holding the tip hash or a signing key) and the recovery
+    (restore the last operator-attested copy). None is built; nothing here depends on one.
 - Responses are bounded: history shows the last 20 records and says how many were omitted; lists
   stop at 100.
 

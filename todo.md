@@ -278,7 +278,8 @@ Report differential mismatches, surviving mutations and unchecked assumptions.
   Tested in `store_tests.rs`: legacy file sealed on open, gaps, every duplicate and swap refused by both
   readers, viewer during 40 appends, second writer `InUse`, failed write. Not covered: full-engine vs
   Observatory comparison over HTTP at each interruption.
-- [ ] Document detection limits for valid-prefix truncation and full history replacement.
+- [x] Document detection limits for valid-prefix truncation and full history replacement.
+  Documented in `docs/design/closed-matrix.md` (epistemic file section); no anchor built.
   Distinguish internal integrity from authorship and freshness. Before proposing an external
   anchor, describe the threat, missing guarantee, trusted party and recovery procedure.
 

@@ -341,6 +341,19 @@ Checked against AGENTS.md: the graph is acyclic; `veritas-proof` does not depend
 (its only external dependency is `sha2`); `veritas-calc` does not call back into `infer`; the engine
 crates `infer`, `proof`, `calc`, `classify` have no IO crates among their dependencies (`serde_json`,
 `sha2` and `thiserror` only). `veritas-engine` is the one crate that composes the rest. Not done:
-duplicate models between crates, excess imports and storage details in domain code (the rest of the
-todo bullet).
+the per-entry-point traces and storage details in domain code (the rest of the todo bullet).
+
+**Duplicate models (checked 2026-12-24, text search of `pub struct|enum`).** `Term`, `Atom`,
+`Literal` and `Rule` are defined twice, in `veritas-infer` and in `veritas-proof`. This is the
+deliberate duplication named above: the checker must not share code with the engine. `Value` exists
+only in `infer`. `veritas-learn` has its own `Fact` and `Clause` (candidate-side types, built on
+`infer` types; not a copy of the engine's). No other model is duplicated across crates.
+**Imports of workspace crates (use statements in `src/`).** `classify` and `learn` import only
+`infer`; `knowledge` imports `constitution` and `library`; `library` imports `docs`; `engine` imports
+`infer` most (19 sites), then `classify` and `constitution` (5 each), `learn` (2), `knowledge` (1).
+`calc`, `proof`, `docs`, `constitution` and `infer` import no workspace crate except `docs` in
+`constitution`. Not done: overlapping responsibilities. `veritas-engine/src` is the one crate that
+touches the filesystem and SQLite-adjacent state (`store.rs`, `decisions.rs`, `learned.rs`,
+`evidence.rs`, `capability.rs`, ...); its largest files are `main.rs` (1,400 lines), `hook.rs`
+(1,235) and `lib.rs` (1,105). File size alone is no finding.
 

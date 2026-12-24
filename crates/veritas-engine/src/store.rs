@@ -421,6 +421,17 @@ impl Store {
     /// Append `lines` and make them durable. A write that fails part way is cut back to where the
     /// file was, so the next change does not land after a fragment.
     fn write(&self, lines: &str) -> Result<(), StoreError> {
+        self.write_via(lines, |handle, bytes| {
+            handle.write_all(bytes).and_then(|()| handle.sync_data())
+        })
+    }
+
+    /// [`Store::write`] with the append itself passed in, so a test can cut it short.
+    fn write_via(
+        &self,
+        lines: &str,
+        append: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
         let (Some(file), false) = (&self.file, lines.is_empty()) else {
             return Ok(());
         };
@@ -435,9 +446,7 @@ impl Store {
             .open(file)
             .map_err(|e| io("open for appending", e))?;
         let before = handle.metadata().map_err(|e| io("measure", e))?.len();
-        let written = handle
-            .write_all(lines.as_bytes())
-            .and_then(|()| handle.sync_data());
+        let written = append(&mut handle, lines.as_bytes());
         if let Err(source) = written {
             handle
                 .set_len(before)

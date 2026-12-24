@@ -268,6 +268,9 @@ Report differential mismatches, surviving mutations and unchecked assumptions.
   Both readers should still reject invalid UTF-8 in a completed record.
 
 - [ ] Inject partial writes, failed syncs, interruptions and altered graph and ledger records.
+  Progress: partial write and failed sync are cut back (`a_partial_write_or_a_failed_sync_is_cut_back_to_the_old_length`,
+  mutation of the rollback length seen to fail it); altered records in `store_tests.rs`. Open: transaction
+  cloning and restart cost measurement, and the checkpoint/SQLite comparison (only if the cost justifies).
   Check atomicity, in-memory and on-disk agreement, format versions, deterministic replay and
   chain coverage. Document what a complete history rewrite could hide. Measure transaction
   cloning and restart costs. Compare simpler repairs, checkpoints and SQLite only if the

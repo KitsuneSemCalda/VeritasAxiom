@@ -378,3 +378,49 @@ fn a_viewer_reading_during_appends_always_sees_a_whole_prefix() {
     let last = Store::open_read_only(&model(), "v1".parse().unwrap(), dir.path()).unwrap();
     assert_eq!(last.graph.kind_of("e39"), Some("claim"));
 }
+
+/// Todo item P1: an append that is cut part way, or that wrote everything and then failed to sync,
+/// is cut back to where the file was; the error is reported, and the next change chains.
+#[test]
+fn a_partial_write_or_a_failed_sync_is_cut_back_to_the_old_length() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let before = built(dir.path());
+    let file = dir.path().join("epistemic.jsonl");
+    let s = reopen(dir.path()).unwrap();
+    type Append = fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>;
+    let cases: [(&str, Append); 3] = [
+        ("half written", |h, b| {
+            h.write_all(&b[..b.len() / 2])?;
+            Err(std::io::Error::other("injected"))
+        }),
+        ("one byte written", |h, b| {
+            h.write_all(&b[..1])?;
+            Err(std::io::Error::other("injected"))
+        }),
+        ("written, sync failed", |h, b| {
+            h.write_all(b)?;
+            Err(std::io::Error::other("injected"))
+        }),
+    ];
+    for (name, append) in cases {
+        let line = "{\"graph\":\"not a record\"}\n";
+        let err = s.write_via(line, append).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Io { what: "write", .. }),
+            "{name}: {err}"
+        );
+        assert!(err.to_string().contains("injected"), "{name}: {err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "{name}");
+    }
+    drop(s);
+    // Nothing was left to recover, and a normal change after the failures chains.
+    let mut again = reopen(dir.path()).unwrap();
+    assert_eq!(again.recovered_bytes, 0);
+    declare(&mut again, "after", "claim");
+    drop(again);
+    assert_eq!(
+        reopen(dir.path()).unwrap().graph.kind_of("after"),
+        Some("claim")
+    );
+}

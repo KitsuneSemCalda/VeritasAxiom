@@ -91,6 +91,8 @@ locators or per-struct traits without a demonstrated need.
   models, overlapping responsibilities, excessive imports and transport or storage details
   leaking into domain operations. Identify which duplicates are deliberate, especially the
   independent checker's representation of proofs.
+  Progress: graph captured and checked against the dependency rules in `docs/maturity/baseline.md`
+  ("Workspace graph"); open: duplicate models, overlapping responsibilities, leaking transport or storage.
 - [ ] Trace [`EngineServer`](crates/veritas-engine/src/lib.rs) from its tool router through
   `run_decide`, knowledge operations, shared state and error conversion. Compare the same
   operations in [hooks](crates/veritas-engine/src/hook.rs) and the [CLI](crates/veritas-engine/src/main.rs).

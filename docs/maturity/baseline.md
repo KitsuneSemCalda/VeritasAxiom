@@ -324,3 +324,23 @@ Linux (omarchy), Rust 1.95.0 via `mise x rust@1.95.0`, clean work tree:
 Not run here: macOS and Windows, `VERITAS_REQUIRE_TOOLS=1`, cargo-deny, the secret scan and the fuzz
 targets (CI covers them; none was observed for this revision).
 
+## Workspace graph (2026-12-24, be2ced5f3)
+
+From `cargo metadata --format-version 1 --no-deps`; internal dependencies of every kind (no
+`dev-` or `build-` edge exists between workspace crates):
+
+| Crate | Depends on (workspace) |
+|---|---|
+| `veritas-docs`, `veritas-infer`, `veritas-proof`, `veritas-calc` | none |
+| `veritas-classify`, `veritas-learn` | `veritas-infer` |
+| `veritas-constitution`, `veritas-library` | `veritas-docs` |
+| `veritas-knowledge` | `veritas-constitution`, `veritas-library` |
+| `veritas-engine` | `calc`, `classify`, `constitution`, `infer`, `knowledge`, `learn`, `library`, `proof` |
+
+Checked against AGENTS.md: the graph is acyclic; `veritas-proof` does not depend on `veritas-infer`
+(its only external dependency is `sha2`); `veritas-calc` does not call back into `infer`; the engine
+crates `infer`, `proof`, `calc`, `classify` have no IO crates among their dependencies (`serde_json`,
+`sha2` and `thiserror` only). `veritas-engine` is the one crate that composes the rest. Not done:
+duplicate models between crates, excess imports and storage details in domain code (the rest of the
+todo bullet).
+

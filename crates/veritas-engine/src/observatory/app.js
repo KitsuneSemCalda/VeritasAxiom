@@ -155,6 +155,19 @@ const views = {
     view.appendChild(el('p', p.meaning + '. Nothing is added to the constitution for you.', 'muted'));
     view.appendChild(table(['shape', 'asked', 'first', 'last'], p.candidates.map((c) => ({ cells: [c.shape, c.asked, when(c.first), when(c.last)] }))));
   },
+
+  async Learned(view) {
+    const l = await api('learned');
+    if (fail(view, l)) return;
+    view.appendChild(el('p', l.meaning + '. Nothing is added to the constitution for you.', 'muted'));
+    view.appendChild(table(['report', 'checked', 'rules', 'train (tp/fp/fn/tn)', 'held out (tp/fp/fn/tn)', 'search stopped early'],
+      l.reports.map((r) => {
+        if (!r.valid) return { cells: [r.file, badge('invalid', 'agent'), r.why, '', '', ''] };
+        const s = r.summary;
+        const m = (x) => [x.true_positives, x.false_positives, x.false_negatives, x.true_negatives].join('/');
+        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout), s.exhausted ? 'yes' : 'no'] };
+      })));
+  },
 };
 
 // The entities a decision consulted: a button for each one the ledger still holds, plain text for a

@@ -272,6 +272,7 @@ fn it_shows_the_ledger_the_decisions_and_the_profiles_while_a_server_holds_the_l
     );
     assert!(get(&page, "api/profiles").json()["profiles"].is_array());
     assert!(get(&page, "api/promotions").json()["candidates"].is_array());
+    assert!(get(&page, "api/learned").json()["reports"].is_array());
     let ledger = get(&page, "api/ledger").json();
     let shown = ledger["records"].as_array().unwrap().len() as u64;
     assert_eq!(
@@ -299,6 +300,7 @@ fn it_only_reads_nothing_is_created_or_changed() {
         "api/decisions",
         "api/profiles",
         "api/promotions",
+        "api/learned",
     ] {
         assert_eq!(get(&page, path).status, 200, "{path}");
     }

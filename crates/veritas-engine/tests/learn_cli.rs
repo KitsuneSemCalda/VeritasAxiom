@@ -1,0 +1,196 @@
+//! `--learn` with the real binary and the reference constitution: it writes a report and nothing
+//! else, and the constitution and its manifest stay byte-identical.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+use veritas_constitution::generate_manifest;
+
+const EXE: &str = env!("CARGO_BIN_EXE_veritas-engine");
+
+fn constitution() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../constitution")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Every file under `dir` with its bytes, to compare before and after.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.push((path, bytes));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    manifest: PathBuf,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("MANIFEST.sha256");
+        std::fs::write(&manifest, generate_manifest(&constitution()).unwrap()).unwrap();
+        Self { dir, manifest }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.dir.path().join("state")
+    }
+
+    fn file(&self, name: &str, value: &Value) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, value.to_string()).unwrap();
+        path
+    }
+
+    fn run(&self, extra: &[&str]) -> Output {
+        Command::new(EXE)
+            .args(["--constitution", constitution().to_str().unwrap()])
+            .args(["--manifest", self.manifest.to_str().unwrap()])
+            .args(["--state", self.state().to_str().unwrap()])
+            .args(extra)
+            .output()
+            .unwrap()
+    }
+}
+
+fn dataset() -> Value {
+    let pairs = [
+        ("a", "b"),
+        ("b", "c"),
+        ("c", "d"),
+        ("d", "e"),
+        ("f", "g"),
+        ("g", "h"),
+        ("h", "i"),
+    ];
+    let example = |id: String, x: &str, y: &str| json!({"id": id, "atom": format!("grandparent({x}, {y})"), "source": "test"});
+    let positives = [("a", "c"), ("b", "d"), ("c", "e"), ("f", "h"), ("g", "i")];
+    let negatives = [("a", "b"), ("e", "a"), ("a", "e"), ("c", "b"), ("f", "g")];
+    json!({
+        "background": pairs.iter().map(|(x, y)| format!("parent({x}, {y})")).collect::<Vec<_>>(),
+        "positives": positives.iter().enumerate().map(|(i, (x, y))| example(format!("p{i}"), x, y)).collect::<Vec<_>>(),
+        "negatives": negatives.iter().enumerate().map(|(i, (x, y))| example(format!("n{i}"), x, y)).collect::<Vec<_>>(),
+    })
+}
+
+fn bias(target: &str, arity: usize) -> Value {
+    json!({"target": {"pred": target, "arity": arity},
+           "body": [{"pred": "parent", "arity": 2}], "holdout_one_in": 0})
+}
+
+#[test]
+fn a_learn_run_writes_a_report_and_leaves_the_constitution_alone() {
+    let rig = Rig::new();
+    let (data, b) = (
+        rig.file("data.json", &dataset()),
+        rig.file("bias.json", &bias("grandparent", 2)),
+    );
+    let before = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    let out = rig.run(&[
+        "--learn",
+        data.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = printed["id"].as_str().unwrap();
+    assert!(
+        rig.state()
+            .join("learned")
+            .join(format!("{id}.json"))
+            .is_file(),
+        "{printed}"
+    );
+    assert!(
+        printed["clauses"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("grandparent(")
+    );
+    let after = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    assert_eq!(
+        before, after,
+        "a learn run changed the constitution or its manifest"
+    );
+    // Only the report folder was created in the state directory.
+    let created: Vec<String> = std::fs::read_dir(rig.state())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(created, ["learned"]);
+}
+
+#[test]
+fn a_target_the_constitution_defines_is_refused_with_nothing_written() {
+    let rig = Rig::new();
+    // `command_class/2` is a fact of the reference constitution. The examples are about it, so
+    // only the reserved list stands between this run and a learned `command_class` rule.
+    let mut data = dataset();
+    for key in ["positives", "negatives"] {
+        for item in data[key].as_array_mut().unwrap() {
+            let atom = item["atom"]
+                .as_str()
+                .unwrap()
+                .replace("grandparent", "command_class");
+            item["atom"] = Value::String(atom);
+        }
+    }
+    let data = rig.file("data.json", &data);
+    let b = rig.file("bias.json", &bias("command_class", 2));
+    let out = rig.run(&[
+        "--learn",
+        data.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("command_class"));
+    assert!(!rig.state().join("learned").exists());
+}
+
+#[test]
+fn learn_and_bias_go_together_and_alone() {
+    let rig = Rig::new();
+    let data = rig.file("data.json", &dataset());
+    let b = rig.file("bias.json", &bias("grandparent", 2));
+    let (d, b) = (data.to_str().unwrap(), b.to_str().unwrap());
+    for extra in [
+        vec!["--learn", d],
+        vec!["--bias", b],
+        vec!["--learn", d, "--bias", b, "--check"],
+    ] {
+        let out = rig.run(&extra);
+        assert_eq!(out.status.code(), Some(2), "{extra:?}");
+        assert!(!rig.state().join("learned").exists(), "{extra:?}");
+    }
+}

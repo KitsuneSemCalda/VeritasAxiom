@@ -53,6 +53,8 @@ A row with Basis `name` is never above PARTIAL in this pass, whatever the test i
 
 SC-8 and SC-9 were added on 2026-12-21 (both COVERED): COVERED 13, PARTIAL 51, UNTESTED 1, FUTURE 2, total 67.
 
+LR-1 to LR-3 were added on 2026-12-24: STRONG 2, PARTIAL 52, total 70 (the other classes unchanged).
+
 The counts are computed from the tables below (`Coverage` column), not estimated.
 
 ## 1. Constitutional integrity
@@ -195,6 +197,16 @@ The counts are computed from the tables below (`Coverage` column), not estimated
 | HI-12 | A Codex `Stop` that owes checks asks a person; only an explicit `approve: true` lets the agent finish, and only a boolean `stop_hook_active: false` can block, so Codex's repeated Stop calls end after one block; a failing Stop hook never traps the session (`onFailure: continue`). | `codex_hook.rs` `check_stop`, `evaluate_stop`; `install.rs` `codex_hooks` | `codex_hook.rs::stop_with_checks_owed_lets_a_person_decide`, `stop_without_a_client_that_can_ask_still_sends_the_agent_back`, `stop_lets_go_unless_the_flag_proves_it_is_the_first_call`; `install/tests.rs` hook shape | a person who approves lets the agent finish | **Run once, ad hoc**: disabling the flag check makes the last test fail | read | PARTIAL: a probe MCP server under Codex 0.175.0 showed the hook runs, `block` is honored and, without the flag, 64 calls in 150 s (`docs/maturity/codex-check.md`); the form was only auto-cancelled in `codex exec`, an interactive Stop is not measured |
 | HI-4 | A failed command never produces evidence on any harness. | `hook.rs` `run_is_known_to_have_succeeded`, `response_says_it_failed` | `a_test_run_that_failed_is_not_evidence_even_when_reported_as_a_post_tool_use` (5 signs), `a_response_that_carries_no_status_is_not_evidence_of_a_passing_run` (Codex's shape) | object-shaped successful runs still record | **Run once, ad hoc** for both checks | read | PARTIAL: `PostToolUseFailure` is still not handled; on Codex no run is evidence, passing or not |
 | HI-5 | A hook failure of the harness itself (missing binary, exit 127) does not fail open. | harness behaviour; `install.rs` `codex_hooks` | Codex 0.175.0 missing MCP server with `onFailure: block` measured in `docs/maturity/codex-check.md` | — | — | n/a | PARTIAL: untrusted, disabled or undiscovered hooks and other harness versions are not covered |
+
+## 15. Learned rules
+
+A learned rule is a candidate for the operator. Nothing here is read by a decision.
+
+| ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
+|---|---|---|---|---|---|---|---|
+| LR-1 | A learned target cannot be a predicate the constitution already defines, derives from or declares as an input, so a promoted rule cannot collide with or extend one. The bias file cannot set `reserved`. | `learned.rs` `reserved`, `parse_bias` (`deny_unknown_fields`); `veritas-learn` `Bias::checked` | `learned::tests::a_target_the_constitution_already_uses_is_refused`, `a_bias_file_cannot_set_the_reserved_list`; `learn_cli.rs::a_target_the_constitution_defines_is_refused_with_nothing_written` | the same data under a free name is learned | **Run by hand, 2026-12-24**: filling `reserved` with nothing, and inverting the `knows` filter, each fail those tests | mutation | STRONG |
+| LR-2 | A report is only shown as checked when its id is the SHA-256 of its canonical text and its file name. An edited or renamed file is listed as invalid, never trusted. Integrity, not authenticity: whoever writes the state directory can write a consistent forgery. | `learned.rs` `read_one` | `learned::tests::a_report_edited_after_it_was_written_is_listed_as_invalid`, `a_report_under_another_name_is_listed_as_invalid` | `a_run_writes_one_report_named_by_its_id_and_the_list_checks_it` | **Run by hand, 2026-12-24**: skipping the comparison fails both tests | mutation | STRONG |
+| LR-3 | `--learn` writes only `<state>/learned/<id>.json`; the constitution and its manifest stay byte-identical, a refused run writes nothing, and a dataset or bias file over its cap is refused before it is parsed. | `learned.rs` `run`, `read_capped`; `main.rs` `run_learn` | `learn_cli.rs::a_learn_run_writes_a_report_and_leaves_the_constitution_alone`, `learn_and_bias_go_together_and_alone`; `learned::tests::a_file_too_large_or_with_unknown_fields_is_refused` | the first test also shows the report is written | Planned | name | PARTIAL |
 
 ## 4. Hypotheses from the mission
 

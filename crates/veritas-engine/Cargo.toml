@@ -13,6 +13,7 @@ veritas-calc.workspace = true
 veritas-classify.workspace = true
 veritas-constitution.workspace = true
 veritas-infer.workspace = true
+veritas-learn.workspace = true
 veritas-knowledge.workspace = true
 veritas-library.workspace = true
 veritas-proof.workspace = true

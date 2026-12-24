@@ -228,6 +228,7 @@ impl Observatory<'_> {
             }
             "api/profiles" => Reply::json(&self.profiles()),
             "api/promotions" => Reply::json(&self.promotions()),
+            "api/learned" => Reply::json(&self.learned()),
             _ => Reply::refuse(404),
         }
     }
@@ -401,6 +402,16 @@ impl Observatory<'_> {
             })).collect::<Vec<_>>()}),
             Err(error) => json!({"error": error}),
         }
+    }
+
+    fn learned(&self) -> Json {
+        let Some(dir) = self.state.as_deref() else {
+            return json!({"error": "no state directory"});
+        };
+        json!({
+            "meaning": "rules a search proposed from a dataset; candidates for the operator, never read by a decision",
+            "reports": crate::learned::list(dir),
+        })
     }
 
     fn promotions(&self) -> Json {

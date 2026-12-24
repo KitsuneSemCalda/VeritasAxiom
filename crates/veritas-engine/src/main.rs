@@ -39,6 +39,8 @@ struct Args {
     scan: bool,
     capabilities: bool,
     promotions: bool,
+    learn: Option<PathBuf>,
+    bias: Option<PathBuf>,
     explain: Option<String>,
     refresh: bool,
     observatory: bool,
@@ -55,7 +57,7 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -77,6 +79,8 @@ fn parse_args() -> Result<Args, String> {
     let mut doctor = None;
     let mut scan = false;
     let mut promotions = false;
+    let mut learn = None;
+    let mut bias = None;
     let mut refresh = false;
     let mut observatory = false;
     let mut port: Option<u16> = None;
@@ -155,6 +159,8 @@ fn parse_args() -> Result<Args, String> {
             "--uninstall" => uninstall = Some(veritas_engine::Agent::parse(&value)?),
             "--doctor" => doctor = Some(PathBuf::from(value)),
             "--inspect" => inspect = Some(value),
+            "--learn" => learn = Some(PathBuf::from(value)),
+            "--bias" => bias = Some(PathBuf::from(value)),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
             "--state" => state = Some(PathBuf::from(value)),
@@ -180,6 +186,7 @@ fn parse_args() -> Result<Args, String> {
         scan,
         capabilities,
         promotions,
+        learn.is_some(),
         explain.is_some(),
         refresh,
         observatory,
@@ -191,9 +198,15 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
+    }
+    if bias.is_some() && learn.is_none() {
+        return Err("`--bias` needs `--learn <dataset.json>`".to_owned());
+    }
+    if learn.is_some() && bias.is_none() {
+        return Err("`--learn` needs `--bias <bias.json>`".to_owned());
     }
     if port.is_some() && !observatory {
         return Err("`--port` needs `--observatory`".to_owned());
@@ -211,6 +224,7 @@ fn parse_args() -> Result<Args, String> {
             || scan
             || capabilities
             || promotions
+            || learn.is_some()
             || explain.is_some()
             || refresh
             || observatory
@@ -262,6 +276,8 @@ fn parse_args() -> Result<Args, String> {
             scan,
             capabilities,
             promotions,
+            learn,
+            bias,
             explain,
             refresh,
             observatory,
@@ -769,6 +785,41 @@ fn run_doctor(path: &std::path::Path, setup: Result<veritas_engine::Setup, Strin
 
 /// The operator's channel for an origin an agent cannot claim: one request as JSON on stdin, the
 /// record on stdout. The server must not be running on the same store (the lock says so).
+/// `--learn`: search for rules that explain a dataset and write the report. Nothing is promoted:
+/// the report is a candidate for the operator, who edits the constitution or does not.
+fn run_learn(
+    args: &Args,
+    model: &veritas_infer::Model,
+    dataset: &std::path::Path,
+    bias: &std::path::Path,
+) -> ExitCode {
+    let Some(state) = args.state.as_deref() else {
+        eprintln!("veritas-engine: reports live in the state directory; do not use --no-state");
+        return ExitCode::from(1);
+    };
+    match veritas_engine::learned::run(model, dataset, bias, state) {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "id": report.id(),
+                    "clauses": report.hypothesis.iter().map(|l| l.clause.as_str()).collect::<Vec<_>>(),
+                    "train": {"true_positives": report.train.true_positives, "false_positives": report.train.false_positives, "false_negatives": report.train.false_negatives, "true_negatives": report.train.true_negatives},
+                    "holdout": {"true_positives": report.holdout.true_positives, "false_positives": report.holdout.false_positives, "false_negatives": report.holdout.false_negatives, "true_negatives": report.holdout.true_negatives},
+                    "exhausted": report.search.exhausted,
+                    "next": "a candidate for you to read; nothing was added to the constitution",
+                }))
+                .unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_attest(server: &EngineServer) -> ExitCode {
     let mut raw = String::new();
     if let Err(error) = std::io::stdin().take(65_536).read_to_string(&mut raw) {
@@ -1057,6 +1108,9 @@ async fn main() -> ExitCode {
     if args.print_config || args.apply.is_some() || args.install.is_some() || args.doctor.is_some()
     {
         return run_install(&args);
+    }
+    if let (Some(dataset), Some(bias)) = (&args.learn, &args.bias) {
+        return run_learn(&args, &model, dataset, bias);
     }
     if args.observatory {
         return run_observatory(

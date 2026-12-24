@@ -21,6 +21,7 @@ mod hook;
 mod install;
 mod intent;
 mod knowledge;
+pub mod learned;
 mod matrix;
 pub mod names;
 pub mod observatory;

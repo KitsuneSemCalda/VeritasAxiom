@@ -27,6 +27,7 @@ veritas-classify = { path = "crates/veritas-classify", version = "0.1.5" }
 veritas-constitution = { path = "crates/veritas-constitution", version = "0.1.5" }
 veritas-infer = { path = "crates/veritas-infer", version = "0.1.5" }
 veritas-docs = { path = "crates/veritas-docs", version = "0.1.5" }
+veritas-learn = { path = "crates/veritas-learn", version = "0.1.5" }
 veritas-library = { path = "crates/veritas-library", version = "0.1.5" }
 veritas-knowledge = { path = "crates/veritas-knowledge", version = "0.1.5" }
 veritas-proof = { path = "crates/veritas-proof", version = "0.1.5" }

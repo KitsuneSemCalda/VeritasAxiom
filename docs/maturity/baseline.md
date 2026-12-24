@@ -81,6 +81,40 @@ Finding: the constitution costs milliseconds at start and about a millisecond pe
 optimization of `veritas-infer` is justified by the real workload. The synthetic chains only matter
 for a library that grows by orders of magnitude. The example refuses to time a call whose facts were
 rejected. Optimization stays closed until a measured workload asks for it.
+
+### Learner (`cargo run --release -p veritas-learn --example bench`)
+
+Median of 7 runs, same machine, 2026-12-23.
+
+Measuring one clause, `chosen(X) :- item(X).`, with one positive example per fact. `eval::read` asked
+`Model::query` about each example, which scans the predicate's whole table; it now asks the new
+`Model::holds`, which looks the tuple up.
+
+| Examples | Before | After |
+|---|---|---|
+| 1 000 | 20.9 ms | 3.6 ms |
+| 2 000 | 70.8 ms | 7.2 ms |
+| 4 000 | 272 ms | 17.4 ms |
+| 8 000 | 1.90 s | 39.6 ms |
+
+The cost went from about n^2 to proportional to the examples. The reviewer's figures for the same
+workload (17.7, 73.5 and 269 ms at 1 000, 2 000 and 4 000) match the "before" column.
+
+A whole search for `grandparent` over chains of four people (3 facts and 2 examples each), default
+limits, 1 262 candidates generated and evaluated:
+
+| Chains | Time | Candidates skipped | Exhausted |
+|---|---|---|---|
+| 10 | 0.54 s | 0 | no |
+| 50 | 5.3 s | 180 | yes |
+| 200 | 10.7 s | 672 | yes |
+
+The search time is not the example count any more. It is the candidates that join literals sharing
+no variable (a cartesian product): each runs into the 100 000-step budget, is skipped, and marks the
+search `exhausted`. That is reported, not hidden, but it is most of the time. Not done: requiring each
+body literal to share a variable with the head or an earlier literal, which would remove those
+candidates and also the rules that need an unconnected side condition. It changes what can be
+learned, so it waits for the operator's decision.
 `max_steps` now counts tuples examined, which are fewer: a program that exhausted the budget before can
 finish, the reverse cannot happen. The property `semi_naive_equals_naive` runs 400 cases and did **not**
 catch a deliberately wrong lookup at that size (it did at 30 000, `PROPTEST_CASES=30000`); the

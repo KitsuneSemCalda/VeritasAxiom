@@ -178,7 +178,7 @@ pub(crate) fn read(dataset: &Dataset, model: &Model) -> Result<Coverage, LearnEr
     let holds = |examples: &[crate::dataset::Example]| -> Result<Vec<bool>, LearnError> {
         examples
             .iter()
-            .map(|e| Ok(!model.query(e.atom().as_str())?.is_empty()))
+            .map(|e| Ok(model.holds(e.atom().as_str())?))
             .collect()
     };
     Ok(Coverage {

@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
-use veritas_infer::{InferError, Limits, Program, Value, parse_query_atom};
+use veritas_infer::{InferError, Limits, Program, TaskFact, Value, parse_query_atom};
 
 const ARITY: [usize; 3] = [1, 2, 2];
 const CONSTS: u8 = 4;
@@ -308,6 +308,46 @@ proptest! {
         let small = Limits { max_steps: steps };
         if parsed.solve_naive(small, &[]).is_ok() {
             prop_assert!(parsed.solve(small).is_ok(), "needed more steps than the naive loop under {steps}\n{}", render(&rules));
+        }
+    }
+
+    /// Per-task input facts take the same three evaluation paths to the same answers, through
+    /// recursion and negation over inputs, and under a small budget the fast paths fail only if
+    /// the naive one does.
+    #[test]
+    fn task_facts_agree_across_evaluators(
+        a in proptest::collection::btree_set(0u8..CONSTS, 0..5),
+        b in proptest::collection::btree_set((0u8..CONSTS, 0u8..CONSTS), 0..9),
+        steps in 0u64..400,
+    ) {
+        const POLICY: &str = "input(a, 1). input(b, 2).\n\
+            reach(X) :- a(X).\n\
+            reach(Y) :- reach(X), b(X, Y).\n\
+            dead(X) :- b(X, Y), not reach(Y).\n\
+            lone(X) :- a(X), not b(X, X).\n";
+        let program = Program::parse(POLICY).unwrap();
+        let mut task: Vec<TaskFact> = a
+            .iter()
+            .map(|x| TaskFact::parse(&format!("a(c{x})"), "t").unwrap())
+            .collect();
+        task.extend(b.iter().map(|(x, y)| TaskFact::parse(&format!("b(c{x}, c{y})"), "t").unwrap()));
+        let answers = |model: &veritas_infer::Model| -> Vec<String> {
+            let mut out = Vec::new();
+            for query in ["reach(A)", "dead(A)", "lone(A)"] {
+                let mut rows: Vec<String> =
+                    model.query(query).unwrap().iter().map(|row| format!("{query}{:?}", row["A"])).collect();
+                rows.sort();
+                out.extend(rows);
+            }
+            out
+        };
+        let big = Limits { max_steps: 5_000_000 };
+        let naive = answers(&program.solve_naive(big, &task).unwrap());
+        prop_assert_eq!(&answers(&program.solve_with(big, &task).unwrap()), &naive);
+        prop_assert_eq!(&answers(&program.solve_unplanned(big, &task).unwrap()), &naive);
+        let small = Limits { max_steps: steps };
+        if program.solve_naive(small, &task).is_ok() {
+            prop_assert!(program.solve_with(small, &task).is_ok(), "needed more steps than naive under {steps}");
         }
     }
 

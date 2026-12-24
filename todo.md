@@ -231,6 +231,9 @@ Every historical finding has a current disposition or an explicit reproduction b
   overlapping derivations, stratified negation, binding, arity and fixpoint termination. Check
   value, atom and rule round trips through parser and serializer. Compare complete answers
   on terminating runs and check exhaustion separately.
+  Progress: `props.rs::semi_naive_equals_naive` already covers recursion, negation and budgets over
+  generated programs; added `task_facts_agree_across_evaluators` (input facts, three evaluators,
+  budget monotonicity; passes at 400 cases, 1.95.0). Open: parser/serializer round trips, arity mismatch.
 - [ ] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure

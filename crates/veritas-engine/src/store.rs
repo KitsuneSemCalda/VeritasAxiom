@@ -97,6 +97,23 @@ struct Sealed {
 }
 
 /// What a line's hash covers: its position, the hash before it and its own content.
+/// Length of the bytes up to and including the last newline: what a writer finished.
+fn complete_prefix(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |end| end + 1)
+}
+
+/// Decode a finished prefix; invalid UTF-8 inside it is corruption, not a torn write.
+fn decode<'a>(bytes: &'a [u8], file: &Path) -> Result<&'a str, StoreError> {
+    std::str::from_utf8(bytes).map_err(|e| StoreError::Io {
+        what: "read",
+        path: file.to_owned(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+    })
+}
+
 fn seal_hash(seq: u64, prev: &str, line: &Line) -> Result<String, StoreError> {
     let body = serde_json::to_string(line)?;
     let mut hasher = Sha256::new();
@@ -182,24 +199,25 @@ impl Store {
         let mut store = Self::ephemeral(version);
         store.file = Some(file.clone());
         store._lock = Some(std::sync::Arc::new(lock));
-        let mut text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(io("read", &file)(e)),
         };
-        let whole = text.rfind('\n').map_or(0, |end| end + 1);
-        if whole < text.len() {
-            store.recovered_bytes = text.len() - whole;
-            text.truncate(whole);
+        // Cut in bytes: a write torn inside a multi-byte character is not valid UTF-8 yet.
+        let whole = complete_prefix(&bytes);
+        if whole < bytes.len() {
+            store.recovered_bytes = bytes.len() - whole;
             let cut = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&file)
                 .and_then(|f| f.set_len(whole as u64).and_then(|()| f.sync_all()));
             cut.map_err(io("drop the unfinished last line of", &file))?;
         }
-        let sealed = store.load(model, &text)?;
+        let text = decode(&bytes[..whole], &file)?;
+        let sealed = store.load(model, text)?;
         if !sealed && !text.is_empty() {
-            store.rewrite_sealed(&text)?;
+            store.rewrite_sealed(text)?;
         }
         Ok(store)
     }
@@ -218,9 +236,9 @@ impl Store {
         dir: &Path,
     ) -> Result<Self, StoreError> {
         let file = dir.join("epistemic.jsonl");
-        let text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let bytes = match std::fs::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(source) => {
                 return Err(StoreError::Io {
                     what: "read",
@@ -229,7 +247,7 @@ impl Store {
                 });
             }
         };
-        let complete = text.rfind('\n').map_or("", |end| &text[..=end]);
+        let complete = decode(&bytes[..complete_prefix(&bytes)], &file)?;
         let mut store = Self::ephemeral(version);
         store.load(model, complete)?;
         Ok(store)

@@ -256,7 +256,9 @@ Report differential mismatches, surviving mutations and unchecked assumptions.
 
 ## P1. Ledger recovery
 
-- [ ] **2. Recover an interrupted UTF-8 append to the epistemic ledger.**
+- [x] **2. Recover an interrupted UTF-8 append to the epistemic ledger.**
+  Done: `store.rs` cuts in bytes (`complete_prefix`, `decode`); tests in `store_tests.rs` cover every cut
+  of the last record, viewer parity and invalid UTF-8 in a complete record.
   Both readers in [store.rs](crates/veritas-engine/src/store.rs) decode the
   entire file before finding the last newline. A write cut between the bytes
   of `ç` in `ação` prevented startup. Locate the complete prefix in bytes,

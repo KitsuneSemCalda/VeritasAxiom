@@ -258,3 +258,63 @@ fn a_failure_says_what_kind_it_is() {
     );
     assert!(std::error::Error::source(&error).is_some());
 }
+
+/// Todo item 2: a write cut between the bytes of `ç` is not valid UTF-8 yet, and used to stop
+/// the start. Every cut in the last record is a torn tail: the writer drops it and says how
+/// much, the read-only reader sees the same prefix and leaves the file alone.
+#[test]
+fn a_cut_inside_a_multibyte_character_is_a_torn_tail_at_every_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(&model(), "v1".parse().unwrap(), dir.path()).unwrap();
+    declare(&mut s, "a", "claim");
+    declare(&mut s, "ação", "claim");
+    drop(s);
+    let file = dir.path().join("epistemic.jsonl");
+    let full = std::fs::read(&file).unwrap();
+    let start = full[..full.len() - 1]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .unwrap()
+        + 1;
+    let before = &full[..start];
+    let cedilla = start + String::from_utf8_lossy(&full[start..]).find('ç').unwrap();
+    assert!(cedilla < full.len());
+    for cut in start..full.len() {
+        let torn = &full[..cut];
+        std::fs::write(&file, torn).unwrap();
+        // The viewer reads the same prefix and changes nothing.
+        let viewer = Store::open_read_only(&model(), "v1".parse().unwrap(), dir.path()).unwrap();
+        assert_eq!(viewer.graph.kind_of("ação"), None, "cut {cut}");
+        assert_eq!(viewer.graph.kind_of("a"), Some("claim"), "cut {cut}");
+        assert_eq!(std::fs::read(&file).unwrap(), torn, "viewer wrote at {cut}");
+        // The writer drops the fragment, reports it, and keeps appending.
+        let mut w = reopen(dir.path()).unwrap_or_else(|e| panic!("cut {cut}: {e}"));
+        assert_eq!(w.recovered_bytes, cut - start, "cut {cut}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "cut {cut}");
+        declare(&mut w, "ação", "claim");
+        drop(w);
+        let again = reopen(dir.path()).unwrap();
+        assert_eq!(again.recovered_bytes, 0);
+        assert_eq!(again.graph.kind_of("ação"), Some("claim"));
+    }
+    assert!(cedilla > start);
+}
+
+/// Invalid UTF-8 in a record that was completed (it ends in a newline) is damage, for both readers.
+#[test]
+fn invalid_utf8_in_a_completed_record_is_refused_by_both_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = built(dir.path());
+    let file = dir.path().join("epistemic.jsonl");
+    let mut bytes = text.into_bytes();
+    let at = bytes.iter().position(|&b| b == b'a').unwrap();
+    bytes[at] = 0xff;
+    std::fs::write(&file, &bytes).unwrap();
+    assert!(reopen(dir.path()).is_err());
+    assert!(Store::open_read_only(&model(), "v1".parse().unwrap(), dir.path()).is_err());
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        bytes,
+        "refusal must not repair"
+    );
+}

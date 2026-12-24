@@ -3,6 +3,24 @@
 What was measured, with the command that measures it, and what is still unknown. Nothing here is a
 maturity grade: each line is a result or a gap.
 
+## Reconciliation (2026-12-24)
+
+The sections below keep their dates. Some of what they say has since changed, and is listed here
+instead of rewritten:
+
+- `decide` results are now persisted (`crates/veritas-engine/src/decisions.rs`; the Observatory
+  shows them) and capability discovery exists (`capability.rs`, `docs/design/capability-discovery.md`),
+  so "Open" item 1 and the sentence under *Repository state* that says neither exists are out of date.
+- A tenth crate, `veritas-learn`, exists, with `veritas-engine --learn`, `--promote-learned` and a
+  read-only `learn` operation. Its measurements are in *Learner* and *Learning with recursion*
+  below; its boundaries are LR-1 to LR-6 in `docs/security-boundaries.md`. It is **implemented and
+  tested**; it is **not demonstrated** on real data: only synthetic datasets (grandparent, ancestor,
+  chains) have been run.
+- Join planning in `veritas-infer` and connected clause ordering in the learner are in (see
+  *Join order*); coverage uses `Model::holds`.
+- The 21 surviving `veritas-infer` mutants, the Codex exit status and the unmeasured crates in
+  "Open" were not rechecked in this pass.
+
 ## Repository state
 
 - Branch `feat/shared-evidence`, one commit ahead of `origin/feat/shared-evidence`

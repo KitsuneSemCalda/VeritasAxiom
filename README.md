@@ -4,9 +4,9 @@ A rule-driven system that decides and verifies deterministically: a constitution
 library served over MCP, a Datalog-style inference engine, a pure calculation engine, and a lexical
 classifier that routes skills and risk levels.
 
-Status: early, before 1.0 (latest release 0.1.5). Nine crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
+Status: early, before 1.0 (latest release 0.1.5). Ten crates exist: `veritas-docs` (confined atomic writes, tree validation, frontmatter parsing),
 `veritas-constitution` (manifest-verified loader) `veritas-knowledge` (stdio MCP server: constitution and library), `veritas-library` (searchable knowledge entries with quarantined agent writes), `veritas-infer` (Datalog engine with per-task facts and proof graphs) `veritas-proof` (independent proof checker) `veritas-calc` (exact decimals, money, dates, rationals and timebases, fixed-width integers), `veritas-classify` (keyword skill and risk
-routing) and `veritas-engine` (stdio MCP server: `decide`, inference, `route` and `calc`).
+routing), `veritas-learn` (offline search for Datalog rules from labeled examples, no IO; its output is only ever a candidate) and `veritas-engine` (stdio MCP server: `decide`, inference, `route`, `calc` and `knowledge`, plus the operator's CLI modes).
 
 ```bash
 veritas-knowledge --constitution <dir> --manifest <file> [--library <dir> [--author <name>]]
@@ -20,6 +20,26 @@ and `library_write`. `veritas-knowledge` is the same constitution and library to
 The manifest (`sha256sum` format) must live where the agent cannot write it. The committed
 `.mcp.json` registers `veritas-engine` for Claude Code and reads the two paths from `VERITAS_CONSTITUTION`
 and `VERITAS_MANIFEST` (build first with `cargo build -p veritas-engine`). See [`docs/design/architecture.md`](docs/design/architecture.md).
+
+## Learned rules (candidates only)
+
+`veritas-learn` looks for rules that explain examples. It evaluates every candidate with
+`veritas-infer` (evaluation) and chooses clauses by sequential covering, with bounded recursion
+(search); the same inputs give the same report. Nothing it finds is in force:
+
+```bash
+veritas-engine ... --learn dataset.json --bias bias.json   # writes <state>/learned/<id>.json
+veritas-engine ... --promote-learned <id>                  # writes <state>/proposals/<id>.md and .patch
+```
+
+A report's id is the SHA-256 of its text, and the Observatory lists reports read-only. A proposal
+is a `veritas` block and a patch you may apply yourself, then regenerate the manifest; the engine
+applies nothing and does not touch `constitution/`. Agents have a read-only `learn` operation on
+the `knowledge` tool with inline examples and a fixed budget; it stores nothing. Design and limits:
+[`docs/design/learn.md`](docs/design/learn.md); boundaries LR-1 to LR-6 in
+[`docs/security-boundaries.md`](docs/security-boundaries.md). Not built yet: exporting datasets
+from the decisions record and ledger, and any measurement of whether learned rules generalize on
+real projects.
 
 ## Reference constitution
 

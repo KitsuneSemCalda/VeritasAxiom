@@ -311,3 +311,16 @@ Both grow linearly: `Store::change` clones the whole store per transaction. At t
 produces (hundreds of records) the cost is under a millisecond, so no checkpoint or SQLite is
 justified by this measurement; revisit if a file passes about 20,000 entities. Limits: one run, one
 machine, only `declare` changes, tmpfs-or-disk effects of `sync_data` not separated.
+
+## Workspace verification (2026-12-24, 57a3e32e1)
+
+Linux (omarchy), Rust 1.95.0 via `mise x rust@1.95.0`, clean work tree:
+
+- `cargo fmt --all -- --check`: pass.
+- `cargo clippy --workspace --all-targets -- -D warnings`: pass.
+- `cargo test --workspace --no-fail-fast`: 1,073 passed, 0 failed, 1 ignored (the cost measurement in
+  `store_tests.rs`, run by hand). The 1,000 of `071edf91b` grew by the tests of todo items 1 and 2.
+
+Not run here: macOS and Windows, `VERITAS_REQUIRE_TOOLS=1`, cargo-deny, the secret scan and the fuzz
+targets (CI covers them; none was observed for this revision).
+

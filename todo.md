@@ -118,7 +118,9 @@ privileges implicitly. Assign each effect and decision to an explicit owner.
 | `veritas-docs` | Confined document access and tree validation |
 | `veritas-engine` | Coordinate use cases, effects and enforcement under the loaded policy |
 
-- [ ] Run the [verification commands](#verification-and-final-report) before changing behavior.
+- [x] Run the [verification commands](#verification-and-final-report) before changing behavior.
+  Result at `57a3e32e1` in `docs/maturity/baseline.md` (1,073 passed, 0 failed, 1 ignored). Release latency,
+  memory and budget captures are not part of this record.
   Reproduce historical cases on isolated fixtures. Record commit, dirty paths, OS, toolchain,
   client versions, commands, pass/fail/skip counts and limitations. Capture release latency,
   peak memory, input sizes and budgets for decisions, inference, persistence and learning.

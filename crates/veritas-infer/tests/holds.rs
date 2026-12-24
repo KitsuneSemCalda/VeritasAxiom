@@ -31,6 +31,24 @@ fn an_unknown_predicate_or_a_wrong_arity_does_not_hold() {
 }
 
 #[test]
+fn a_query_on_an_unknown_predicate_or_arity_is_empty_and_knows_tells_them_apart() {
+    let m = model("edge(a, b). reach(X) :- edge(X, _), edge(_, X).");
+    assert!(m.query("nothing(X)").unwrap().is_empty());
+    assert!(m.query("edge(X)").unwrap().is_empty());
+    assert!(m.query("edge(X, Y, Z)").unwrap().is_empty());
+    assert!(
+        m.query("reach(X)").unwrap().is_empty(),
+        "declared, no facts"
+    );
+    assert!(!m.knows("nothing"));
+    assert!(
+        m.knows("reach"),
+        "a derived predicate with no facts is still known"
+    );
+    assert!(m.knows("edge"));
+}
+
+#[test]
 fn only_a_single_ground_atom_is_a_question() {
     let m = model("edge(a, b).");
     for bad in [

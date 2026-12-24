@@ -238,7 +238,11 @@ Every historical finding has a current disposition or an explicit reproduction b
   such a string did not parse back. Fixed in the parser (accepts those escapes; `Display` and so
   justification identities unchanged); tests `a_rendered_string_with_control_characters_parses_back`
   (seen to fail without the fix) and `rendered_rules_parse_back_to_the_same_rules`. Workspace at this
-  change: 1,076 passed, 0 failed. Open: arity mismatch, atom-level round trips.
+  change: 1,076 passed, 0 failed. Arity: parse (`one_predicate_cannot_have_two_arities`), task facts and
+  `holds` were covered; added `a_query_on_an_unknown_predicate_or_arity_is_empty_and_knows_tells_them_apart`
+  and documented that `query` returns an empty answer there. Checked `derive.rs::absences_hold_in`
+  (reads an empty query as an absence): refuted as a fail-open, since an `absent` literal comes from
+  the same parsed program, whose arities are validated. Open: atom-level round trips.
 - [ ] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure

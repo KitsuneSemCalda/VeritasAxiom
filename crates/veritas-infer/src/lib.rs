@@ -861,6 +861,10 @@ impl Model {
 
     /// Every binding of the variables in `query` (an atom such as `ancestor(alice, X)`).
     ///
+    /// An unknown predicate and a wrong arity give an empty answer, the same as a predicate with
+    /// no matching facts: use [`Model::knows`] to tell them apart, and never read the empty answer
+    /// as a negative fact about a predicate the program does not declare.
+    ///
     /// # Errors
     /// [`InferError::Syntax`] when `query` is not a single atom.
     pub fn query(&self, query: &str) -> Result<Vec<BTreeMap<String, Value>>, InferError> {

@@ -237,6 +237,29 @@ fn a_member_only_run_leaves_the_check_pending_until_the_workspace_runs() {
     assert!(!blocked(&decide(&mut at_root, json!({}))));
 }
 
+/// `default-members` narrows a bare `cargo test` at a virtual root, so it is a partial run there
+/// too; the explicit workspace flag still clears the check, across a restart.
+#[test]
+fn default_members_make_a_bare_run_at_the_root_partial() {
+    let site = site();
+    let (_keep, root, _member) = workspace();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\", \"b\"]\ndefault-members = [\"a\"]\n",
+    )
+    .unwrap();
+    git(&root, &["commit", "-qam", "narrow"]);
+    let mut server = site.server(&root, Some("s1"));
+    site.ran("s1", &root, "cargo test");
+    assert!(blocked(&decide(&mut server, json!({}))));
+    assert!(site.pre("s1", &root, "git push origin x").is_some());
+    drop(server);
+    let mut restarted = site.server(&root, Some("s1"));
+    assert!(blocked(&decide(&mut restarted, json!({}))));
+    site.ran("s1", &root, "cargo test --workspace");
+    assert!(!blocked(&decide(&mut restarted, json!({}))));
+}
+
 #[test]
 fn an_edit_the_hooks_never_saw_makes_the_run_stale() {
     let site = site();

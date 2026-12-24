@@ -153,6 +153,62 @@ fn the_agents_word_never_verifies() {
         .unwrap();
 }
 
+/// A learned rule recorded as `learned:<id>` carries an origin the constitution does not trust:
+/// `agent_declared`. However it is named, it stays short of `verified`; only an observed, computed,
+/// independent or human origin gets there. A made-up origin such as `learned` is not a weaker
+/// origin but no origin: the ledger refuses it before any step.
+#[test]
+fn a_learned_rule_never_reaches_verified_on_its_own() {
+    let (model, version) = load();
+    let mut ledger = Ledger::new();
+    let id = "learned:".to_owned() + &"ab".repeat(32);
+    assert!(!model.holds("trusted_origin(agent_declared)").unwrap());
+    for to in ["unverified", "supported"] {
+        ledger
+            .apply(
+                &model,
+                &version,
+                step(&id, "verification", to, "agent_declared", &["e"]),
+            )
+            .unwrap();
+    }
+    for origin in ["agent_declared", "unknown"] {
+        let refused = ledger.apply(
+            &model,
+            &version,
+            step(&id, "verification", "verified", origin, &["e"]),
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Missing(ref w)) if w.contains("trusted origin")),
+            "{origin}: {refused:?}"
+        );
+    }
+    for invented in ["learned", "learner", "Observed", "observed "] {
+        let refused = ledger.apply(
+            &model,
+            &version,
+            step(&id, "verification", "verified", invented, &["e"]),
+        );
+        assert!(
+            matches!(refused, Err(Refusal::Unknown(_))),
+            "{invented}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        ledger.state(&model, &id, "verification").as_deref(),
+        Some("supported")
+    );
+    // The control: an origin the constitution trusts does get there, so the refusals above come
+    // from the origin and not from something else about this entity.
+    ledger
+        .apply(
+            &model,
+            &version,
+            step(&id, "verification", "verified", "computed", &["e"]),
+        )
+        .unwrap();
+}
+
 #[test]
 fn a_step_that_rests_on_evidence_names_it() {
     let (model, version) = load();

@@ -1,6 +1,6 @@
 //! Timing of candidate evaluation and of a whole search.
 //!
-//! `cargo run --release -p veritas-learn --example bench`
+//! `cargo run --release -p veritas-learn --example bench_learn`
 //!
 //! Median of a few runs with `std::time`; numbers depend on the machine, so compare runs on the
 //! same one. The first table is how the cost of measuring one clause grows with the number of

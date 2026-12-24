@@ -446,8 +446,9 @@ impl Program {
     ///
     /// Work is bounded by `limits.max_steps` candidate tuples. Evaluation is semi-naive: after a
     /// stratum's first pass, only derivations that use a fact the previous pass produced are
-    /// searched. Joins still scan whole tables (there are no indexes), so a long recursive chain
-    /// costs about its length times the size of the table it joins.
+    /// searched. A join looks tuples up by a known first argument (the tables are sorted); a literal
+    /// whose bound argument is any other column still scans the whole table, so a long recursive
+    /// chain can cost about its length times the size of the table it joins.
     ///
     /// # Errors
     /// [`InferError::BudgetExceeded`].

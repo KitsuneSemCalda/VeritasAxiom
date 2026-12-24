@@ -562,3 +562,124 @@ fn only_a_check_named_like_one_becomes_an_observed_entity_name() {
     assert_eq!(names, ["obs:tests_passed:untracked"]);
     assert!(observed_entities(&json!({"shared": false}), None).is_empty());
 }
+
+/// A directory tree built from `(path, contents)` pairs.
+fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let full = dir.path().join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    dir
+}
+
+const PACKAGE: &str = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n";
+const VIRTUAL: &str = "[workspace]\nmembers = [\"a\", \"b\"]\n";
+
+#[test]
+fn a_bare_cargo_test_is_the_whole_suite_only_where_cargo_would_run_every_crate() {
+    let everything = |dir: &Path, rel: &str| cargo_runs_everything(Some(&dir.join(rel)));
+    // A package with no workspace above it is the whole project.
+    let alone = tree_of(&[("Cargo.toml", PACKAGE), ("src/lib.rs", "")]);
+    assert!(everything(alone.path(), ""));
+    assert!(everything(alone.path(), "src"));
+    // The root of a virtual workspace tests every member; so does a directory under it.
+    let root = tree_of(&[
+        ("Cargo.toml", VIRTUAL),
+        ("a/Cargo.toml", PACKAGE),
+        ("b/Cargo.toml", PACKAGE),
+        ("docs/readme.md", ""),
+    ]);
+    assert!(everything(root.path(), ""));
+    assert!(everything(root.path(), "docs"));
+    // A member tests itself only, wherever in it the command ran.
+    assert!(!everything(root.path(), "a"));
+    assert!(!everything(root.path(), "a/src"));
+    // A root package that also declares members tests the root package only.
+    let rooted = tree_of(&[
+        (
+            "Cargo.toml",
+            &format!("{PACKAGE}\n[workspace]\nmembers = [\"a\"]\n"),
+        ),
+        ("a/Cargo.toml", PACKAGE),
+    ]);
+    assert!(!everything(rooted.path(), ""));
+    // `default-members` narrows a virtual root.
+    let narrowed = tree_of(&[
+        (
+            "Cargo.toml",
+            &format!("{VIRTUAL}default-members = [\"a\"]\n"),
+        ),
+        ("a/Cargo.toml", PACKAGE),
+    ]);
+    assert!(!everything(narrowed.path(), ""));
+}
+
+#[test]
+fn what_the_scan_cannot_be_sure_of_is_partial() {
+    let empty = tree_of(&[("src/lib.rs", "")]);
+    assert!(!cargo_runs_everything(Some(empty.path())), "no manifest");
+    assert!(!cargo_runs_everything(None), "no directory");
+    let big = tree_of(&[(
+        "Cargo.toml",
+        &format!("{PACKAGE}# {}\n", "x".repeat(70_000)),
+    )]);
+    assert!(
+        !cargo_runs_everything(Some(big.path())),
+        "oversized manifest"
+    );
+    // A header in a comment is not a header: this stays a package, not a virtual workspace.
+    let commented = tree_of(&[("Cargo.toml", &format!("{PACKAGE}# [workspace]\n"))]);
+    assert!(cargo_runs_everything(Some(commented.path())));
+    let sneaky = tree_of(&[("Cargo.toml", "# [package]\n[workspace]\nmembers = []\n")]);
+    assert!(cargo_runs_everything(Some(sneaky.path())), "virtual root");
+    // A manifest above that cannot be read is not assumed to be harmless.
+    let unreadable = tree_of(&[("Cargo.toml", "\u{0}"), ("a/Cargo.toml", PACKAGE)]);
+    assert!(!cargo_runs_everything(Some(&unreadable.path().join("a"))));
+}
+
+#[test]
+fn the_flags_and_the_place_decide_together() {
+    let root = tree_of(&[
+        ("Cargo.toml", VIRTUAL),
+        ("a/Cargo.toml", PACKAGE),
+        ("b/Cargo.toml", PACKAGE),
+    ]);
+    let (here, member) = (root.path(), root.path().join("a"));
+    // `--workspace` is the whole suite from anywhere.
+    assert!(runs_whole_suite_in(
+        "cargo test",
+        &["--workspace"],
+        Some(&member)
+    ));
+    assert!(runs_whole_suite_in(
+        "cargo test",
+        &["--all", "--no-fail-fast"],
+        Some(&member)
+    ));
+    // Narrowing words stay narrowing, even at the root.
+    for narrowed in [
+        vec!["-p", "a"],
+        vec!["--workspace", "--exclude", "b"],
+        vec!["--manifest-path", "a/Cargo.toml"],
+        vec!["--lib"],
+    ] {
+        assert!(
+            !runs_whole_suite_in("cargo test", &narrowed, Some(here)),
+            "{narrowed:?}"
+        );
+    }
+    // A bare `cargo test` depends on where it ran.
+    assert!(runs_whole_suite_in("cargo test", &[], Some(here)));
+    assert!(runs_whole_suite_in(
+        "cargo test",
+        &["--release"],
+        Some(here)
+    ));
+    assert!(!runs_whole_suite_in("cargo test", &[], Some(&member)));
+    assert!(!runs_whole_suite_in("cargo test", &[], None));
+    // Other runners are decided by their words alone.
+    assert!(runs_whole_suite_in("go test", &["./..."], None));
+    assert!(!runs_whole_suite_in("pytest", &["tests/test_one.py"], None));
+}

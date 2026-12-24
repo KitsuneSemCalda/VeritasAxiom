@@ -47,7 +47,11 @@ never read.
 A test run is evidence only while all of this holds (`evidence.rs`, `session_view`):
 
 1. It ran the whole suite. `cargo test -p x`, a test name, `--lib`, `--test x` or a path is
-   recorded as `partial` and satisfies nothing owed (`runs_whole_suite`). A command that
+   recorded as `partial` and satisfies nothing owed (`runs_whole_suite`). So is a bare
+   `cargo test` run in a workspace member, in a root package that declares members, or in a
+   directory whose `Cargo.toml` this scan cannot read: it ran one package. Only the root of a
+   virtual workspace (no `default-members`) or a package with no workspace above it runs
+   everything without a flag (`cargo_runs_everything`, `evidence.rs`). A command that
    succeeded proves that command, not the suite.
 2. It ran in this directory, under this version of the constitution, less than 12 hours ago.
 3. No edit tool call has been seen since (the earlier rule).

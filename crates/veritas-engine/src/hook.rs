@@ -19,7 +19,9 @@ use veritas_infer::{Model, TaskFact, Value};
 
 use crate::decide::{DecideInput, decide};
 use crate::evidence::tree_fingerprint;
-use crate::evidence::{Here, append, now, observe, read_records, runs_whole_suite, session_view};
+use crate::evidence::{
+    Here, append, now, observe, read_records, runs_whole_suite_in, session_view,
+};
 use crate::shell::{Simple, split, split_literal};
 
 /// Longest payload read from stdin.
@@ -700,7 +702,11 @@ impl<'a> Hook<'a> {
 
     /// The evidence kind a successful Bash command proves, when it was one plain test run, and
     /// whether it ran the whole suite.
-    pub(crate) fn observed_evidence(&self, command: &str) -> Option<(String, String, bool)> {
+    pub(crate) fn observed_evidence(
+        &self,
+        command: &str,
+        cwd: Option<&Path>,
+    ) -> Option<(String, String, bool)> {
         let [simple] = split(command).ok()?.try_into().ok()?;
         if !simple.writes.is_empty() || !simple.reads.is_empty() {
             return None;
@@ -716,11 +722,8 @@ impl<'a> Hook<'a> {
             return None;
         }
         let after = &words[key.split(' ').count()..];
-        Some((
-            self.lists.evidence[&key].clone(),
-            key,
-            runs_whole_suite(after),
-        ))
+        let whole = runs_whole_suite_in(&key, after, cwd);
+        Some((self.lists.evidence[&key].clone(), key, whole))
     }
 }
 
@@ -1091,7 +1094,10 @@ impl Hook<'_> {
         if payload.get("tool_name").and_then(Json::as_str) == Some("Bash")
             && run_is_known_to_have_succeeded(&payload["tool_response"])
             && let Some(command) = payload["tool_input"]["command"].as_str()
-            && let Some((kind, shown, whole)) = self.observed_evidence(command)
+            && let Some((kind, shown, whole)) = self.observed_evidence(
+                command,
+                payload.get("cwd").and_then(Json::as_str).map(Path::new),
+            )
         {
             let cwd = payload.get("cwd").and_then(Json::as_str);
             Self::record(

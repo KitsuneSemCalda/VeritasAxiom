@@ -29,6 +29,12 @@ impl Rig {
         std::fs::write(&manifest, generate_manifest(&constitution()).unwrap()).unwrap();
         let cwd = dir.path().join("project");
         std::fs::create_dir_all(&cwd).unwrap();
+        // A Rust project of one package, so a bare `cargo test` here is the whole suite.
+        std::fs::write(
+            cwd.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n",
+        )
+        .unwrap();
         Self {
             manifest,
             state: dir.path().join("state"),
@@ -752,6 +758,11 @@ fn an_agent_running_the_attest_command_is_asked_about() {
 fn tests_run_in_another_directory_are_not_evidence_here() {
     let rig = Rig::new();
     let other = tempfile::tempdir().unwrap();
+    std::fs::write(
+        other.path().join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
     let run = |event: &str, cwd: &std::path::Path, tool_input: Value| {
         rig.run(
             event,

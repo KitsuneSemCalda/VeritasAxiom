@@ -60,6 +60,85 @@ pub(crate) fn runs_whole_suite(after_command: &[&str]) -> bool {
     after_command.iter().all(|word| WHOLE_SUITE.contains(word))
 }
 
+/// Largest `Cargo.toml` read to decide what `cargo test` selects.
+const MANIFEST_BYTES: u64 = 64 * 1024;
+
+/// What a manifest says about itself, from its table headers. This is a scan of lines, not a TOML
+/// parser, and it only ever errs toward "narrower": see [`cargo_runs_everything`].
+#[derive(Default)]
+struct Manifest {
+    workspace: bool,
+    package: bool,
+    default_members: bool,
+}
+
+fn read_manifest(dir: &Path) -> Option<Manifest> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    std::fs::File::open(dir.join("Cargo.toml"))
+        .ok()?
+        .take(MANIFEST_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MANIFEST_BYTES {
+        return None;
+    }
+    let mut manifest = Manifest::default();
+    for line in text.lines().map(str::trim) {
+        match line {
+            "[workspace]" => manifest.workspace = true,
+            "[package]" | "[project]" => manifest.package = true,
+            _ if line.starts_with("default-members") => manifest.default_members = true,
+            _ => {}
+        }
+    }
+    // Every manifest cargo accepts has one of the two headers. Neither means this scan does not
+    // understand the file, and a file it does not understand is not evidence of "no workspace".
+    (manifest.workspace || manifest.package).then_some(manifest)
+}
+
+/// Whether a `cargo test` with no package or workspace flag, run in `cwd`, tests every crate.
+///
+/// Cargo uses the nearest `Cargo.toml` upward from `cwd`. At the root of a virtual workspace
+/// (`[workspace]` and no `[package]`) with no `default-members` it tests every member. In a
+/// package it tests that package only, so a member of a workspace, or a root package that also
+/// declares members, is partial; only a package with no workspace above it is the whole project.
+/// Anything this scan cannot be sure of (no manifest, an unreadable or oversized one, no `cwd`) is
+/// partial: the check stays pending rather than being cleared by a run that may have been narrower.
+pub(crate) fn cargo_runs_everything(cwd: Option<&Path>) -> bool {
+    let Some(start) = cwd else { return false };
+    let mut here = Some(start);
+    while let Some(dir) = here {
+        if dir.join("Cargo.toml").exists() {
+            let Some(found) = read_manifest(dir) else {
+                return false;
+            };
+            if found.workspace {
+                return !found.package && !found.default_members;
+            }
+            // A package: it is the whole project only if no workspace sits above it.
+            return found.package
+                && !dir.ancestors().skip(1).any(|up| {
+                    up.join("Cargo.toml").exists() && read_manifest(up).is_none_or(|m| m.workspace)
+                });
+        }
+        here = dir.parent();
+    }
+    false
+}
+
+/// Whether a recognized test command, run in `cwd`, ran the whole suite. For `cargo test` the words
+/// are not enough: without `--workspace` what it runs depends on where it ran.
+pub(crate) fn runs_whole_suite_in(key: &str, after: &[&str], cwd: Option<&Path>) -> bool {
+    if !runs_whole_suite(after) {
+        return false;
+    }
+    if key != "cargo test" || after.iter().any(|w| matches!(*w, "--workspace" | "--all")) {
+        return true;
+    }
+    cargo_runs_everything(cwd)
+}
+
 // ---- the session file ------------------------------------------------------------------------
 
 /// Whether `session` can be a file name here: plain characters, bounded.

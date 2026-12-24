@@ -59,6 +59,12 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     let root = dir.path().canonicalize().unwrap();
     git(&root, &["init", "-q"]);
     std::fs::write(root.join("lib.rs"), "fn a() {}").unwrap();
+    // A Rust project of one package, so a bare `cargo test` here is the whole suite.
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n",
+    )
+    .unwrap();
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-qm", "one"]);
     (dir, root)
@@ -175,6 +181,60 @@ fn a_test_run_the_hook_saw_satisfies_the_precondition_for_decide_over_mcp() {
     );
     // The hook and the server agree: the same push goes through the hook too.
     assert!(site.pre("s1", &project, "git push origin x").is_none());
+}
+
+/// A virtual workspace with two members, in a git work tree.
+fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    git(&root, &["init", "-q"]);
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"a\", \"b\"]\n",
+    )
+    .unwrap();
+    for member in ["a", "b"] {
+        std::fs::create_dir_all(root.join(member)).unwrap();
+        std::fs::write(
+            root.join(member).join("Cargo.toml"),
+            format!("[package]\nname = \"{member}\"\nversion = \"0.0.0\"\n"),
+        )
+        .unwrap();
+    }
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "one"]);
+    let member = root.join("a");
+    (dir, root, member)
+}
+
+/// The finding behind todo item 1: `cargo test` inside a member ran that package, and the hook
+/// recorded a whole run, so `decide` stopped asking for the suite.
+#[test]
+fn a_member_only_run_leaves_the_check_pending_until_the_workspace_runs() {
+    let site = site();
+    let (_keep, root, member) = workspace();
+    let mut server = site.server(&member, Some("s1"));
+    site.ran("s1", &member, "cargo test");
+    let partial = decide(&mut server, json!({}));
+    assert!(
+        blocked(&partial),
+        "a package run cleared the workspace check: {partial}"
+    );
+    assert!(site.pre("s1", &member, "git push origin x").is_some());
+    // The same, after a restart: the record is the same file.
+    drop(server);
+    let mut restarted = site.server(&member, Some("s1"));
+    assert!(blocked(&decide(&mut restarted, json!({}))));
+    // The workspace run, from the same directory, clears it.
+    site.ran("s1", &member, "cargo test --workspace");
+    let whole = decide(&mut restarted, json!({}));
+    assert!(!blocked(&whole), "{whole}");
+    assert!(site.pre("s1", &member, "git push origin x").is_none());
+    // And a bare `cargo test` at the virtual root is the whole suite too.
+    let mut at_root = site.server(&root, Some("s2"));
+    assert!(blocked(&decide(&mut at_root, json!({}))));
+    site.ran("s2", &root, "cargo test");
+    assert!(!blocked(&decide(&mut at_root, json!({}))));
 }
 
 #[test]

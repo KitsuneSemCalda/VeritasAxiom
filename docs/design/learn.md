@@ -84,10 +84,8 @@ Bias {
   shared variables. Within one dataset an unconnected literal has the same value for every example, so
   leaving such clauses out cannot change what fits the examples (a property test checks it); it can
   matter when the rule is applied to other data, which is why it can be turned off.
-- `recursion` is a bias flag, default false. Decision 1 puts it in v1, so a body may use the target
-  predicate. Recursive candidates must stratify, are evaluated under the same step budget, and
-  coverage of a recursive clause is always measured on the whole program (the clause plus the
-  rest of the hypothesis), never alone.
+- `recursion` is a bias flag, default false. Decision 1 puts it in v1: a clause may use the target
+  predicate in its body. See [Recursion](#recursion).
 
 ### Hypothesis and report
 
@@ -129,6 +127,27 @@ call that costs about a millisecond for the reference constitution (`docs/maturi
 parsing text per candidate is accepted first. A `Program` built from rule values would avoid the
 parse; add it only if a benchmark of the learner asks for it, and keep the parse-based path as the
 differential reference.
+
+### Recursion
+
+Implemented as "base first, then recursive":
+
+1. The non-recursive search runs as above.
+2. With `recursion` on, candidates with exactly one literal of the target in the body (positive,
+   never the head restated) are generated in the same canonical order. A recursive clause derives
+   nothing alone, so each is measured together with the clauses already accepted, on the whole
+   program, under the same step budget.
+3. It is accepted when it adds at least `min_support` positives and the hypothesis then derives no
+   more than `max_false_positives` negatives; the one adding most wins, up to four recursive clauses.
+4. Redundant clauses are dropped (a base clause that the recursive one makes unnecessary, such as
+   `parent, parent` beside `parent` and a recursive `ancestor`), and what each remaining clause
+   adds to the ones before it is recounted.
+
+Because the target is never negated, the program stays stratified, and because removing a clause
+can only remove derived facts, pruning cannot add a false positive. The recursion is bounded by the
+step budget like everything else; a candidate that does not finish is skipped and the search says
+`exhausted`. Not done: pairs of base and recursive clauses searched jointly (the second option
+offered), so a base clause that only a recursive one makes useful is not found.
 
 **Holdout split.** Deterministic: an example goes to holdout when the SHA-256 of its `id` and a
 split label, taken modulo `k`, is zero. No randomness, stable under reordering, and an example cannot

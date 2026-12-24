@@ -16,6 +16,8 @@ pub const MAX_ARITY: usize = 4;
 pub const MAX_BODY_LITERALS: usize = 4;
 /// Most distinct variables in a clause.
 pub const MAX_VARS: usize = 6;
+/// Most recursive clauses one hypothesis may hold.
+pub const MAX_RECURSIVE_CLAUSES: usize = 4;
 /// Hard ceiling on candidates generated, whatever a caller asks.
 pub const CANDIDATES_CEILING: usize = 100_000;
 /// Hard ceiling on candidates evaluated, whatever a caller asks.
@@ -46,7 +48,9 @@ pub struct Bias {
     pub max_vars: usize,
     /// Whether a body literal may be `not p(...)`.
     pub negation: bool,
-    /// Whether a body may use the target predicate itself. Not supported yet.
+    /// Whether a clause may use the target predicate in its body, once and never negated. A
+    /// recursive clause is chosen after the non-recursive ones and measured together with them, on
+    /// the whole program. At most [`MAX_RECURSIVE_CLAUSES`] are added.
     pub recursion: bool,
     /// Whether every body literal must be connected to the head through shared variables.
     /// Default true. Within one dataset a literal with no variable in common with the rest has the
@@ -54,10 +58,12 @@ pub struct Bias {
     /// such candidates out loses nothing on the examples and avoids their cartesian products. Turn
     /// it off only to search the whole space.
     pub linked: bool,
-    /// Most negative examples one accepted clause may derive. Default 0.
+    /// Most negative examples one accepted clause may derive; with recursion, the most the whole
+    /// hypothesis may derive. Default 0.
     pub max_false_positives: usize,
     /// Fewest positive examples one accepted clause must derive; a rule that fits one example is
-    /// memorization. Default 2.
+    /// memorization. For a recursive clause, the fewest it must add to what the hypothesis already
+    /// derived. Default 2.
     pub min_support: usize,
     /// One example in this many is held out of the search and only measured. 0 holds none out.
     /// Default 5.
@@ -98,9 +104,6 @@ impl Bias {
         let mut bias = self.clone();
         bias.body.sort();
         bias.body.dedup();
-        if bias.recursion {
-            return refuse("recursion is not supported yet");
-        }
         if bias.body.is_empty() || bias.body.len() > MAX_BODY_PREDICATES {
             return refuse("the body needs 1 to 16 predicates");
         }

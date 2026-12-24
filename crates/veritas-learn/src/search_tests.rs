@@ -186,7 +186,6 @@ fn a_bias_that_cannot_be_trusted_is_refused() {
         change(&mut b);
         cases.push((name, b));
     };
-    add("recursion", &|b| b.recursion = true);
     add("no body", &|b| b.body.clear());
     add("name with a space", &|b| b.body[0].pred = "par ent".into());
     add("name with a paren", &|b| b.body[0].pred = "p(a).q".into());
@@ -766,5 +765,298 @@ proptest! {
         prop_assert!(a.search.generated <= b.search.generated);
         prop_assert_eq!(a.train, b.train);
         prop_assert_eq!(a.holdout, b.holdout);
+    }
+}
+
+fn chain_ancestors(len: usize) -> Dataset {
+    let background: Vec<Fact> = (0..len)
+        .map(|i| fact(&format!("parent(n{i}, n{})", i + 1)))
+        .collect();
+    let mut positives = Vec::new();
+    let mut negatives = Vec::new();
+    for from in 0..=len {
+        for to in 0..=len {
+            let atom = format!("ancestor(n{from}, n{to})");
+            let e = example(&format!("e{from}x{to}"), &atom);
+            if from < to {
+                positives.push(e);
+            } else {
+                negatives.push(e);
+            }
+        }
+    }
+    Dataset::new(background, positives, negatives).unwrap()
+}
+
+fn ancestor_bias() -> Bias {
+    let mut bias = no_holdout(Bias::new(("ancestor", 2), &[("parent", 2)]));
+    bias.max_body = 2;
+    bias.recursion = true;
+    bias
+}
+
+#[test]
+fn it_learns_ancestor_with_a_base_clause_and_a_recursive_one() {
+    let data = chain_ancestors(5);
+    let report = learn(&data, &ancestor_bias(), &SearchLimits::default()).unwrap();
+    let kinds: Vec<(bool, &str)> = report
+        .hypothesis
+        .iter()
+        .map(|l| (l.recursive, l.clause.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (false, "ancestor(V0, V1) :- parent(V0, V1)."),
+            (
+                true,
+                "ancestor(V0, V1) :- parent(V0, V2), ancestor(V2, V1)."
+            )
+        ],
+        "{report:#?}"
+    );
+    // 5 direct pairs, then the 10 that need the recursive clause.
+    assert_eq!(report.hypothesis[0].positives, 5);
+    assert_eq!(report.hypothesis[1].positives, 10);
+    assert_eq!(report.hypothesis[1].negatives, 0);
+    let m = report.train;
+    assert_eq!((m.true_positives, m.false_negatives), (15, 0));
+    assert_eq!(m.false_positives, 0);
+    assert!(!report.search.exhausted, "{:?}", report.search);
+    assert_eq!(
+        report,
+        learn(&data, &ancestor_bias(), &SearchLimits::default()).unwrap()
+    );
+
+    // The same data without the flag: the direct pairs and those two steps apart (nine of the 15);
+    // the ones further apart need recursion.
+    let mut flat = ancestor_bias();
+    flat.recursion = false;
+    let report = learn(&data, &flat, &SearchLimits::default()).unwrap();
+    assert!(report.hypothesis.iter().all(|l| !l.recursive));
+    assert_eq!(report.train.true_positives, 9);
+    assert_eq!(report.train.false_negatives, 6);
+}
+
+#[test]
+fn recursion_adds_nothing_when_a_plain_rule_already_explains_the_examples() {
+    let data = family_dataset(&[]);
+    let plain = learn(&data, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    let mut with = grandparent_bias();
+    with.recursion = true;
+    let report = learn(&data, &with, &SearchLimits::default()).unwrap();
+    assert_eq!(report.hypothesis, plain.hypothesis);
+    assert_eq!(report.train, plain.train);
+    assert_ne!(report.id(), plain.id(), "the bias is part of the identity");
+}
+
+#[test]
+fn a_cycle_terminates_and_is_learned() {
+    // Two separate cycles of nine (longer ones, so that a few steps forward or back do not reach
+    // everything). On a cycle everyone is their own ancestor, so the fixpoint is
+    // finite; the pairs across cycles are the negatives that rule out a rule joining unrelated
+    // parents.
+    let mut background = Vec::new();
+    for prefix in ["a", "b"] {
+        for i in 0..9 {
+            background.push(fact(&format!(
+                "parent({prefix}{i}, {prefix}{})",
+                (i + 1) % 9
+            )));
+        }
+    }
+    let mut positives = Vec::new();
+    for prefix in ["a", "b"] {
+        for from in 0..9 {
+            for to in 0..9 {
+                positives.push(example(
+                    &format!("p{prefix}{from}{to}"),
+                    &format!("ancestor({prefix}{from}, {prefix}{to})"),
+                ));
+            }
+        }
+    }
+    let negatives = vec![
+        example("n1", "ancestor(a0, b0)"),
+        example("n2", "ancestor(a1, b2)"),
+        example("n3", "ancestor(b0, a0)"),
+        example("n4", "ancestor(b2, a1)"),
+    ];
+    let data = Dataset::new(background, positives, negatives).unwrap();
+    let report = learn(&data, &ancestor_bias(), &SearchLimits::default()).unwrap();
+    assert_eq!(report.train.true_positives, 162, "{report:#?}");
+    assert_eq!(report.train.false_positives, 0);
+    assert!(report.hypothesis.iter().any(|l| l.recursive));
+    assert!(!report.search.exhausted);
+}
+
+#[test]
+fn recursion_that_cannot_be_measured_in_budget_is_exhausted_not_accepted() {
+    let tight = SearchLimits {
+        solve: Limits { max_steps: 40 },
+        ..SearchLimits::default()
+    };
+    match learn(&chain_ancestors(8), &ancestor_bias(), &tight) {
+        Ok(report) => {
+            assert!(report.search.exhausted);
+            assert!(
+                report
+                    .hypothesis
+                    .iter()
+                    .all(|l| !l.recursive || l.positives >= 2)
+            );
+        }
+        Err(LearnError::Infer(_)) => {}
+        Err(other) => panic!("{other:?}"),
+    }
+    let few = SearchLimits {
+        max_evaluations: 3,
+        ..SearchLimits::default()
+    };
+    let report = learn(&chain_ancestors(5), &ancestor_bias(), &few).unwrap();
+    assert!(report.search.exhausted);
+    assert!(report.search.evaluated <= 3);
+}
+
+#[test]
+fn a_recursive_clause_must_add_enough_and_not_exceed_the_false_positive_bound() {
+    // A negative that the closure derives: ancestor(n0, n4) labeled false.
+    let mut background: Vec<Fact> = (0..4)
+        .map(|i| fact(&format!("parent(n{i}, n{})", i + 1)))
+        .collect();
+    background.push(fact("parent(m0, m1)"));
+    let positives: Vec<Example> = [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (0, 2),
+        (1, 3),
+        (0, 3),
+        (1, 4),
+    ]
+    .iter()
+    .map(|(a, b)| example(&format!("p{a}{b}"), &format!("ancestor(n{a}, n{b})")))
+    .chain([example("pm", "ancestor(m0, m1)")])
+    .collect();
+    let wrong = Dataset::new(
+        background.clone(),
+        positives.clone(),
+        vec![
+            example("bad", "ancestor(n0, n4)"),
+            // Only a rule joining any parent to any child derives these two.
+            example("x1", "ancestor(n3, n1)"),
+            example("x2", "ancestor(n2, n1)"),
+        ],
+    )
+    .unwrap();
+    // With no false positive allowed the recursive clause, which derives ancestor(n0, n4), is out.
+    let strict = learn(&wrong, &ancestor_bias(), &SearchLimits::default()).unwrap();
+    assert!(
+        strict.hypothesis.iter().all(|l| !l.recursive),
+        "{strict:#?}"
+    );
+    assert_eq!(strict.train.false_positives, 0);
+    // With one allowed it is in, and the report shows what it cost.
+    let mut tolerant = ancestor_bias();
+    tolerant.max_false_positives = 1;
+    let report = learn(&wrong, &tolerant, &SearchLimits::default()).unwrap();
+    let recursive = report.hypothesis.iter().find(|l| l.recursive).unwrap();
+    assert_eq!(recursive.negatives, 1);
+    assert!(report.train.false_positives <= 1);
+
+    // Too little added: one deep pair cannot support a recursive clause with min_support 2.
+    let sparse = Dataset::new(
+        (0..3)
+            .map(|i| fact(&format!("parent(n{i}, n{})", i + 1)))
+            .collect(),
+        vec![
+            example("a", "ancestor(n0, n1)"),
+            example("b", "ancestor(n1, n2)"),
+            example("c", "ancestor(n2, n3)"),
+            example("d", "ancestor(n0, n2)"),
+        ],
+        vec![
+            // Without these a rule joining any parent to any child fits everything, no recursion.
+            example("x", "ancestor(n3, n0)"),
+            example("y", "ancestor(n2, n1)"),
+            example("z", "ancestor(n1, n1)"),
+        ],
+    )
+    .unwrap();
+    let report = learn(&sparse, &ancestor_bias(), &SearchLimits::default()).unwrap();
+    assert!(
+        report.hypothesis.iter().all(|l| !l.recursive),
+        "{report:#?}"
+    );
+}
+
+#[test]
+fn recursive_candidates_have_one_target_literal_and_are_not_their_own_head() {
+    let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+    bias.max_body = 2;
+    bias.recursion = true;
+    bias.negation = true;
+    let bias = bias.checked().unwrap();
+    let (all, cut) = crate::search::generate_in(&bias, 100_000, true);
+    assert!(!cut && all.len() > 40);
+    for text in &all {
+        let (head, literals) = shape(text);
+        let targets: Vec<_> = literals.iter().filter(|(p, _, _)| p == "t").collect();
+        assert_eq!(targets.len(), 1, "{text}");
+        assert!(!targets[0].1, "a negated target in {text}");
+        assert_ne!(
+            targets[0].2,
+            (0..head).collect::<Vec<_>>(),
+            "head restated in {text}"
+        );
+        assert!(Clause::parse(text).is_ok(), "{text}");
+    }
+    let keys: BTreeSet<_> = all.iter().map(|t| canonical_key(t, 4)).collect();
+    assert_eq!(keys.len(), all.len(), "an isomorphic clause came out twice");
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V2), t(V2, V1).".to_owned()));
+    assert!(all.contains(&"t(V0, V1) :- p(V2, V1), t(V0, V2).".to_owned()));
+    assert!(all.contains(&"t(V0, V1) :- t(V1, V0).".to_owned()));
+}
+
+fn naive_metrics(train: &Dataset, clauses: &[Clause], limits: Limits) -> crate::Metrics {
+    let program = crate::eval::build(train, clauses).unwrap();
+    let model = program.solve_naive(limits, &[]).unwrap();
+    crate::eval::read(train, &model).unwrap().metrics()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// With recursion on, whatever the labels: the hypothesis measures the same under the naive
+    /// loop, recursion stays within its bounds, and a recursive clause is only there with a reason.
+    #[test]
+    fn recursive_hypotheses_measure_the_same_under_the_naive_loop(
+        edges in proptest::collection::vec((0u8..5, 0u8..5), 0..9),
+        labels in proptest::collection::vec((0u8..5, 0u8..5, any::<bool>()), 0..14),
+        max_fp in 0usize..2,
+    ) {
+        let data = scenario(&edges, &labels);
+        let mut bias = Bias::new(("gp", 2), &[("parent", 2)]);
+        bias.max_body = 2;
+        bias.recursion = true;
+        bias.max_false_positives = max_fp;
+        let limits = SearchLimits { max_candidates: 2_000, max_evaluations: 2_000, ..SearchLimits::default() };
+        let report = learn(&data, &bias, &limits).unwrap();
+        prop_assert_eq!(&report, &learn(&data, &bias, &limits).unwrap());
+
+        let recursive = report.hypothesis.iter().filter(|l| l.recursive).count();
+        prop_assert!(recursive <= crate::MAX_RECURSIVE_CLAUSES);
+        let (train, _) = split(&data, bias.holdout_one_in).unwrap();
+        let clauses = report.clauses();
+        prop_assert_eq!(report.train, naive_metrics(&train, &clauses, Limits { max_steps: 5_000_000 }));
+        for learned in report.hypothesis.iter().filter(|l| l.recursive) {
+            prop_assert!(learned.positives >= bias.min_support);
+            let (_, literals) = shape(learned.clause.as_str());
+            prop_assert_eq!(literals.iter().filter(|(p, _, _)| p == "gp").count(), 1);
+        }
+        if recursive > 0 {
+            prop_assert!(report.train.false_positives <= max_fp);
+        }
     }
 }

@@ -90,6 +90,18 @@ match those before it. What is left of its skipped candidates (9 and 89) is a bo
 only through the head, a product that is part of the answer, and joins on a second column, which
 have no index. Neither is addressed; nothing measured asks for an index yet.
 
+### Learning with recursion (2026-12-24)
+
+`ancestor` over a chain of n edges, every ordered pair positive and every other pair negative, one
+fifth of the examples held out, recursion on, bodies of up to two literals, default limits. The
+search finds two clauses (`parent(V0, V1)` and a recursive one) and derives every training positive:
+
+| Edges | Time | Candidates solved | Skipped | Exhausted |
+|---|---|---|---|---|
+| 6 | 35 ms | 126 | 0 | no |
+| 10 | 99 ms | 126 | 0 | no |
+| 14 | 212 ms | 126 | 0 | no |
+
 ### The path a real call takes (`cargo run --release -p veritas-engine --example bench_constitution`)
 
 Median of 21 runs, same machine, 2026-12-23, reference constitution. Re-measured the synthetic

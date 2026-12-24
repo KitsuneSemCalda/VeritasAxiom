@@ -14,9 +14,14 @@ use crate::eval::Metrics;
 pub struct LearnedClause {
     /// The rule.
     pub clause: Clause,
-    /// Positive training examples it derives.
+    /// Whether the clause uses the target predicate in its body.
+    pub recursive: bool,
+    /// Positive training examples it derives. When the hypothesis has a recursive clause (which
+    /// derives nothing alone) these are the ones each clause adds to the clauses before it, in
+    /// order; otherwise the ones it derives on its own.
     pub positives: usize,
-    /// Negative training examples it derives. Non-zero only when the bias allowed false positives.
+    /// Negative training examples it derives, counted the same way. Non-zero only when the bias
+    /// allowed false positives.
     pub negatives: usize,
 }
 
@@ -86,7 +91,8 @@ impl Report {
         for learned in &self.hypothesis {
             let _ = writeln!(
                 out,
-                "clause\t{}\t{}\t{}",
+                "clause\t{}\t{}\t{}\t{}",
+                learned.recursive,
                 learned.positives,
                 learned.negatives,
                 learned.clause.as_str()

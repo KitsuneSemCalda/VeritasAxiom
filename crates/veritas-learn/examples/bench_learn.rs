@@ -68,6 +68,30 @@ fn families(chains: usize) -> Dataset {
     Dataset::new(background, positives, negatives).expect("dataset")
 }
 
+/// `ancestor` over a chain of `len` edges: every pair in order is positive, every other negative.
+fn ancestors(len: usize) -> Dataset {
+    let background = (0..len)
+        .map(|i| Fact::parse(&format!("parent(n{i}, n{})", i + 1)).expect("fact"))
+        .collect();
+    let (mut positives, mut negatives) = (Vec::new(), Vec::new());
+    for from in 0..=len {
+        for to in 0..=len {
+            let e = Example::new(
+                &format!("e{from}x{to}"),
+                &format!("ancestor(n{from}, n{to})"),
+                "bench",
+            )
+            .expect("example");
+            if from < to {
+                positives.push(e);
+            } else {
+                negatives.push(e);
+            }
+        }
+    }
+    Dataset::new(background, positives, negatives).expect("dataset")
+}
+
 fn main() {
     let clause = Clause::parse("chosen(X) :- item(X).").expect("clause");
     let limits = Limits {
@@ -97,6 +121,32 @@ fn main() {
         println!(
             "{chains:<40} {t:>12.2?} {:>10} {:>8} {:>10}",
             s.evaluated, s.skipped, s.exhausted
+        );
+    }
+    println!();
+    println!(
+        "{:<40} {:>12} {:>10} {:>8} {:>10}",
+        "search for ancestor (recursion), edges", "median", "evaluated", "skipped", "exhausted"
+    );
+    let mut bias = Bias::new(("ancestor", 2), &[("parent", 2)]);
+    bias.max_body = 2;
+    bias.recursion = true;
+    for len in [6, 10, 14] {
+        let data = ancestors(len);
+        let mut stats = None;
+        let t = time(|| {
+            let report = learn(&data, &bias, &SearchLimits::default()).expect("learns");
+            stats = Some((report.search, report.hypothesis.len(), report.train));
+            report
+        });
+        let (s, clauses, m) = stats.expect("ran");
+        println!(
+            "{len:<40} {t:>12.2?} {:>10} {:>8} {:>10}   {clauses} clauses, {}/{} positives",
+            s.evaluated,
+            s.skipped,
+            s.exhausted,
+            m.true_positives,
+            m.true_positives + m.false_negatives
         );
     }
 }

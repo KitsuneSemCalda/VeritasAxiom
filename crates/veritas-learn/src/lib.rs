@@ -16,7 +16,7 @@ mod search;
 
 pub use bias::{
     Bias, BodyPredicate, CANDIDATES_CEILING, EVALUATIONS_CEILING, MAX_ARITY, MAX_BODY_LITERALS,
-    MAX_BODY_PREDICATES, MAX_VARS, SearchLimits,
+    MAX_BODY_PREDICATES, MAX_RECURSIVE_CLAUSES, MAX_VARS, SearchLimits,
 };
 pub use clause::{Clause, MAX_CLAUSE_BYTES};
 pub use dataset::{Dataset, DatasetVersion, Example, MAX_BACKGROUND, MAX_EXAMPLES, MAX_JSON_BYTES};

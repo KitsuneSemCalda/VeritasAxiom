@@ -6,11 +6,11 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 use veritas_infer::InferError;
 
-use crate::bias::{Bias, SearchLimits};
+use crate::bias::{Bias, MAX_RECURSIVE_CLAUSES, SearchLimits};
 use crate::clause::Clause;
 use crate::dataset::{Dataset, Example};
 use crate::error::LearnError;
-use crate::eval::evaluate;
+use crate::eval::{Coverage, evaluate};
 use crate::report::{LearnedClause, Report, SearchStats};
 
 /// Search for clauses that derive the positive examples and few or none of the negative ones.
@@ -81,14 +81,18 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
     }
 
     let chosen = cover(&kept, train.positives().len());
-    let hypothesis: Vec<LearnedClause> = chosen
+    let mut hypothesis: Vec<LearnedClause> = chosen
         .iter()
         .map(|&i| LearnedClause {
             clause: kept[i].clause.clone(),
+            recursive: false,
             positives: kept[i].positives.len(),
             negatives: kept[i].negatives,
         })
         .collect();
+    if bias.recursion {
+        add_recursive(&train, &bias, &limits, &mut hypothesis, &mut stats)?;
+    }
     let clauses: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
     Ok(Report {
         dataset: dataset.version(),
@@ -101,6 +105,136 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         hypothesis,
         search: stats,
     })
+}
+
+/// Add recursive clauses to the hypothesis, one at a time.
+///
+/// A recursive clause derives nothing by itself, so each candidate is measured together with the
+/// clauses already accepted, on the whole program. It is accepted when it adds at least
+/// `min_support` positives and the hypothesis then derives no more than `max_false_positives`
+/// negatives; of those, the one adding the most positives wins, ties going to the shorter body and
+/// then to text order. Candidates have exactly one target literal in the body, never negated, so
+/// the program stays stratified.
+fn add_recursive(
+    train: &Dataset,
+    bias: &Bias,
+    limits: &SearchLimits,
+    hypothesis: &mut Vec<LearnedClause>,
+    stats: &mut SearchStats,
+) -> Result<(), LearnError> {
+    let (texts, truncated) = generate_in(bias, limits.max_candidates, true);
+    stats.generated += texts.len();
+    stats.exhausted |= truncated;
+    let mut candidates: Vec<Clause> = Vec::new();
+    for text in &texts {
+        match Clause::parse(text) {
+            Ok(clause) => candidates.push(clause),
+            Err(_) => stats.skipped += 1,
+        }
+    }
+    let mut current: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
+    let mut covered = evaluate(train, &current, limits.solve)?;
+    let count = |list: &[bool]| list.iter().filter(|&&c| c).count();
+    while hypothesis.iter().filter(|l| l.recursive).count() < MAX_RECURSIVE_CLAUSES {
+        let had_positives = count(covered.positives());
+        let had_negatives = count(covered.negatives());
+        let mut best: Option<(usize, usize, Coverage)> = None;
+        for (at, candidate) in candidates.iter().enumerate() {
+            if current.contains(candidate) {
+                continue;
+            }
+            if stats.evaluated >= limits.max_evaluations {
+                stats.exhausted = true;
+                break;
+            }
+            stats.evaluated += 1;
+            let mut trial = current.clone();
+            trial.push(candidate.clone());
+            match evaluate(train, &trial, limits.solve) {
+                Ok(now) => {
+                    let gain = count(now.positives()).saturating_sub(had_positives);
+                    let negatives = count(now.negatives());
+                    if gain >= bias.min_support
+                        && negatives <= bias.max_false_positives
+                        && best.as_ref().is_none_or(|(_, g, _)| gain > *g)
+                    {
+                        best = Some((at, gain, now));
+                    }
+                }
+                Err(LearnError::Infer(InferError::BudgetExceeded { .. })) => {
+                    stats.skipped += 1;
+                    stats.exhausted = true;
+                }
+                Err(_) => stats.skipped += 1,
+            }
+        }
+        let Some((at, gain, now)) = best else {
+            break;
+        };
+        hypothesis.push(LearnedClause {
+            clause: candidates[at].clone(),
+            recursive: true,
+            positives: gain,
+            negatives: count(now.negatives()).saturating_sub(had_negatives),
+        });
+        current.push(candidates[at].clone());
+        covered = now;
+    }
+    if hypothesis.iter().any(|l| l.recursive) {
+        prune(train, limits, hypothesis, stats)?;
+    }
+    Ok(())
+}
+
+/// Drop every clause the others make redundant, then count what each one adds.
+///
+/// The non-recursive search keeps whatever adds positives, so it can keep a rule that the
+/// recursive clause later makes unnecessary (`parent, parent` beside `parent` and a recursive
+/// `ancestor`). A clause goes when the rest derive the same positives, tried in the order the
+/// clauses were chosen. Negatives need no check: the target is never negated, so removing a clause
+/// can only remove derived facts, never add one. The counts of what is left are recomputed in that order:
+/// each clause's positives and negatives are the ones it adds to the clauses before it.
+fn prune(
+    train: &Dataset,
+    limits: &SearchLimits,
+    hypothesis: &mut Vec<LearnedClause>,
+    stats: &mut SearchStats,
+) -> Result<(), LearnError> {
+    let count = |list: &[bool]| list.iter().filter(|&&c| c).count();
+    let texts =
+        |list: &[LearnedClause]| -> Vec<Clause> { list.iter().map(|l| l.clause.clone()).collect() };
+    let whole = evaluate(train, &texts(hypothesis), limits.solve)?;
+    let mut at = 0;
+    while at < hypothesis.len() && hypothesis.len() > 1 {
+        let mut rest = texts(hypothesis);
+        rest.remove(at);
+        stats.evaluated += 1;
+        match evaluate(train, &rest, limits.solve) {
+            Ok(now) if now.positives() == whole.positives() => {
+                hypothesis.remove(at);
+            }
+            Ok(_) => at += 1,
+            Err(LearnError::Infer(InferError::BudgetExceeded { .. })) => {
+                stats.skipped += 1;
+                stats.exhausted = true;
+                at += 1;
+            }
+            Err(_) => {
+                stats.skipped += 1;
+                at += 1;
+            }
+        }
+    }
+    let (mut before_positives, mut before_negatives) = (0, 0);
+    for upto in 1..=hypothesis.len() {
+        stats.evaluated += 1;
+        let now = evaluate(train, &texts(&hypothesis[..upto]), limits.solve)?;
+        let (positives, negatives) = (count(now.positives()), count(now.negatives()));
+        hypothesis[upto - 1].positives = positives.saturating_sub(before_positives);
+        hypothesis[upto - 1].negatives = negatives.saturating_sub(before_negatives);
+        (before_positives, before_negatives) = (positives, negatives);
+    }
+    Ok(())
 }
 
 struct Candidate {
@@ -199,9 +333,19 @@ pub(crate) fn split(dataset: &Dataset, one_in: usize) -> Result<(Dataset, Datase
 /// candidate. A clause whose head variable or negated variable is not bound by a positive literal
 /// is never generated (the evaluator would refuse it).
 pub(crate) fn generate(bias: &Bias, cap: usize) -> (Vec<String>, bool) {
-    let keys: Vec<(usize, bool)> = (0..bias.body.len())
+    generate_in(bias, cap, false)
+}
+
+/// As [`generate`]; with `recursive`, the candidates are the ones with exactly one literal of the
+/// target predicate in the body, positive, and not the head itself.
+pub(crate) fn generate_in(bias: &Bias, cap: usize, recursive: bool) -> (Vec<String>, bool) {
+    let mut keys: Vec<(usize, bool)> = (0..bias.body.len())
         .flat_map(|p| std::iter::once((p, false)).chain(bias.negation.then_some((p, true))))
         .collect();
+    if recursive {
+        // The target stands after the body predicates, as the last index.
+        keys.push((bias.body.len(), false));
+    }
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for length in 1..=bias.max_body {
@@ -210,6 +354,7 @@ pub(crate) fn generate(bias: &Bias, cap: usize) -> (Vec<String>, bool) {
             keys: &keys,
             length,
             cap,
+            recursive,
             out: &mut out,
             seen: &mut seen,
             truncated: false,
@@ -227,6 +372,7 @@ struct Generator<'a> {
     keys: &'a [(usize, bool)],
     length: usize,
     cap: usize,
+    recursive: bool,
     out: &'a mut Vec<String>,
     /// Texts already generated: the same clause reached by two orders of its literals is one.
     seen: &'a mut BTreeSet<String>,
@@ -246,7 +392,7 @@ impl Generator<'_> {
         }
         for k in min_key..self.keys.len() {
             let key = self.keys[k];
-            let arity = self.bias.body[key.0].arity;
+            let arity = self.predicate(key.0).1;
             self.args(chosen, key, k, Vec::with_capacity(arity), arity, next_new);
             if self.truncated {
                 return;
@@ -288,7 +434,25 @@ impl Generator<'_> {
         }
     }
 
+    /// The name and arity of predicate number `p`: a body predicate, or the target.
+    fn predicate(&self, p: usize) -> (&str, usize) {
+        match self.bias.body.get(p) {
+            Some(b) => (&b.pred, b.arity),
+            None => (&self.bias.target.pred, self.bias.target.arity),
+        }
+    }
+
     fn finish(&mut self, chosen: &[Literal]) {
+        if self.recursive {
+            // Exactly one recursive literal, and not the head restated.
+            let own = self.bias.body.len();
+            let head_args: Vec<usize> = (0..self.bias.target.arity).collect();
+            let mut targets = chosen.iter().filter(|((p, _), _)| *p == own);
+            let first = targets.next();
+            if first.is_none_or(|(_, args)| *args == head_args) || targets.next().is_some() {
+                return;
+            }
+        }
         let positive: BTreeSet<usize> = chosen
             .iter()
             .filter(|((_, negated), _)| !negated)
@@ -381,7 +545,7 @@ impl Generator<'_> {
                 text,
                 "{}{}({})",
                 if *negated { "not " } else { "" },
-                self.bias.body[*p].pred,
+                self.predicate(*p).0,
                 vars(args, &mut name)
             );
         }

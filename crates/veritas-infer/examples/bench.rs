@@ -1,4 +1,5 @@
-//! Timing of the evaluator on synthetic workloads, semi-naive against the naive reference.
+//! Timing of the evaluator on synthetic workloads: semi-naive with a planned join order, semi-naive
+//! joining in the order written, and the naive reference.
 //!
 //! `cargo run --release -p veritas-infer --example bench`
 //!
@@ -50,6 +51,16 @@ fn negation(n: usize) -> String {
     }
     s.push_str("reach(0).\nreach(Y) :- reach(X), edge(X, Y).\n");
     s.push_str("unreach(X) :- node(X), not reach(X).\n");
+    s
+}
+
+/// A body written with two unrelated literals first and the one that joins them last.
+fn product_first(n: usize) -> String {
+    let mut s = String::new();
+    for i in 0..n {
+        let _ = writeln!(s, "a({i}). b({i}). c({i}, {i}).");
+    }
+    s.push_str("r(X, Y) :- a(X), b(Y), c(X, Y).\n");
     s
 }
 
@@ -105,18 +116,23 @@ fn main() {
             query: "j(X, Z)",
         },
         Workload {
+            name: "unrelated literals first, 120",
+            source: product_first(120),
+            query: "r(X, Y)",
+        },
+        Workload {
             name: "negation over reach, 600 nodes",
             source: negation(600),
             query: "unreach(X)",
         },
     ];
     println!(
-        "{:<34} {:>9} {:>12} {:>12}",
-        "workload", "answers", "semi-naive", "naive"
+        "{:<34} {:>9} {:>12} {:>12} {:>12}",
+        "workload", "answers", "semi-naive", "as written", "naive"
     );
     for w in &workloads {
         let program = Program::parse(&w.source).expect("workload parses");
-        let (mut fast, mut slow) = (Vec::new(), Vec::new());
+        let (mut fast, mut written, mut slow) = (Vec::new(), Vec::new(), Vec::new());
         let (mut fast_n, mut slow_n) = (0, 0);
         for _ in 0..RUNS {
             let t = Instant::now();
@@ -124,16 +140,28 @@ fn main() {
             fast.push(t.elapsed());
             fast_n = model.query(w.query).expect("query").len();
             let t = Instant::now();
+            let model = program
+                .solve_unplanned(limits, &[])
+                .expect("written order solves");
+            written.push(t.elapsed());
+            assert_eq!(
+                fast_n,
+                model.query(w.query).expect("query").len(),
+                "{}: the join orders disagree",
+                w.name
+            );
+            let t = Instant::now();
             let model = program.solve_naive(limits, &[]).expect("naive solves");
             slow.push(t.elapsed());
             slow_n = model.query(w.query).expect("query").len();
         }
         assert_eq!(fast_n, slow_n, "{}: the evaluators disagree", w.name);
         println!(
-            "{:<34} {:>9} {:>12.2?} {:>12.2?}",
+            "{:<34} {:>9} {:>12.2?} {:>12.2?} {:>12.2?}",
             w.name,
             fast_n,
             median(fast),
+            median(written),
             median(slow)
         );
     }

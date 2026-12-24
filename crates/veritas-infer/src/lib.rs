@@ -173,6 +173,60 @@ fn max_bindings(limits: Limits) -> usize {
         .max(MIN_BINDINGS)
 }
 
+/// How a program is evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strategy {
+    /// Every pass re-derives from every fact, scanning whole tables, joining in written order. The
+    /// independent reference.
+    Naive,
+    /// Each pass starts from what the last one derived and looks tuples up by a known first
+    /// argument, joining in written order.
+    SemiNaive,
+    /// Semi-naive, joining in an order that avoids cartesian products where the written one does
+    /// not.
+    Planned,
+}
+
+/// The order to join the positive literals of a body, as indices into it.
+///
+/// The first literal stays first. After that the next is the first remaining one that can use what
+/// is already bound: it shares a variable with the literals placed, or its first argument is a
+/// constant (so it can be looked up), or it has no variables. Failing that, the first remaining
+/// one. A body whose written order already has that property keeps it exactly, so nothing that
+/// worked before changes; one that joins two unrelated literals first and a connecting one later
+/// stops building the product between them.
+fn plan(positives: &[&Literal]) -> Vec<usize> {
+    let mut bound: BTreeSet<&str> = BTreeSet::new();
+    let mut left: Vec<usize> = (0..positives.len()).collect();
+    let mut order = Vec::with_capacity(positives.len());
+    while !left.is_empty() {
+        let pick = if order.is_empty() {
+            0
+        } else {
+            left.iter()
+                .position(|&at| usable(positives[at], &bound))
+                .unwrap_or(0)
+        };
+        let at = left.remove(pick);
+        for term in &positives[at].atom.args {
+            if let Term::Var(name) = term {
+                bound.insert(name);
+            }
+        }
+        order.push(at);
+    }
+    order
+}
+
+fn usable(literal: &Literal, bound: &BTreeSet<&str>) -> bool {
+    let args = &literal.atom.args;
+    matches!(args.first(), Some(Term::Const(_)))
+        || args.iter().all(|term| matches!(term, Term::Const(_)))
+        || args
+            .iter()
+            .any(|term| matches!(term, Term::Var(name) if bound.contains(name.as_str())))
+}
+
 /// A checked program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
@@ -417,7 +471,18 @@ impl Program {
     /// [`InferError::Input`] for an undeclared predicate or a wrong arity;
     /// [`InferError::BudgetExceeded`].
     pub fn solve_with(&self, limits: Limits, task: &[TaskFact]) -> Result<Model, InferError> {
-        self.solve_inner(limits, task, true)
+        self.solve_inner(limits, task, Strategy::Planned)
+    }
+
+    /// Semi-naive evaluation with the body literals joined in the order they are written. It gives
+    /// the same model and the same proofs as [`Program::solve_with`], which may join in another
+    /// order; it exists so tests can compare the two.
+    ///
+    /// # Errors
+    /// As [`Program::solve_with`].
+    #[doc(hidden)]
+    pub fn solve_unplanned(&self, limits: Limits, task: &[TaskFact]) -> Result<Model, InferError> {
+        self.solve_inner(limits, task, Strategy::SemiNaive)
     }
 
     /// The textbook loop that re-derives from every fact on each pass. It gives the same model as
@@ -427,14 +492,14 @@ impl Program {
     /// As [`Program::solve_with`].
     #[doc(hidden)]
     pub fn solve_naive(&self, limits: Limits, task: &[TaskFact]) -> Result<Model, InferError> {
-        self.solve_inner(limits, task, false)
+        self.solve_inner(limits, task, Strategy::Naive)
     }
 
     fn solve_inner(
         &self,
         limits: Limits,
         task: &[TaskFact],
-        semi_naive: bool,
+        strategy: Strategy,
     ) -> Result<Model, InferError> {
         let mut facts: BTreeMap<String, BTreeMap<Tuple, Origin>> = BTreeMap::new();
         for pred in self.arity.keys() {
@@ -514,7 +579,7 @@ impl Program {
                         &mut derived,
                         &mut steps,
                         limits,
-                        semi_naive,
+                        strategy,
                     )?;
                 }
                 if derived.is_empty() {
@@ -529,7 +594,7 @@ impl Program {
                         .entry(tuple)
                         .or_insert(Origin::Derived(derivation));
                 }
-                delta = semi_naive.then_some(next);
+                delta = (strategy != Strategy::Naive).then_some(next);
             }
         }
         Ok(Model {
@@ -552,7 +617,7 @@ impl Program {
         derived: &mut BTreeMap<(String, Tuple), Derivation>,
         steps: &mut u64,
         limits: Limits,
-        indexed: bool,
+        strategy: Strategy,
     ) -> Result<(), InferError> {
         let positives: Vec<&Literal> = self.rules[index]
             .body
@@ -561,14 +626,14 @@ impl Program {
             .collect();
         let Some(delta) = delta else {
             return self.join(
-                index, &positives, None, facts, derived, steps, limits, indexed,
+                index, &positives, None, facts, derived, steps, limits, strategy,
             );
         };
         for (position, literal) in positives.iter().enumerate() {
             if let Some(changed) = delta.get(&literal.atom.pred) {
                 let restricted = Some((position, changed));
                 self.join(
-                    index, &positives, restricted, facts, derived, steps, limits, indexed,
+                    index, &positives, restricted, facts, derived, steps, limits, strategy,
                 )?;
             }
         }
@@ -585,15 +650,23 @@ impl Program {
         derived: &mut BTreeMap<(String, Tuple), Derivation>,
         steps: &mut u64,
         limits: Limits,
-        indexed: bool,
+        strategy: Strategy,
     ) -> Result<(), InferError> {
         let rule = &self.rules[index];
+        let indexed = strategy != Strategy::Naive;
         // Positive literals first, in the rule's order, so the premises of a proof come out in that
         // order too and every variable a negated literal needs is already bound. The restricted
         // literal stays where it is. The semi-naive path looks tuples up by a known first argument,
         // so the order now changes the cost; it is kept because the premises of a proof come out in
         // the rule's order.
-        let mut order: Vec<(usize, &Literal)> = positives.iter().copied().enumerate().collect();
+        let evaluation = if strategy == Strategy::Planned {
+            plan(positives)
+        } else {
+            (0..positives.len()).collect()
+        };
+        let reordered = evaluation.iter().enumerate().any(|(i, &p)| i != p);
+        let mut order: Vec<(usize, &Literal)> =
+            evaluation.iter().map(|&p| (p, positives[p])).collect();
         order.extend(
             rule.body
                 .iter()
@@ -668,7 +741,20 @@ impl Program {
                 return Ok(());
             }
         }
+        // Premises are reported in the order the rule is written, whatever order they were joined
+        // in, and of several derivations of one fact in this call the one that comes first in that
+        // order is kept: the one the written order would have found first.
+        let mut slot = vec![0; positives.len()];
+        for (joined, &written) in evaluation.iter().enumerate() {
+            slot[written] = joined;
+        }
+        let mut chosen: BTreeMap<Tuple, Derivation> = BTreeMap::new();
         for (binding, premises, absent) in frontier {
+            let premises = if reordered {
+                slot.iter().map(|&at| premises[at].clone()).collect()
+            } else {
+                premises
+            };
             let tuple: Tuple = rule
                 .head
                 .args
@@ -681,15 +767,35 @@ impl Program {
             let known = facts
                 .get(&rule.head.pred)
                 .is_some_and(|table| table.contains_key(&tuple));
-            if !known {
+            if known {
+                continue;
+            }
+            let derivation = Derivation {
+                rule: index,
+                premises,
+                absent,
+            };
+            if reordered {
+                match chosen.entry(tuple) {
+                    std::collections::btree_map::Entry::Occupied(mut held) => {
+                        if derivation.premises < held.get().premises {
+                            held.insert(derivation);
+                        }
+                    }
+                    std::collections::btree_map::Entry::Vacant(free) => {
+                        free.insert(derivation);
+                    }
+                }
+            } else {
                 derived
                     .entry((rule.head.pred.clone(), tuple))
-                    .or_insert(Derivation {
-                        rule: index,
-                        premises,
-                        absent,
-                    });
+                    .or_insert(derivation);
             }
+        }
+        for (tuple, derivation) in chosen {
+            derived
+                .entry((rule.head.pred.clone(), tuple))
+                .or_insert(derivation);
         }
         Ok(())
     }

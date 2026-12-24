@@ -62,8 +62,33 @@ before (about n^2.7 while the answers grow as n^2), and 3, 12, 64 and 361 ms aft
 Cause, read in `Program::join`: for every partial binding the join scanned the whole table of the
 next literal. The tables are sorted maps, so a known first argument is one contiguous range. The fix is
 that range lookup on the semi-naive path only; the naive evaluator still scans and stays the reference.
-Not done, because nothing measured asks for it: indexes on other columns, join reordering, symbol
-interning, or avoiding the clone of the premises per candidate (the remaining cost grows as about n^2.5).
+Not done, because nothing measured asks for it: indexes on other columns, symbol interning, or avoiding the clone of the premises per candidate (the remaining cost grows as about n^2.5).
+
+### Join order (2026-12-24)
+
+`Program::solve` now plans the order in which the positive literals of a body are joined; the naive
+loop and `solve_unplanned` keep the written order. The rule is conservative: the first literal stays
+first, the next is the first remaining one that shares a bound variable, has a constant first
+argument or has no variables, otherwise the first remaining. A body whose written order already
+joins each literal to the previous ones keeps it exactly (a property test checks that the same step
+budget succeeds or fails for both), and the proof does not move: premises are reported in the order
+written, and of several derivations of a fact the one the written order finds first is kept
+(compared proof by proof on generated bodies with negation and recursion).
+
+| Workload | Answers | Semi-naive, planned | As written | Naive |
+|---|---|---|---|---|
+| chain 150, linear recursion | 11 325 | 40 ms | 39 ms | 11.0 s |
+| chain 40, doubly recursive | 820 | 25 ms | 24 ms | 123 ms |
+| join 400 x 400 on 50 keys | 3 200 | 9.4 ms | 9.3 ms | 30 ms |
+| unrelated literals first, 120 | 120 | 0.61 ms | 16.4 ms | 144 ms |
+| negation over reach, 600 nodes | 597 | 1.8 ms | 1.7 ms | 2.5 ms |
+
+Only a body written with a bad order gains (27x on the fifth line); the others are unchanged, as
+they should be. The learner gains nothing more: it already writes each candidate in a connected
+order, and its search timings after this change (0.07, 0.55 and 1.3 s for 10, 50 and 200 chains)
+match those before it. What is left of its skipped candidates (9 and 89) is a body whose parts meet
+only through the head, a product that is part of the answer, and joins on a second column, which
+have no index. Neither is addressed; nothing measured asks for an index yet.
 
 ### The path a real call takes (`cargo run --release -p veritas-engine --example bench_constitution`)
 

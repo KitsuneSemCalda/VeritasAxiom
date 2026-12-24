@@ -43,7 +43,7 @@ impl Fact {
         if atom.args.iter().any(|term| matches!(term, Term::Var(_))) {
             return Err(bad("it has a variable"));
         }
-        let text = render(&atom).ok_or_else(|| bad("a string has a control character"))?;
+        let text = render_atom(&atom).ok_or_else(|| bad("a string has a control character"))?;
         if text.len() > MAX_FACT_BYTES {
             return Err(LearnError::TooLarge {
                 what: "a fact",
@@ -78,8 +78,9 @@ impl Fact {
 }
 
 /// `pred(a, b)`, strings escaped the way the parser reads them. `None` when a string holds a
-/// control character other than a newline, which the parser has no escape for.
-fn render(atom: &Atom) -> Option<String> {
+/// control character other than a newline, which the parser has no escape for. An anonymous
+/// variable (`_#n` after parsing) is written `_` again.
+pub(crate) fn render_atom(atom: &Atom) -> Option<String> {
     let mut out = atom.pred.clone();
     if atom.args.is_empty() {
         return Some(out);
@@ -107,7 +108,8 @@ fn render(atom: &Atom) -> Option<String> {
                 }
                 out.push('"');
             }
-            Term::Var(_) => return None,
+            Term::Var(name) if name.starts_with("_#") => out.push('_'),
+            Term::Var(name) => out.push_str(name),
         }
     }
     out.push(')');

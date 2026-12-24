@@ -36,6 +36,30 @@ pub enum LearnError {
     /// The same atom is both a positive and a negative example.
     #[error("{0} is labeled both positive and negative")]
     Contradiction(String),
+    /// A candidate clause is not exactly one rule with a body that the evaluator accepts.
+    #[error("not a usable clause ({reason}): {text}")]
+    BadClause {
+        /// The text, cut to a bounded length.
+        text: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A predicate is used with two arities, so one use could never match the other.
+    #[error("predicate {pred} has arity {first} and arity {second}")]
+    Arity {
+        /// The predicate.
+        pred: String,
+        /// One arity.
+        first: usize,
+        /// The other.
+        second: usize,
+    },
+    /// An example is also a background fact, so it would be covered by being stated.
+    #[error("{0} is both an example and a background fact")]
+    ExampleInBackground(String),
+    /// The evaluator refused the program or ran out of budget. Never read as "covers nothing".
+    #[error("evaluation: {0}")]
+    Infer(#[from] veritas_infer::InferError),
     /// The JSON is malformed or has a field the format does not define.
     #[error("dataset JSON: {0}")]
     Json(String),

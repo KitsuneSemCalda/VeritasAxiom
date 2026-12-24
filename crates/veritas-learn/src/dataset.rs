@@ -1,6 +1,6 @@
 //! Examples of what should and should not hold, and the version that names them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde::Deserialize;
@@ -87,7 +87,8 @@ impl Dataset {
     /// # Errors
     /// [`LearnError::TooLarge`] over a limit, [`LearnError::DuplicateId`] when an id is reused
     /// anywhere in the dataset, [`LearnError::Contradiction`] when one atom is both positive and
-    /// negative.
+    /// negative, [`LearnError::ExampleInBackground`] when an example is also a background fact,
+    /// [`LearnError::Arity`] when a predicate has two arities.
     pub fn new(
         background: Vec<Fact>,
         positives: Vec<Example>,
@@ -123,6 +124,34 @@ impl Dataset {
             .find(|e| positive_atoms.contains(e.atom.as_str()))
         {
             return Err(LearnError::Contradiction(clash.atom.as_str().to_owned()));
+        }
+        // An example that is also a background fact is covered by being stated, whatever the rules.
+        let stated: BTreeSet<&str> = background.iter().map(Fact::as_str).collect();
+        if let Some(leak) = positives
+            .iter()
+            .chain(&negatives)
+            .find(|e| stated.contains(e.atom.as_str()))
+        {
+            return Err(LearnError::ExampleInBackground(
+                leak.atom.as_str().to_owned(),
+            ));
+        }
+        // One arity per predicate: an atom with another arity can never match, and the evaluator
+        // would answer "not derived" without saying so.
+        let mut arity: BTreeMap<&str, usize> = BTreeMap::new();
+        let facts = background
+            .iter()
+            .chain(positives.iter().chain(&negatives).map(|e| &e.atom));
+        for fact in facts {
+            let this = fact.atom().args.len();
+            let first = *arity.entry(fact.pred()).or_insert(this);
+            if first != this {
+                return Err(LearnError::Arity {
+                    pred: fact.pred().to_owned(),
+                    first,
+                    second: this,
+                });
+            }
         }
         Ok(Self {
             background,

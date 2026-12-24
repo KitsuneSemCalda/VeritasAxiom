@@ -258,6 +258,12 @@ Every historical finding has a current disposition or an explicit reproduction b
   substitutions, conclusions and provenance. Mutate each field and include graphs with
   contradicted or omitted negative dependencies. Keep `veritas-proof` independent of
   `veritas-infer`. A valid derivation still depends on the authenticity of its inputs.
+  Progress: `crates/veritas-proof/tests/mutation.rs` mutates the reference proof field by field
+  (49 graph mutants: root, predicate, arguments, basis, hash, rule index, each premise, each absent
+  literal, an inserted contradicting node, padding) and each rule it uses (drop, head, negation flip,
+  literal); all refused. Only the evidence `source` label may change (documented, tested). Seen to
+  fail with the hash check and the contradicted-negation check disabled. Open: negative dependencies
+  omitted from a graph (the checker cannot know; returned in `negations_assumed`), larger graphs.
 - [ ] Trace `negations_assumed` through [engine reports](crates/veritas-engine/src/lib.rs),
   decisions, the ledger and UI. Label proofs conditional when absence is confirmed only
   against the producer's model. Assess bounded independent evidence of lower-stratum

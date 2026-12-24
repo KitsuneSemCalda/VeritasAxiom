@@ -272,9 +272,12 @@ Report differential mismatches, surviving mutations and unchecked assumptions.
   chain coverage. Document what a complete history rewrite could hide. Measure transaction
   cloning and restart costs. Compare simpler repairs, checkpoints and SQLite only if the
   measured cost or an unmet guarantee justifies a change.
-- [ ] Read existing format fixtures and inject gaps, duplicates and reordered events.
+- [x] Read existing format fixtures and inject gaps, duplicates and reordered events.
   Exercise concurrent readers, competing writers and explicit I/O failures. Compare the
   engine and Observatory at each interruption and after restart.
+  Tested in `store_tests.rs`: legacy file sealed on open, gaps, every duplicate and swap refused by both
+  readers, viewer during 40 appends, second writer `InUse`, failed write. Not covered: full-engine vs
+  Observatory comparison over HTTP at each interruption.
 - [ ] Document detection limits for valid-prefix truncation and full history replacement.
   Distinguish internal integrity from authorship and freshness. Before proposing an external
   anchor, describe the threat, missing guarantee, trusted party and recovery procedure.

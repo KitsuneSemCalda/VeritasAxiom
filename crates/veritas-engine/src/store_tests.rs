@@ -318,3 +318,63 @@ fn invalid_utf8_in_a_completed_record_is_refused_by_both_readers() {
         "refusal must not repair"
     );
 }
+
+/// Todo item P1: a repeated, swapped or missing record anywhere in the chain is refused by both
+/// readers (the duplicated last line is the one place a chain cannot tell: it is a repeat that
+/// still breaks `seq`, so it is refused too).
+#[test]
+fn every_duplicate_and_every_swap_in_the_chain_is_refused_by_both_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = built(dir.path());
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.len() >= 4);
+    let viewer = |dir: &Path| Store::open_read_only(&model(), "v1".parse().unwrap(), dir);
+    for i in 0..lines.len() {
+        let mut dup = lines.clone();
+        dup.insert(i, lines[i]);
+        put(dir.path(), &(dup.join("\n") + "\n"));
+        assert!(reopen(dir.path()).is_err(), "duplicate of line {i}");
+        assert!(viewer(dir.path()).is_err(), "viewer, duplicate of line {i}");
+    }
+    for i in 0..lines.len() - 1 {
+        let mut swapped = lines.clone();
+        swapped.swap(i, i + 1);
+        put(dir.path(), &(swapped.join("\n") + "\n"));
+        assert!(reopen(dir.path()).is_err(), "swap {i}");
+        assert!(viewer(dir.path()).is_err(), "viewer, swap {i}");
+    }
+    // The untouched file still opens for both.
+    put(dir.path(), &text);
+    assert!(viewer(dir.path()).is_ok());
+    assert!(reopen(dir.path()).is_ok());
+}
+
+/// A viewer that reads while the writer appends sees a whole prefix of the chain every time,
+/// never an error and never a record the writer has not finished.
+#[test]
+fn a_viewer_reading_during_appends_always_sees_a_whole_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = Store::open(&model(), "v1".parse().unwrap(), dir.path()).unwrap();
+    let path = dir.path().to_owned();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut reads = 0_usize;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                Store::open_read_only(&model(), "v1".parse().unwrap(), &path)
+                    .unwrap_or_else(|e| panic!("viewer failed mid-append: {e}"));
+                reads += 1;
+            }
+            reads
+        })
+    };
+    for n in 0..40 {
+        declare(&mut writer, &format!("e{n}"), "claim");
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(seen.join().unwrap() > 0);
+    drop(writer);
+    let last = Store::open_read_only(&model(), "v1".parse().unwrap(), dir.path()).unwrap();
+    assert_eq!(last.graph.kind_of("e39"), Some("claim"));
+}

@@ -60,6 +60,18 @@ pub enum LearnError {
     /// The evaluator refused the program or ran out of budget. Never read as "covers nothing".
     #[error("evaluation: {0}")]
     Infer(#[from] veritas_infer::InferError),
+    /// The bias asks for something the learner does not do or cannot bound.
+    #[error("bias: {0}")]
+    Bias(String),
+    /// The target predicate is one the caller reserved (the constitution defines it).
+    #[error("the target predicate {0} is reserved and cannot be learned")]
+    TargetReserved(String),
+    /// The background already defines the target predicate with facts.
+    #[error("the background already has facts for the target predicate {0}")]
+    TargetDefined(String),
+    /// An example is about some other predicate than the target.
+    #[error("example {0} is not about the target predicate")]
+    ExampleNotTarget(String),
     /// The JSON is malformed or has a field the format does not define.
     #[error("dataset JSON: {0}")]
     Json(String),

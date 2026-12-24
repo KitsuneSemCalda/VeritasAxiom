@@ -1,0 +1,540 @@
+use std::collections::BTreeSet;
+
+use proptest::prelude::*;
+use veritas_infer::Limits;
+
+use crate::search::{generate, split};
+use crate::{Bias, Clause, Dataset, Example, Fact, LearnError, SearchLimits, evaluate, learn};
+
+fn fact(text: &str) -> Fact {
+    Fact::parse(text).unwrap()
+}
+
+fn example(id: &str, atom: &str) -> Example {
+    Example::new(id, atom, "test").unwrap()
+}
+
+fn family_dataset(extra_negatives: &[&str]) -> Dataset {
+    let mut negatives = vec![
+        example("n1", "grandparent(a, b)"),
+        example("n2", "grandparent(a, d)"),
+        example("n3", "grandparent(c, a)"),
+    ];
+    for (i, atom) in extra_negatives.iter().enumerate() {
+        negatives.push(example(&format!("x{i}"), atom));
+    }
+    Dataset::new(
+        vec![
+            fact("parent(a, b)"),
+            fact("parent(b, c)"),
+            fact("parent(c, d)"),
+        ],
+        vec![
+            example("p1", "grandparent(a, c)"),
+            example("p2", "grandparent(b, d)"),
+        ],
+        negatives,
+    )
+    .unwrap()
+}
+
+fn no_holdout(mut bias: Bias) -> Bias {
+    bias.holdout_one_in = 0;
+    bias
+}
+
+fn grandparent_bias() -> Bias {
+    no_holdout(Bias::new(("grandparent", 2), &[("parent", 2)]))
+}
+
+#[test]
+fn it_learns_grandparent_from_parent_exactly() {
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let rules: Vec<&str> = report
+        .hypothesis
+        .iter()
+        .map(|l| l.clause.as_str())
+        .collect();
+    assert_eq!(
+        rules,
+        ["grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1)."]
+    );
+    assert_eq!(
+        (report.train.true_positives, report.train.false_negatives),
+        (2, 0)
+    );
+    assert_eq!(
+        (report.train.false_positives, report.train.true_negatives),
+        (0, 3)
+    );
+    assert_eq!(report.holdout_examples, (0, 0));
+    assert!(!report.search.exhausted, "{:?}", report.search);
+    assert_eq!(report.hypothesis[0].positives, 2);
+    assert_eq!(report.hypothesis[0].negatives, 0);
+}
+
+#[test]
+fn the_same_inputs_give_an_identical_report_and_id() {
+    let data = family_dataset(&[]);
+    let a = learn(&data, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    let b = learn(&data, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.canonical(), b.canonical());
+    assert_eq!(a.id(), b.id());
+    assert_eq!(a.id().len(), 64);
+
+    // The order of the body predicates is not part of the bias.
+    let mut one = grandparent_bias();
+    one.body = Bias::new(("grandparent", 2), &[("parent", 2), ("zzz", 1)]).body;
+    let mut other = one.clone();
+    other.body.reverse();
+    let (x, y) = (
+        learn(&data, &one, &SearchLimits::default()).unwrap(),
+        learn(&data, &other, &SearchLimits::default()).unwrap(),
+    );
+    assert_eq!(x.id(), y.id());
+
+    // Any change of input moves the id.
+    let more = family_dataset(&["grandparent(d, a)"]);
+    let c = learn(&more, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    assert_ne!(a.id(), c.id());
+    let mut stricter = grandparent_bias();
+    stricter.min_support = 1;
+    assert_ne!(
+        a.id(),
+        learn(&data, &stricter, &SearchLimits::default())
+            .unwrap()
+            .id()
+    );
+}
+
+#[test]
+fn running_out_of_candidates_or_evaluations_says_so() {
+    let data = family_dataset(&[]);
+    let total = generate(&grandparent_bias().checked().unwrap(), 1_000_000)
+        .0
+        .len();
+    assert!(total > 10);
+
+    let few = SearchLimits {
+        max_candidates: 3,
+        ..SearchLimits::default()
+    };
+    let report = learn(&data, &grandparent_bias(), &few).unwrap();
+    assert!(report.search.exhausted);
+    assert_eq!(report.search.generated, 3);
+
+    let few = SearchLimits {
+        max_evaluations: 2,
+        ..SearchLimits::default()
+    };
+    let report = learn(&data, &grandparent_bias(), &few).unwrap();
+    assert!(report.search.exhausted);
+    assert_eq!(report.search.evaluated, 2);
+
+    // Exactly enough is not exhausted.
+    let exact = SearchLimits {
+        max_candidates: total,
+        ..SearchLimits::default()
+    };
+    assert!(
+        !learn(&data, &grandparent_bias(), &exact)
+            .unwrap()
+            .search
+            .exhausted
+    );
+    let one_short = SearchLimits {
+        max_candidates: total - 1,
+        ..SearchLimits::default()
+    };
+    assert!(
+        learn(&data, &grandparent_bias(), &one_short)
+            .unwrap()
+            .search
+            .exhausted
+    );
+}
+
+#[test]
+fn a_solve_that_runs_out_of_steps_is_not_read_as_a_rule_that_fails() {
+    let tight = SearchLimits {
+        solve: Limits { max_steps: 1 },
+        ..SearchLimits::default()
+    };
+    match learn(&family_dataset(&[]), &grandparent_bias(), &tight) {
+        Ok(report) => {
+            assert!(report.search.exhausted);
+            assert!(report.search.skipped > 0);
+        }
+        Err(LearnError::Infer(_)) => {}
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_bias_that_cannot_be_trusted_is_refused() {
+    let data = family_dataset(&[]);
+    let base = grandparent_bias;
+    let mut cases: Vec<(&str, Bias)> = Vec::new();
+    let mut add = |name, change: &dyn Fn(&mut Bias)| {
+        let mut b = base();
+        change(&mut b);
+        cases.push((name, b));
+    };
+    add("recursion", &|b| b.recursion = true);
+    add("no body", &|b| b.body.clear());
+    add("name with a space", &|b| b.body[0].pred = "par ent".into());
+    add("name with a paren", &|b| b.body[0].pred = "p(a).q".into());
+    add("uppercase name", &|b| b.body[0].pred = "Parent".into());
+    add("the word not", &|b| b.body[0].pred = "not".into());
+    add("arity 0", &|b| b.body[0].arity = 0);
+    add("arity 5", &|b| b.body[0].arity = 5);
+    add("target in the body", &|b| {
+        b.body[0].pred = "grandparent".into()
+    });
+    add("max_body 0", &|b| b.max_body = 0);
+    add("max_body 5", &|b| b.max_body = 5);
+    add("max_vars below arity", &|b| b.max_vars = 1);
+    add("max_vars 7", &|b| b.max_vars = 7);
+    add("min_support 0", &|b| b.min_support = 0);
+    add("holdout everything", &|b| b.holdout_one_in = 1);
+    for (name, bias) in cases {
+        assert!(
+            matches!(
+                learn(&data, &bias, &SearchLimits::default()),
+                Err(LearnError::Bias(_))
+            ),
+            "{name}"
+        );
+    }
+    let ceiling = SearchLimits {
+        max_candidates: usize::MAX,
+        ..SearchLimits::default()
+    };
+    assert!(matches!(
+        learn(&data, &base(), &ceiling),
+        Err(LearnError::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn a_target_the_constitution_defines_is_refused() {
+    // The guard that keeps a learned rule from extending `action/2`, `input/2` or a matrix table.
+    let data = Dataset::new(
+        vec![fact("signal(a, b)")],
+        vec![example("p1", "action(a, b)"), example("p2", "action(c, d)")],
+        vec![],
+    )
+    .unwrap();
+    let mut bias = no_holdout(Bias::new(("action", 2), &[("signal", 2)]));
+    assert!(learn(&data, &bias, &SearchLimits::default()).is_ok());
+    bias.reserved.insert("action".to_owned());
+    assert_eq!(
+        learn(&data, &bias, &SearchLimits::default()),
+        Err(LearnError::TargetReserved("action".into()))
+    );
+}
+
+#[test]
+fn the_target_cannot_already_be_defined_or_mixed_with_other_predicates() {
+    let defined = Dataset::new(
+        vec![fact("parent(a, b)"), fact("grandparent(x, y)")],
+        vec![example("p1", "grandparent(a, c)")],
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(
+        learn(&defined, &grandparent_bias(), &SearchLimits::default()),
+        Err(LearnError::TargetDefined("grandparent".into()))
+    );
+    let other = Dataset::new(
+        vec![fact("parent(a, b)")],
+        vec![example("p1", "uncle(a, c)")],
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(
+        learn(&other, &grandparent_bias(), &SearchLimits::default()),
+        Err(LearnError::ExampleNotTarget("uncle(a, c)".into()))
+    );
+    let arity = Bias::new(("grandparent", 2), &[("parent", 1)]);
+    assert!(matches!(
+        learn(&family_dataset(&[]), &arity, &SearchLimits::default()),
+        Err(LearnError::Arity { .. })
+    ));
+}
+
+#[test]
+fn a_rule_that_fits_one_example_is_not_accepted() {
+    let data = Dataset::new(
+        vec![fact("parent(a, b)"), fact("parent(b, c)")],
+        vec![example("p1", "grandparent(a, c)")],
+        vec![example("n1", "grandparent(a, b)")],
+    )
+    .unwrap();
+    let report = learn(&data, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    assert!(report.hypothesis.is_empty(), "{:?}", report.hypothesis);
+    assert_eq!(report.train.false_negatives, 1);
+
+    let mut one = grandparent_bias();
+    one.min_support = 1;
+    let report = learn(&data, &one, &SearchLimits::default()).unwrap();
+    assert_eq!(report.hypothesis.len(), 1);
+}
+
+#[test]
+fn noise_is_only_tolerated_when_the_bias_says_so_and_the_report_shows_it() {
+    // One mislabeled negative: the true rule derives it.
+    // A cycle looks the same from every node, so no rule can tell grandparent(a, c) from
+    // grandparent(c, e): the wrong label cannot be separated by a more specific rule.
+    let data = Dataset::new(
+        vec![
+            fact("parent(a, b)"),
+            fact("parent(b, c)"),
+            fact("parent(c, d)"),
+            fact("parent(d, e)"),
+            fact("parent(e, a)"),
+        ],
+        vec![
+            example("p1", "grandparent(a, c)"),
+            example("p2", "grandparent(b, d)"),
+        ],
+        vec![
+            example("n1", "grandparent(a, b)"),
+            // Wrongly labeled negative: it does follow from the facts.
+            example("n2", "grandparent(c, e)"),
+        ],
+    )
+    .unwrap();
+    let strict = learn(&data, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    assert!(strict.hypothesis.is_empty());
+    let mut tolerant = grandparent_bias();
+    tolerant.max_false_positives = 1;
+    let report = learn(&data, &tolerant, &SearchLimits::default()).unwrap();
+    assert_eq!(report.hypothesis.len(), 1);
+    assert_eq!(report.hypothesis[0].negatives, 1);
+    assert_eq!(report.train.false_positives, 1);
+}
+
+#[test]
+fn negation_is_used_only_when_allowed() {
+    let data = Dataset::new(
+        vec![
+            fact("person(a)"),
+            fact("person(b)"),
+            fact("person(c)"),
+            fact("person(d)"),
+            fact("married(b)"),
+            fact("married(d)"),
+        ],
+        vec![example("p1", "single(a)"), example("p2", "single(c)")],
+        vec![example("n1", "single(b)"), example("n2", "single(d)")],
+    )
+    .unwrap();
+    let mut bias = no_holdout(Bias::new(("single", 1), &[("person", 1), ("married", 1)]));
+    let without = learn(&data, &bias, &SearchLimits::default()).unwrap();
+    assert!(without.hypothesis.is_empty(), "{:?}", without.hypothesis);
+    assert!(without.search.generated > 0);
+    bias.negation = true;
+    let with = learn(&data, &bias, &SearchLimits::default()).unwrap();
+    let rules: Vec<&str> = with.hypothesis.iter().map(|l| l.clause.as_str()).collect();
+    assert_eq!(rules, ["single(V0) :- not married(V0), person(V0)."]);
+    assert_eq!(with.train.true_positives, 2);
+    assert_eq!(with.train.false_positives, 0);
+}
+
+#[test]
+fn the_holdout_is_chosen_by_id_alone_and_never_seen_by_the_search() {
+    let positives = |tag: &str| -> Vec<Example> {
+        (0..12)
+            .map(|i| example(&format!("p{i:02}"), &format!("grandparent(n{i}, {tag}{i})")))
+            .collect()
+    };
+    let background: Vec<Fact> = (0..12)
+        .flat_map(|i| {
+            [
+                fact(&format!("parent(n{i}, m{i})")),
+                fact(&format!("parent(m{i}, o{i})")),
+            ]
+        })
+        .collect();
+    let build = |tag: &str| Dataset::new(background.clone(), positives(tag), vec![]).unwrap();
+    let (a, b) = (build("o"), build("zz"));
+    let held = |d: &Dataset| -> BTreeSet<String> {
+        split(d, 5)
+            .unwrap()
+            .1
+            .positives()
+            .iter()
+            .map(|e| e.id().as_str().to_owned())
+            .collect()
+    };
+    // Same ids, different atoms: the same examples are held out.
+    assert_eq!(held(&a), held(&b));
+    assert!(!held(&a).is_empty() && held(&a).len() < 12);
+    let (train, hold) = split(&a, 5).unwrap();
+    assert_eq!(train.positives().len() + hold.positives().len(), 12);
+
+    // `a` has a rule that explains everything; in `b` the held-out examples are unexplainable.
+    let mut bias = Bias::new(("grandparent", 2), &[("parent", 2)]);
+    bias.max_body = 2;
+    let report_a = learn(&a, &bias, &SearchLimits::default()).unwrap();
+    let report_b = learn(&b, &bias, &SearchLimits::default()).unwrap();
+    assert_eq!(report_a.holdout.true_positives, report_a.holdout_examples.0);
+    // Positives of `b` were never derivable at all; the search found nothing, and said so by
+    // counts rather than by pretending.
+    assert!(report_b.hypothesis.is_empty());
+    assert_eq!(report_b.train.false_negatives, report_b.train_examples.0);
+
+    // Changing only the held-out examples changes nothing the search chose.
+    let mut changed: Vec<Example> = Vec::new();
+    for e in a.positives() {
+        if held(&a).contains(e.id().as_str()) {
+            changed.push(example(e.id().as_str(), "grandparent(q, q)"));
+        } else {
+            changed.push(e.clone());
+        }
+    }
+    let altered = Dataset::new(background.clone(), changed, vec![]).unwrap();
+    let report_c = learn(&altered, &bias, &SearchLimits::default()).unwrap();
+    assert_eq!(report_a.hypothesis, report_c.hypothesis);
+    assert_ne!(report_a.holdout, report_c.holdout);
+}
+
+#[test]
+fn candidates_are_few_canonical_and_in_a_fixed_order() {
+    let bias = |negation, max_body| {
+        let mut b = Bias::new(("t", 2), &[("p", 2)]);
+        b.negation = negation;
+        b.max_body = max_body;
+        b.checked().unwrap()
+    };
+    // One literal that must bind both head variables: p(V0, V1) or p(V1, V0).
+    let (one, cut) = generate(&bias(false, 1), 100);
+    assert_eq!(one, ["t(V0, V1) :- p(V0, V1).", "t(V0, V1) :- p(V1, V0)."]);
+    assert!(!cut);
+    // A negated literal alone never binds the head, so it is never generated.
+    assert_eq!(generate(&bias(true, 1), 100).0, one);
+
+    let (many, _) = generate(&bias(true, 3), 100_000);
+    assert_eq!(many, generate(&bias(true, 3), 100_000).0);
+    let unique: BTreeSet<&String> = many.iter().collect();
+    assert_eq!(unique.len(), many.len(), "a candidate was generated twice");
+    // Shorter bodies first.
+    let lengths: Vec<usize> = many.iter().map(|t| t.matches('(').count()).collect();
+    assert!(lengths.windows(2).all(|w| w[0] <= w[1]), "{lengths:?}");
+    // Everything generated is accepted by the evaluator's parser.
+    for text in &many {
+        assert!(Clause::parse(text).is_ok(), "{text}");
+    }
+    assert!(many.iter().any(|t| t.contains("not p(")));
+}
+
+#[test]
+fn a_hostile_search_space_ends_at_its_limits() {
+    let names: Vec<String> = (0..16).map(|i| format!("q{i}")).collect();
+    let body: Vec<(&str, usize)> = names.iter().map(|n| (n.as_str(), 3)).collect();
+    let mut bias = no_holdout(Bias::new(("t", 2), &body));
+    bias.max_body = 4;
+    bias.max_vars = 6;
+    bias.negation = true;
+    let data = Dataset::new(
+        names
+            .iter()
+            .map(|n| fact(&format!("{n}(a, b, c)")))
+            .collect(),
+        vec![example("p1", "t(a, b)"), example("p2", "t(b, c)")],
+        vec![],
+    )
+    .unwrap();
+    let limits = SearchLimits {
+        max_candidates: 5_000,
+        max_evaluations: 50,
+        ..SearchLimits::default()
+    };
+    let report = learn(&data, &bias, &limits).unwrap();
+    assert!(report.search.exhausted);
+    assert!(report.search.evaluated <= 50);
+    assert!(report.search.generated <= 5_000);
+}
+
+fn node(i: u8) -> String {
+    format!("n{i}")
+}
+
+fn scenario(edges: &[(u8, u8)], labels: &[(u8, u8, bool)]) -> Dataset {
+    let mut background: Vec<Fact> = edges
+        .iter()
+        .map(|(a, b)| fact(&format!("parent({}, {})", node(*a), node(*b))))
+        .collect();
+    background.extend((0..6).map(|i| fact(&format!("person({})", node(i)))));
+    background.push(fact("married(n0)"));
+    let (mut positives, mut negatives) = (Vec::new(), Vec::new());
+    let mut seen = BTreeSet::new();
+    for (i, &(a, b, positive)) in labels.iter().enumerate() {
+        let atom = format!("gp({}, {})", node(a), node(b));
+        if !seen.insert(atom.clone()) {
+            continue;
+        }
+        let e = example(&format!("e{i:03}"), &atom);
+        if positive {
+            positives.push(e)
+        } else {
+            negatives.push(e)
+        }
+    }
+    Dataset::new(background, positives, negatives).unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    /// Whatever the labels, the search is deterministic, respects its own bias, and the measured
+    /// coverage of the whole hypothesis is the union of what each clause covers alone, which is
+    /// the fact that lets the search solve each candidate only once.
+    #[test]
+    fn the_search_respects_its_bias_and_coverage_is_a_union(
+        edges in proptest::collection::vec((0u8..6, 0u8..6), 0..12),
+        labels in proptest::collection::vec((0u8..6, 0u8..6, any::<bool>()), 0..14),
+        max_fp in 0usize..3,
+        min_support in 1usize..3,
+    ) {
+        let data = scenario(&edges, &labels);
+        let mut bias = Bias::new(("gp", 2), &[("parent", 2), ("person", 1), ("married", 1)]);
+        bias.max_body = 2;
+        bias.negation = true;
+        bias.max_false_positives = max_fp;
+        bias.min_support = min_support;
+        let limits = SearchLimits { max_candidates: 600, max_evaluations: 600, ..SearchLimits::default() };
+        let report = learn(&data, &bias, &limits).unwrap();
+        prop_assert_eq!(&report, &learn(&data, &bias, &limits).unwrap());
+
+        for learned in &report.hypothesis {
+            prop_assert!(learned.positives >= min_support);
+            prop_assert!(learned.negatives <= max_fp);
+        }
+        prop_assert!(report.hypothesis.len() <= report.train_examples.0.max(1));
+
+        let (train, _) = split(&data, bias.holdout_one_in).unwrap();
+        let clauses = report.clauses();
+        let whole = evaluate(&train, &clauses, limits.solve).unwrap();
+        let mut union_positives = vec![false; train.positives().len()];
+        let mut union_negatives = vec![false; train.negatives().len()];
+        for clause in &clauses {
+            let alone = evaluate(&train, std::slice::from_ref(clause), limits.solve).unwrap();
+            for (u, c) in union_positives.iter_mut().zip(alone.positives()) { *u |= c; }
+            for (u, c) in union_negatives.iter_mut().zip(alone.negatives()) { *u |= c; }
+        }
+        prop_assert_eq!(whole.positives(), &union_positives[..]);
+        prop_assert_eq!(whole.negatives(), &union_negatives[..]);
+        prop_assert_eq!(report.train, whole.metrics());
+        let m = report.train;
+        prop_assert_eq!(m.true_positives + m.false_negatives, report.train_examples.0);
+        prop_assert_eq!(m.false_positives + m.true_negatives, report.train_examples.1);
+    }
+}

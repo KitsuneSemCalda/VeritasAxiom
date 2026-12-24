@@ -725,6 +725,34 @@ impl Model {
         self.program.knows(pred)
     }
 
+    /// Whether the ground atom `fact`, such as `ancestor(alice, carol)`, is in the model.
+    ///
+    /// The answer of [`Model::query`] for a ground atom, found by looking the tuple up instead of
+    /// scanning the predicate's table, so the cost does not grow with the table. An unknown
+    /// predicate, or one with another arity, simply does not hold.
+    ///
+    /// # Errors
+    /// [`InferError::Syntax`] when `fact` is not a single ground atom.
+    pub fn holds(&self, fact: &str) -> Result<bool, InferError> {
+        let atom = parse_query_atom(fact)?;
+        let tuple: Option<Tuple> = atom
+            .args
+            .iter()
+            .map(|term| match term {
+                Term::Const(value) => Some(value.clone()),
+                Term::Var(_) => None,
+            })
+            .collect();
+        let tuple = tuple.ok_or_else(|| InferError::Syntax {
+            line: 1,
+            message: "holds needs a ground atom".to_owned(),
+        })?;
+        Ok(self
+            .facts
+            .get(&atom.pred)
+            .is_some_and(|table| table.contains_key(&tuple)))
+    }
+
     /// Every binding of the variables in `query` (an atom such as `ancestor(alice, X)`).
     ///
     /// # Errors

@@ -123,9 +123,24 @@ connected, yet its first two literals share no bound variable, so they form 150 
 bindings before the third filters them, which passes the join's cap of `max_steps / 8` bindings.
 The same clause with its literals in a connected order is cheap. So the cost is the join order of a
 generated body, which neither the generator (it orders literals by predicate) nor the evaluator
-(it keeps the written order, and the naive reference must) controls. Two ways out, not taken yet:
-order the literals of a candidate so each shares a variable with the head or an earlier literal
-(also removes duplicates that differ only by order), or let the semi-naive path plan the join.
+(it keeps the written order, and the naive reference must) controls.
+
+First fix, in the learner (2026-12-24): each candidate is written with its positive literals in a
+connected order (the first mentions a head variable, each next one shares a variable with those
+already placed, negated literals last), and its non-head variables are renamed to the smallest
+spelling, so a clause reached by two orders of its literals is generated once. `veritas-infer` is
+unchanged. 1 262 candidates became 200 (219 before the canonical renaming, which found one more
+duplicate that an independent brute-force check caught).
+
+| Chains | Time before | Time after | Skipped before | Skipped after |
+|---|---|---|---|---|
+| 10 | 0.54 s | 0.07 s | 0 | 0 |
+| 50 | 5.3 s | 0.48 s | 180 | 9 |
+| 200 | 10.7 s | 1.2 s | 672 | 89 |
+
+What is left is not order: a body whose parts meet only through the head (`parent(V0, V2),
+parent(V1, V3)`) is a product by nature, and a join on a second column has no index. The second
+step, planning the join inside `veritas-infer`, is measured against these numbers.
 `max_steps` now counts tuples examined, which are fewer: a program that exhausted the budget before can
 finish, the reverse cannot happen. The property `semi_naive_equals_naive` runs 400 cases and did **not**
 catch a deliberately wrong lookup at that size (it did at 30 000, `PROPTEST_CASES=30000`); the

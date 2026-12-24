@@ -343,7 +343,7 @@ fn negation_is_used_only_when_allowed() {
     bias.negation = true;
     let with = learn(&data, &bias, &SearchLimits::default()).unwrap();
     let rules: Vec<&str> = with.hypothesis.iter().map(|l| l.clause.as_str()).collect();
-    assert_eq!(rules, ["single(V0) :- not married(V0), person(V0)."]);
+    assert_eq!(rules, ["single(V0) :- person(V0), not married(V0)."]);
     assert_eq!(with.train.true_positives, 2);
     assert_eq!(with.train.false_positives, 0);
 }
@@ -498,6 +498,145 @@ fn linking_leaves_out_exactly_the_candidates_that_share_no_variable() {
             .id(),
         learn(&data, &off, &SearchLimits::default()).unwrap().id()
     );
+}
+
+/// The clause as (head arity, literals as (predicate, negated, variable numbers)), numbering
+/// variables by their `V<n>` names.
+fn shape(text: &str) -> (usize, Vec<(String, bool, Vec<usize>)>) {
+    let rule = Clause::parse(text).unwrap().rule().clone();
+    let number = |atom: &veritas_infer::Atom| -> Vec<usize> {
+        atom.args
+            .iter()
+            .map(|t| match t {
+                veritas_infer::Term::Var(v) => v[1..].parse().unwrap(),
+                veritas_infer::Term::Const(_) => panic!("a constant in {text}"),
+            })
+            .collect()
+    };
+    let literals = rule
+        .body
+        .iter()
+        .map(|l| (l.atom.pred.clone(), l.negated, number(&l.atom)))
+        .collect();
+    (rule.head.args.len(), literals)
+}
+
+fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for i in 0..items.len() {
+        let mut rest = items.to_vec();
+        let first = rest.remove(i);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, first);
+            all.push(tail);
+        }
+    }
+    all
+}
+
+/// The same for every clause that differs only by the order of its literals and the names of its
+/// non-head variables: the smallest sorted literal list over every renaming.
+fn canonical_key(text: &str, max_vars: usize) -> Vec<(String, bool, Vec<usize>)> {
+    let (head, literals) = shape(text);
+    let others: Vec<usize> = (head..max_vars).collect();
+    permutations(&others)
+        .into_iter()
+        .map(|perm| {
+            let rename = |v: usize| if v < head { v } else { perm[v - head] };
+            let mut renamed: Vec<_> = literals
+                .iter()
+                .map(|(p, n, args)| (p.clone(), *n, args.iter().map(|&v| rename(v)).collect()))
+                .collect();
+            renamed.sort();
+            renamed
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn a_candidate_is_written_in_an_order_that_is_cheap_to_join() {
+    let mut bias = Bias::new(("t", 2), &[("p", 2), ("q", 1)]);
+    bias.max_body = 3;
+    bias.negation = true;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    assert!(all.len() > 100);
+    for text in &all {
+        let (head, literals) = shape(text);
+        let mut bound: BTreeSet<usize> = BTreeSet::new();
+        let mut negated_seen = false;
+        for (i, (_, negated, args)) in literals.iter().enumerate() {
+            if *negated {
+                negated_seen = true;
+                assert!(
+                    args.iter().all(|v| bound.contains(v)),
+                    "unbound negation in {text}"
+                );
+                continue;
+            }
+            assert!(
+                !negated_seen,
+                "a positive literal after a negated one in {text}"
+            );
+            // The first literal, or one that starts another part of the body, mentions a head
+            // variable; every other literal shares a variable with what precedes it. (A body whose
+            // parts meet only through the head is a product by nature, not by ordering.)
+            let shares = args.iter().any(|v| bound.contains(v));
+            let touches_head = args.iter().any(|&v| v < head);
+            // Or it is tied to the rest only by a negated literal, which can filter only once its
+            // variables are bound, so the positive part is a product whatever the order.
+            let tied_by_negation = literals
+                .iter()
+                .any(|(_, n, later)| *n && later.iter().any(|v| args.contains(v)));
+            assert!(
+                shares || touches_head || tied_by_negation,
+                "literal {i} shares no variable with what precedes it in {text}"
+            );
+            if i > 0 && !shares {
+                // It starts a new part, so nothing later could have continued the current one.
+                assert!(
+                    literals[i + 1..]
+                        .iter()
+                        .filter(|(_, n, _)| !n)
+                        .all(|(_, _, later)| !later.iter().any(|v| bound.contains(v))),
+                    "a literal that continues a part comes after one that starts a new part in {text}"
+                );
+            }
+            bound.extend(args.iter().copied());
+        }
+    }
+}
+
+#[test]
+fn a_clause_is_generated_once_however_its_literals_were_reached() {
+    for (max_body, expected) in [(1, 2), (2, 28)] {
+        let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+        bias.max_body = max_body;
+        let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+        let keys: BTreeSet<_> = all.iter().map(|t| canonical_key(t, 4)).collect();
+        assert_eq!(
+            keys.len(),
+            all.len(),
+            "max_body {max_body}: a clause came out twice"
+        );
+        assert_eq!(all.len(), expected, "max_body {max_body}");
+    }
+    let mut bias = Bias::new(("t", 2), &[("p", 2), ("q", 1)]);
+    bias.max_body = 3;
+    bias.negation = true;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    let keys: BTreeSet<_> = all.iter().map(|t| canonical_key(t, 4)).collect();
+    assert_eq!(keys.len(), all.len(), "an isomorphic clause came out twice");
+
+    // The grandparent rule in the two orders a naive generator reaches it by.
+    let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+    bias.max_body = 2;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V2), p(V2, V1).".to_owned()));
+    assert!(!all.contains(&"t(V0, V1) :- p(V2, V1), p(V0, V2).".to_owned()));
 }
 
 #[test]

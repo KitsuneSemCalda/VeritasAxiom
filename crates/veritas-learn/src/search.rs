@@ -203,6 +203,7 @@ pub(crate) fn generate(bias: &Bias, cap: usize) -> (Vec<String>, bool) {
         .flat_map(|p| std::iter::once((p, false)).chain(bias.negation.then_some((p, true))))
         .collect();
     let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
     for length in 1..=bias.max_body {
         let mut generator = Generator {
             bias,
@@ -210,6 +211,7 @@ pub(crate) fn generate(bias: &Bias, cap: usize) -> (Vec<String>, bool) {
             length,
             cap,
             out: &mut out,
+            seen: &mut seen,
             truncated: false,
         };
         generator.extend(&mut Vec::new(), bias.target.arity, 0);
@@ -226,6 +228,8 @@ struct Generator<'a> {
     length: usize,
     cap: usize,
     out: &'a mut Vec<String>,
+    /// Texts already generated: the same clause reached by two orders of its literals is one.
+    seen: &'a mut BTreeSet<String>,
     truncated: bool,
 }
 
@@ -300,22 +304,76 @@ impl Generator<'_> {
         {
             return;
         }
+        let text = self.canonical(head, chosen);
+        if self.seen.contains(&text) {
+            return;
+        }
         if self.out.len() >= self.cap {
             self.truncated = true;
             return;
         }
-        let vars = |args: &[usize]| {
+        self.seen.insert(text.clone());
+        self.out.push(text);
+    }
+
+    /// The smallest text over every renaming of the body's own variables, so two clauses that
+    /// differ only by those names, or by the order their literals were reached in, are one.
+    fn canonical(&self, head: usize, chosen: &[Literal]) -> String {
+        let own: Vec<usize> = chosen
+            .iter()
+            .flat_map(|(_, args)| args.iter().copied())
+            .filter(|&v| v >= head)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if own.len() < 2 {
+            return self.render(head, &connected_order(head, chosen));
+        }
+        let mut best: Option<String> = None;
+        for perm in permutations(&own) {
+            let renamed: Vec<Literal> = chosen
+                .iter()
+                .map(|(key, args)| {
+                    let args = args
+                        .iter()
+                        .map(|&v| if v < head { v } else { perm[v - head] })
+                        .collect();
+                    (*key, args)
+                })
+                .collect();
+            let text = self.render(head, &connected_order(head, &renamed));
+            if best.as_ref().is_none_or(|b| text < *b) {
+                best = Some(text);
+            }
+        }
+        best.unwrap_or_default()
+    }
+
+    /// The clause text, variables numbered by first appearance: the head's first, then the body's
+    /// in the order written.
+    fn render(&self, head: usize, ordered: &[Literal]) -> String {
+        let mut names: Vec<usize> = (0..head).collect();
+        let mut name = |v: usize| -> usize {
+            names.iter().position(|&n| n == v).unwrap_or_else(|| {
+                names.push(v);
+                names.len() - 1
+            })
+        };
+        let vars = |args: &[usize], name: &mut dyn FnMut(usize) -> usize| {
             args.iter()
-                .map(|v| format!("V{v}"))
+                .map(|&v| format!("V{}", name(v)))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
         let mut text = format!(
             "{}({}) :- ",
             self.bias.target.pred,
-            vars(&(0..head).collect::<Vec<_>>())
+            (0..head)
+                .map(|v| format!("V{v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
-        for (i, ((p, negated), args)) in chosen.iter().enumerate() {
+        for (i, ((p, negated), args)) in ordered.iter().enumerate() {
             if i > 0 {
                 text.push_str(", ");
             }
@@ -324,11 +382,11 @@ impl Generator<'_> {
                 "{}{}({})",
                 if *negated { "not " } else { "" },
                 self.bias.body[*p].pred,
-                vars(args)
+                vars(args, &mut name)
             );
         }
         text.push('.');
-        self.out.push(text);
+        text
     }
 }
 
@@ -350,4 +408,59 @@ fn linked(head: usize, chosen: &[Literal]) -> bool {
             return joined.iter().all(|&j| j);
         }
     }
+}
+
+/// The body in an order that is cheap to join: positive literals first, each after the first
+/// sharing a variable with one already placed, then the negated ones. The first is the smallest
+/// literal that mentions a head variable; among the rest the smallest wins, so a clause has one
+/// order however its literals were reached. `veritas-infer` joins in the order written, and a
+/// literal that shares no bound variable with what came before makes a cartesian product.
+fn connected_order(head: usize, chosen: &[Literal]) -> Vec<Literal> {
+    let mut left: Vec<&Literal> = chosen.iter().collect();
+    left.sort();
+    let (mut positive, negative): (Vec<&Literal>, Vec<&Literal>) =
+        left.into_iter().partition(|((_, negated), _)| !negated);
+    let mut ordered: Vec<Literal> = Vec::with_capacity(chosen.len());
+    let mut bound: BTreeSet<usize> = BTreeSet::new();
+    while !positive.is_empty() {
+        let pick = if ordered.is_empty() {
+            positive
+                .iter()
+                .position(|(_, args)| args.iter().any(|&v| v < head))
+        } else {
+            positive
+                .iter()
+                .position(|(_, args)| args.iter().any(|v| bound.contains(v)))
+        }
+        .or_else(|| {
+            // Nothing shares a bound variable: a second component rooted at the head.
+            positive
+                .iter()
+                .position(|(_, args)| args.iter().any(|&v| v < head))
+        })
+        .unwrap_or(0);
+        let literal = positive.remove(pick);
+        bound.extend(literal.1.iter().copied());
+        ordered.push(literal.clone());
+    }
+    ordered.extend(negative.into_iter().cloned());
+    ordered
+}
+
+/// Every ordering of `items`. Small by construction: a clause has at most [`crate::MAX_VARS`]
+/// variables, and the head's are not permuted.
+fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for i in 0..items.len() {
+        let mut rest = items.to_vec();
+        let first = rest.remove(i);
+        for mut tail in permutations(&rest) {
+            tail.insert(0, first);
+            all.push(tail);
+        }
+    }
+    all
 }

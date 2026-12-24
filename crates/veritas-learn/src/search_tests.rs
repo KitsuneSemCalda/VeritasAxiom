@@ -435,6 +435,71 @@ fn candidates_are_few_canonical_and_in_a_fixed_order() {
     assert!(many.iter().any(|t| t.contains("not p(")));
 }
 
+/// Connectivity by a different method from the generator's: components of variables, merged by
+/// every literal, with the head's variables as the first one.
+fn connected(text: &str) -> bool {
+    let rule = Clause::parse(text).unwrap().rule().clone();
+    let names = |atom: &veritas_infer::Atom| -> Vec<String> {
+        atom.args
+            .iter()
+            .filter_map(|t| match t {
+                veritas_infer::Term::Var(v) => Some(v.clone()),
+                veritas_infer::Term::Const(_) => None,
+            })
+            .collect()
+    };
+    let mut groups: Vec<BTreeSet<String>> = vec![names(&rule.head).into_iter().collect()];
+    for literal in &rule.body {
+        let vars: BTreeSet<String> = names(&literal.atom).into_iter().collect();
+        let (touching, rest): (Vec<_>, Vec<_>) =
+            groups.into_iter().partition(|g| !g.is_disjoint(&vars));
+        groups = rest;
+        groups.push(touching.into_iter().flatten().chain(vars).collect());
+    }
+    groups.len() == 1
+}
+
+#[test]
+fn linking_leaves_out_exactly_the_candidates_that_share_no_variable() {
+    let make = |linked| {
+        let mut b = Bias::new(("t", 2), &[("p", 2), ("q", 2)]);
+        b.max_body = 2;
+        b.max_vars = 4;
+        b.linked = linked;
+        b.checked().unwrap()
+    };
+    let (with, _) = generate(&make(true), 1_000_000);
+    let (without, _) = generate(&make(false), 1_000_000);
+    let kept: BTreeSet<&String> = with.iter().collect();
+    let all: BTreeSet<&String> = without.iter().collect();
+    assert!(kept.is_subset(&all));
+    assert!(
+        with.len() < without.len(),
+        "{} {}",
+        with.len(),
+        without.len()
+    );
+    for text in &with {
+        assert!(connected(text), "linked search generated {text}");
+    }
+    for text in all.difference(&kept) {
+        assert!(!connected(text), "linking dropped {text}");
+    }
+    // A clause the unlinked space has and linking drops: a side condition on unrelated variables.
+    assert!(without.contains(&"t(V0, V1) :- p(V0, V1), q(V2, V3).".to_owned()));
+    assert!(!with.contains(&"t(V0, V1) :- p(V0, V1), q(V2, V3).".to_owned()));
+    // Linking is part of the bias, so it is part of the report's identity.
+    let data = family_dataset(&[]);
+    let mut off = grandparent_bias();
+    off.linked = false;
+    assert_ne!(
+        learn(&data, &grandparent_bias(), &SearchLimits::default())
+            .unwrap()
+            .id(),
+        learn(&data, &off, &SearchLimits::default()).unwrap().id()
+    );
+}
+
 #[test]
 fn a_hostile_search_space_ends_at_its_limits() {
     let names: Vec<String> = (0..16).map(|i| format!("q{i}")).collect();
@@ -536,5 +601,31 @@ proptest! {
         let m = report.train;
         prop_assert_eq!(m.true_positives + m.false_negatives, report.train_examples.0);
         prop_assert_eq!(m.false_positives + m.true_negatives, report.train_examples.1);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+
+    /// Linking never costs fit: on the examples, a literal unconnected to the rest has one value
+    /// for all of them, so the unlinked space adds no coverage the linked one lacks.
+    #[test]
+    fn linking_does_not_change_what_fits_the_examples(
+        edges in proptest::collection::vec((0u8..6, 0u8..6), 0..10),
+        labels in proptest::collection::vec((0u8..6, 0u8..6, any::<bool>()), 0..12),
+    ) {
+        let data = scenario(&edges, &labels);
+        let mut linked = Bias::new(("gp", 2), &[("parent", 2), ("person", 1), ("married", 1)]);
+        linked.max_body = 2;
+        linked.negation = true;
+        let mut unlinked = linked.clone();
+        unlinked.linked = false;
+        let limits = SearchLimits { max_candidates: 20_000, max_evaluations: 20_000, ..SearchLimits::default() };
+        let a = learn(&data, &linked, &limits).unwrap();
+        let b = learn(&data, &unlinked, &limits).unwrap();
+        prop_assume!(!a.search.exhausted && !b.search.exhausted);
+        prop_assert!(a.search.generated <= b.search.generated);
+        prop_assert_eq!(a.train, b.train);
+        prop_assert_eq!(a.holdout, b.holdout);
     }
 }

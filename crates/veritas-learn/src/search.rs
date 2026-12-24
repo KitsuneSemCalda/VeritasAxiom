@@ -296,6 +296,7 @@ impl Generator<'_> {
             || chosen
                 .iter()
                 .any(|((_, negated), args)| *negated && !args.iter().all(|&v| bound(v)))
+            || (self.bias.linked && !linked(head, chosen))
         {
             return;
         }
@@ -328,5 +329,25 @@ impl Generator<'_> {
         }
         text.push('.');
         self.out.push(text);
+    }
+}
+
+/// Whether every literal is reachable from the head: starting from the head's variables, a literal
+/// that mentions a reached variable reaches all of its own.
+fn linked(head: usize, chosen: &[Literal]) -> bool {
+    let mut reached: BTreeSet<usize> = (0..head).collect();
+    let mut joined = vec![false; chosen.len()];
+    loop {
+        let mut grew = false;
+        for (i, (_, args)) in chosen.iter().enumerate() {
+            if !joined[i] && args.iter().any(|v| reached.contains(v)) {
+                joined[i] = true;
+                grew = true;
+                reached.extend(args.iter().copied());
+            }
+        }
+        if !grew {
+            return joined.iter().all(|&j| j);
+        }
     }
 }

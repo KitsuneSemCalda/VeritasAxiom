@@ -109,12 +109,23 @@ limits, 1 262 candidates generated and evaluated:
 | 50 | 5.3 s | 180 | yes |
 | 200 | 10.7 s | 672 | yes |
 
-The search time is not the example count any more. It is the candidates that join literals sharing
-no variable (a cartesian product): each runs into the 100 000-step budget, is skipped, and marks the
-search `exhausted`. That is reported, not hidden, but it is most of the time. Not done: requiring each
-body literal to share a variable with the head or an earlier literal, which would remove those
-candidates and also the rules that need an unconnected side condition. It changes what can be
-learned, so it waits for the operator's decision.
+The search time is not the example count any more. It is candidates that run into the 100 000-step
+budget: each is skipped and marks the search `exhausted` (reported, not hidden).
+
+First guess, since disproved: that these were clauses joining literals with no variable in common.
+`Bias::linked` (default on) now leaves those out, which costs nothing on the examples (a property
+test shows identical train and holdout metrics with it on and off), but it removed only 212 of 1 262
+candidates and the search at 50 chains went from 5.3 s to 4.8 s, still with 152 skipped.
+
+Cause, found with a probe on the 50-chain dataset: `veritas-infer` joins body literals in the order
+they are written. `grandparent(V0, V1) :- parent(V2, V0), parent(V1, V3), parent(V3, V2).` is
+connected, yet its first two literals share no bound variable, so they form 150 x 150 partial
+bindings before the third filters them, which passes the join's cap of `max_steps / 8` bindings.
+The same clause with its literals in a connected order is cheap. So the cost is the join order of a
+generated body, which neither the generator (it orders literals by predicate) nor the evaluator
+(it keeps the written order, and the naive reference must) controls. Two ways out, not taken yet:
+order the literals of a candidate so each shares a variable with the head or an earlier literal
+(also removes duplicates that differ only by order), or let the semi-naive path plan the join.
 `max_steps` now counts tuples examined, which are fewer: a program that exhausted the budget before can
 finish, the reverse cannot happen. The property `semi_naive_equals_naive` runs 400 cases and did **not**
 catch a deliberately wrong lookup at that size (it did at 30 000, `PROPTEST_CASES=30000`); the

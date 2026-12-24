@@ -48,6 +48,12 @@ pub struct Bias {
     pub negation: bool,
     /// Whether a body may use the target predicate itself. Not supported yet.
     pub recursion: bool,
+    /// Whether every body literal must be connected to the head through shared variables.
+    /// Default true. Within one dataset a literal with no variable in common with the rest has the
+    /// same value for every example, so it can only repeat or empty the rest of the clause; leaving
+    /// such candidates out loses nothing on the examples and avoids their cartesian products. Turn
+    /// it off only to search the whole space.
+    pub linked: bool,
     /// Most negative examples one accepted clause may derive. Default 0.
     pub max_false_positives: usize,
     /// Fewest positive examples one accepted clause must derive; a rule that fits one example is
@@ -77,6 +83,7 @@ impl Bias {
             max_vars: 4,
             negation: false,
             recursion: false,
+            linked: true,
             max_false_positives: 0,
             min_support: 2,
             holdout_one_in: 5,
@@ -142,11 +149,12 @@ impl Bias {
         }
         let _ = writeln!(
             out,
-            "limits\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "limits\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.max_body,
             self.max_vars,
             self.negation,
             self.recursion,
+            self.linked,
             self.max_false_positives,
             self.min_support,
             self.holdout_one_in

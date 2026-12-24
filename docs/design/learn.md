@@ -80,6 +80,10 @@ Bias {
   `Program::parse` enforces anyway; the generator also avoids producing unsafe clauses to save budget.
 - Negation uses the engine's stratification. A candidate that does not stratify is skipped and
   counted, not an error.
+- `linked` (default true) keeps only clauses whose body literals are connected to the head through
+  shared variables. Within one dataset an unconnected literal has the same value for every example, so
+  leaving such clauses out cannot change what fits the examples (a property test checks it); it can
+  matter when the rule is applied to other data, which is why it can be turned off.
 - `recursion` is a bias flag, default false. Decision 1 puts it in v1, so a body may use the target
   predicate. Recursive candidates must stratify, are evaluated under the same step budget, and
   coverage of a recursive clause is always measured on the whole program (the clause plus the

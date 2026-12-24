@@ -41,6 +41,7 @@ struct Args {
     promotions: bool,
     learn: Option<PathBuf>,
     bias: Option<PathBuf>,
+    promote_learned: Option<String>,
     explain: Option<String>,
     refresh: bool,
     observatory: bool,
@@ -57,7 +58,7 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -81,6 +82,7 @@ fn parse_args() -> Result<Args, String> {
     let mut promotions = false;
     let mut learn = None;
     let mut bias = None;
+    let mut promote_learned = None;
     let mut refresh = false;
     let mut observatory = false;
     let mut port: Option<u16> = None;
@@ -161,6 +163,7 @@ fn parse_args() -> Result<Args, String> {
             "--inspect" => inspect = Some(value),
             "--learn" => learn = Some(PathBuf::from(value)),
             "--bias" => bias = Some(PathBuf::from(value)),
+            "--promote-learned" => promote_learned = Some(value),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
             "--state" => state = Some(PathBuf::from(value)),
@@ -187,6 +190,7 @@ fn parse_args() -> Result<Args, String> {
         capabilities,
         promotions,
         learn.is_some(),
+        promote_learned.is_some(),
         explain.is_some(),
         refresh,
         observatory,
@@ -198,7 +202,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -225,6 +229,7 @@ fn parse_args() -> Result<Args, String> {
             || capabilities
             || promotions
             || learn.is_some()
+            || promote_learned.is_some()
             || explain.is_some()
             || refresh
             || observatory
@@ -278,6 +283,7 @@ fn parse_args() -> Result<Args, String> {
             promotions,
             learn,
             bias,
+            promote_learned,
             explain,
             refresh,
             observatory,
@@ -820,6 +826,33 @@ fn run_learn(
     }
 }
 
+/// `--promote-learned`: write a proposal (a `veritas` block and a patch) for the operator to review.
+/// The constitution is not touched.
+fn run_promote(args: &Args, model: &veritas_infer::Model, id: &str) -> ExitCode {
+    let Some(state) = args.state.as_deref() else {
+        eprintln!("veritas-engine: reports live in the state directory; do not use --no-state");
+        return ExitCode::from(1);
+    };
+    match veritas_engine::learned::promote(model, state, id) {
+        Ok(proposal) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "markdown": proposal.markdown,
+                    "patch": proposal.patch,
+                    "next": "read the markdown; to adopt it, apply the patch inside the repository that holds constitution/, then regenerate the manifest yourself. Nothing was applied.",
+                }))
+                .unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_attest(server: &EngineServer) -> ExitCode {
     let mut raw = String::new();
     if let Err(error) = std::io::stdin().take(65_536).read_to_string(&mut raw) {
@@ -1111,6 +1144,9 @@ async fn main() -> ExitCode {
     }
     if let (Some(dataset), Some(bias)) = (&args.learn, &args.bias) {
         return run_learn(&args, &model, dataset, bias);
+    }
+    if let Some(id) = &args.promote_learned {
+        return run_promote(&args, &model, id);
     }
     if args.observatory {
         return run_observatory(

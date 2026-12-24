@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use veritas_infer::{Limits, Model, Program};
 
-use super::{DIR, list, run};
+use super::{DIR, list, promote, render, run};
 
 fn model() -> Model {
     Program::parse("risk(X) :- danger(X).\ndanger(fire).\n")
@@ -207,4 +207,133 @@ fn a_file_too_large_or_with_unknown_fields_is_refused() {
 fn listing_a_state_without_reports_is_empty() {
     let d = Dir::new();
     assert!(list(&d.state()).is_empty());
+}
+
+fn learned(d: &Dir) -> String {
+    let data = d.file("data.json", &grandparent_dataset());
+    let bias = d.file("bias.json", BIAS);
+    run(&model(), &data, &bias, &d.state()).unwrap().id()
+}
+
+#[test]
+fn a_proposal_is_a_veritas_block_and_a_patch_that_git_accepts() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let proposal = promote(&model(), &d.state(), &id).unwrap();
+    let markdown = std::fs::read_to_string(&proposal.markdown).unwrap();
+    assert!(markdown.contains("```veritas\ngrandparent("), "{markdown}");
+    assert!(markdown.contains("Not in force"));
+    // The block is a program the engine would accept.
+    let block = markdown
+        .split("```veritas\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    veritas_infer::Program::parse(block).unwrap();
+    // The oracle: git itself says the patch creates the file, in a repository with a constitution/.
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        let repo = d.root.path().join("repo");
+        std::fs::create_dir_all(repo.join("constitution")).unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        let patch = proposal.patch.to_str().unwrap();
+        let out = git(&["apply", "--check", patch]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(git(&["apply", patch]).status.success());
+        let created = repo
+            .join("constitution")
+            .join(format!("LEARNED_{}.md", &id[..12]));
+        assert_eq!(std::fs::read_to_string(created).unwrap(), markdown);
+    }
+}
+
+#[test]
+fn only_a_64_hex_id_names_a_report() {
+    let d = Dir::new();
+    let id = learned(&d);
+    for bad in [
+        "",
+        "../learned/x",
+        &id[..12],
+        &id.to_uppercase(),
+        &format!("{id}/.."),
+    ] {
+        assert!(promote(&model(), &d.state(), bad).is_err(), "{bad}");
+    }
+    assert!(!d.state().join("proposals").exists());
+}
+
+#[test]
+fn a_report_that_fails_its_id_check_is_not_promoted() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let path = d.state().join(DIR).join(format!("{id}.json"));
+    let mut value: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let forged = value["canonical"]
+        .as_str()
+        .unwrap()
+        .replace("parent(", "parent_(");
+    value["canonical"] = Json::String(forged);
+    std::fs::write(&path, value.to_string()).unwrap();
+    let error = promote(&model(), &d.state(), &id).unwrap_err();
+    assert!(error.contains("not a valid"), "{error}");
+    assert!(!d.state().join("proposals").exists());
+}
+
+#[test]
+fn a_head_the_constitution_has_since_defined_is_refused() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let later = Program::parse("grandparent(x, y).\n")
+        .unwrap()
+        .solve(Limits::default())
+        .unwrap();
+    let error = promote(&later, &d.state(), &id).unwrap_err();
+    assert!(error.contains("grandparent"), "{error}");
+    assert!(!d.state().join("proposals").exists());
+}
+
+#[test]
+fn a_report_with_no_clause_proposes_nothing() {
+    let d = Dir::new();
+    let data = d.file("data.json", &grandparent_dataset());
+    let bias = d.file(
+        "bias.json",
+        r#"{"target": {"pred": "grandparent", "arity": 2},
+            "body": [{"pred": "parent", "arity": 2}], "min_support": 50, "holdout_one_in": 0}"#,
+    );
+    let id = run(&model(), &data, &bias, &d.state()).unwrap().id();
+    let error = promote(&model(), &d.state(), &id).unwrap_err();
+    assert!(error.contains("no clause"), "{error}");
+}
+
+#[test]
+fn a_clause_cannot_close_the_fence_and_put_text_outside_the_block() {
+    let clauses = vec!["p(X) :- q(X, \"```\\n# injected\").".to_owned()];
+    let text = render(&"a".repeat(64), &clauses);
+    let fence = text.lines().last().unwrap();
+    assert!(fence.len() > 3 && fence.chars().all(|c| c == '`'), "{text}");
+    // Every line that is only backticks is the opening or the closing fence, nothing else.
+    let opens = text
+        .lines()
+        .filter(|l| l.starts_with(fence) && l.ends_with("veritas"))
+        .count();
+    let closes = text.lines().filter(|l| *l == fence).count();
+    assert_eq!((opens, closes), (1, 1), "{text}");
 }

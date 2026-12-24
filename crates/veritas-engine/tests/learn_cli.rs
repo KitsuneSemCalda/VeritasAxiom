@@ -194,3 +194,53 @@ fn learn_and_bias_go_together_and_alone() {
         assert!(!rig.state().join("learned").exists(), "{extra:?}");
     }
 }
+
+#[test]
+fn promoting_writes_a_proposal_and_leaves_the_constitution_alone() {
+    let rig = Rig::new();
+    let (data, b) = (
+        rig.file("data.json", &dataset()),
+        rig.file("bias.json", &bias("grandparent", 2)),
+    );
+    let out = rig.run(&[
+        "--learn",
+        data.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    let id = serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    let out = rig.run(&["--promote-learned", &id]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let proposals = rig.state().join("proposals");
+    assert!(
+        std::fs::read_to_string(proposals.join(format!("{id}.md")))
+            .unwrap()
+            .contains("```veritas")
+    );
+    assert!(proposals.join(format!("{id}.patch")).is_file());
+    let after = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    assert_eq!(
+        before, after,
+        "promoting changed the constitution or its manifest"
+    );
+    // A made-up id and a malformed one are refused and write nothing more.
+    for bad in ["0".repeat(64), "../../etc/passwd".to_owned()] {
+        let out = rig.run(&["--promote-learned", &bad]);
+        assert_eq!(out.status.code(), Some(1), "{bad}");
+    }
+    assert_eq!(std::fs::read_dir(&proposals).unwrap().count(), 2);
+}

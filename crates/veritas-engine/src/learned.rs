@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use veritas_infer::{Limits, Model};
-use veritas_learn::{Bias, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, learn};
+use veritas_learn::{Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, learn};
 
 /// The folder of reports inside the state directory.
 const DIR: &str = "learned";
@@ -232,6 +232,113 @@ fn read_one(dir: &Path, name: &str) -> Json {
     }
     value["valid"] = Json::Bool(true);
     value
+}
+
+/// What `--promote-learned` wrote.
+#[derive(Debug)]
+pub struct Proposal {
+    /// The markdown file to add to the constitution, with a `veritas` block.
+    pub markdown: PathBuf,
+    /// The same file as a `git apply` patch. The engine never applies it.
+    pub patch: PathBuf,
+}
+
+const PROPOSALS: &str = "proposals";
+
+/// Turn a stored report into a proposal for the operator: a markdown file with the learned clauses
+/// in a `veritas` block, and a patch that would add it to `constitution/`. Nothing is applied and
+/// the constitution is not read or written; the operator reviews, applies the patch, and
+/// regenerates the manifest.
+///
+/// # Errors
+/// An id that is not 64 hex digits, a report that is missing or fails its id check, a report with
+/// no clause, a clause that no longer parses or whose head the constitution now defines, or a file
+/// that cannot be written.
+pub fn promote(model: &Model, state: &Path, id: &str) -> Result<Proposal, String> {
+    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("a report id is 64 lowercase hex digits".to_owned());
+    }
+    let dir = state.join(DIR);
+    let report = read_one(&dir, &format!("{id}.json"));
+    if report["valid"] != true {
+        return Err(format!(
+            "report {id} is not a valid stored report: {}",
+            report["why"].as_str().unwrap_or("not found")
+        ));
+    }
+    let canonical = report["canonical"].as_str().unwrap_or_default();
+    let mut clauses = Vec::new();
+    for line in canonical.lines().filter(|l| l.starts_with("clause\t")) {
+        let text = line.splitn(5, '\t').nth(4).unwrap_or_default();
+        let clause = Clause::parse(text).map_err(|e| format!("a stored clause: {e}"))?;
+        if clause.as_str() != text || text.contains(['\n', '\r']) {
+            return Err("a stored clause is not in canonical single-line form".to_owned());
+        }
+        if model.knows(&clause.rule().head.pred) {
+            return Err(format!(
+                "the constitution now uses `{}`; a learned rule for it is refused",
+                clause.rule().head.pred
+            ));
+        }
+        clauses.push(text.to_owned());
+    }
+    if clauses.is_empty() {
+        return Err("the report learned no clause; there is nothing to propose".to_owned());
+    }
+    let file = format!("LEARNED_{}.md", &id[..12]);
+    let markdown = render(id, &clauses);
+    let out = state.join(PROPOSALS);
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let written = Proposal {
+        markdown: out.join(format!("{id}.md")),
+        patch: out.join(format!("{id}.patch")),
+    };
+    write_atomic(&written.markdown, &markdown)?;
+    write_atomic(&written.patch, &patch(&file, &markdown))?;
+    Ok(written)
+}
+
+fn write_atomic(target: &Path, text: &str) -> Result<(), String> {
+    let temporary = target.with_extension("tmp");
+    std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    std::fs::rename(&temporary, target).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// The markdown. The fence is longer than any run of backticks in a clause, so a string constant
+/// cannot close the block early and put text outside it.
+fn render(id: &str, clauses: &[String]) -> String {
+    let longest = clauses
+        .iter()
+        .map(|c| c.split(|ch| ch != '`').map(str::len).max().unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    let mut out = format!(
+        "# Learned rules {}\n\nProposed by `veritas-engine --learn`, report `{id}`. Not in force: it only counts once you\nreview it, add it to `constitution/` and regenerate the manifest. A learned rule is a candidate,\nnot a fact; the report holds its examples and its held-out measurement.\n\n{fence}veritas\n",
+        &id[..12]
+    );
+    for clause in clauses {
+        out.push_str(clause);
+        out.push('\n');
+    }
+    out.push_str(&fence);
+    out.push('\n');
+    out
+}
+
+/// A `git apply` patch that creates `constitution/<file>`.
+fn patch(file: &str, text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = format!(
+        "diff --git a/constitution/{file} b/constitution/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/constitution/{file}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in lines {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]

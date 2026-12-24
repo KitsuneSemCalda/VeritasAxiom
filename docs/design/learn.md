@@ -256,7 +256,7 @@ In this order, each ending in a commit with its tests and checks:
 2. Evaluation by `veritas-infer` with integer metrics, differential against `solve_naive`.
 3. Non-recursive search, then recursion, with the guards above.
 4. Engine CLI: `--learn`, report storage, observatory listing. **Done.** `veritas-engine --learn <dataset.json> --bias <bias.json>` writes `<state>/learned/<id>.json` (the id is the hash of the canonical text, which the file carries) and the Observatory lists them under *Learned*, marking a file whose id does not match as invalid. The bias file has no `reserved` field: the engine fills it with the bias's predicates that the constitution already knows (`Model::knows`). The search limits are optional fields of the bias file, capped by the library's ceilings.
-5. `--promote-learned`: block and patch, constitution untouched.
+5. `--promote-learned`: block and patch, constitution untouched. **Done.** `veritas-engine --promote-learned <report id>` re-checks the stored report, then writes `<state>/proposals/<id>.md` (a `veritas` block) and `<id>.patch` (creates `constitution/LEARNED_<id12>.md`; `git apply --check` is the test oracle). Nothing is applied. Limit: it checks that no head is already used, not that the whole program stays stratifiable with the constitution; adopting the file and regenerating the manifest is the operator's step, and `--check` then judges it.
 6. The agent's read-only `learn` operation.
 7. Export from decisions and the ledger.
 8. `docs/security-boundaries.md` rows, benchmarks in `docs/maturity/baseline.md`, final report.

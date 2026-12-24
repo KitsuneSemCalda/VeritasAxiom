@@ -82,7 +82,7 @@ optimization of `veritas-infer` is justified by the real workload. The synthetic
 for a library that grows by orders of magnitude. The example refuses to time a call whose facts were
 rejected. Optimization stays closed until a measured workload asks for it.
 
-### Learner (`cargo run --release -p veritas-learn --example bench`)
+### Learner (`cargo run --release -p veritas-learn --example bench_learn`)
 
 Median of 7 runs, same machine, 2026-12-23.
 

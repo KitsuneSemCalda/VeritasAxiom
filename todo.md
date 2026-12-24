@@ -233,7 +233,12 @@ Every historical finding has a current disposition or an explicit reproduction b
   on terminating runs and check exhaustion separately.
   Progress: `props.rs::semi_naive_equals_naive` already covers recursion, negation and budgets over
   generated programs; added `task_facts_agree_across_evaluators` (input facts, three evaluators,
-  budget monotonicity; passes at 400 cases, 1.95.0). Open: parser/serializer round trips, arity mismatch.
+  budget monotonicity; passes at 400 cases, 1.95.0). Round trip: found that `Value`'s `Display` (Rust
+  `{:?}`) emits `\t`, `\r`, `\0` and `\u{..}` which the parser refused, so a rendered rule with
+  such a string did not parse back. Fixed in the parser (accepts those escapes; `Display` and so
+  justification identities unchanged); tests `a_rendered_string_with_control_characters_parses_back`
+  (seen to fail without the fix) and `rendered_rules_parse_back_to_the_same_rules`. Workspace at this
+  change: 1,076 passed, 0 failed. Open: arity mismatch, atom-level round trips.
 - [ ] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure

@@ -77,6 +77,19 @@ fn lex(source: &str) -> Result<Vec<Lexed>, InferError> {
                                 Some('n') => text.push('\n'),
                                 Some('"') => text.push('"'),
                                 Some('\\') => text.push('\\'),
+                                // The other escapes `Value`'s `Display` (Rust's `{:?}`) can emit,
+                                // so rendered rules parse back to the same rules.
+                                Some('t') => text.push('\t'),
+                                Some('r') => text.push('\r'),
+                                Some('0') => text.push('\0'),
+                                Some('u') => {
+                                    let (ch, next) =
+                                        unicode_escape(&chars, i + 1).ok_or_else(|| {
+                                            syntax(line, "bad \\u{...} escape in string")
+                                        })?;
+                                    text.push(ch);
+                                    i = next;
+                                }
                                 _ => return Err(syntax(line, "unknown escape in string")),
                             }
                         }
@@ -260,4 +273,29 @@ pub fn parse_query_atom(source: &str) -> Result<Atom, InferError> {
         return Err(syntax(parser.line(), "expected a single atom"));
     }
     Ok(atom)
+}
+
+/// Parse `{hex}` at `at` (just after `\u`): the character and the index of its closing brace.
+fn unicode_escape(chars: &[char], at: usize) -> Option<(char, usize)> {
+    if chars.get(at) != Some(&'{') {
+        return None;
+    }
+    let mut value: u32 = 0;
+    let mut digits = 0;
+    let mut i = at + 1;
+    while let Some(c) = chars.get(i) {
+        if *c == '}' {
+            return (digits > 0)
+                .then_some(())
+                .and(char::from_u32(value))
+                .map(|ch| (ch, i));
+        }
+        digits += 1;
+        if digits > 6 {
+            return None;
+        }
+        value = value * 16 + c.to_digit(16)?;
+        i += 1;
+    }
+    None
 }

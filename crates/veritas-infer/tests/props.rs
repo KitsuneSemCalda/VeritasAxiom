@@ -351,6 +351,31 @@ proptest! {
         }
     }
 
+    /// Rendering a program's rules and parsing the text gives the same rules back, for any string
+    /// constant (quotes, backslashes, control and non-ASCII characters), extreme integers and
+    /// anonymous variables.
+    #[test]
+    fn rendered_rules_parse_back_to_the_same_rules(
+        text in proptest::collection::vec(any::<char>(), 0..12).prop_map(|c| c.into_iter().collect::<String>()),
+        int in prop_oneof![Just(i64::MIN), Just(i64::MAX), any::<i64>()],
+        negated in any::<bool>(),
+    ) {
+        let escaped = format!("{text:?}");
+        let sign = if negated { "not " } else { "" };
+        let source = format!(
+            "base({escaped}, {int}, sym).\nout(X, _) :- base(X, _, _), {sign}base(_, {int}, Y), other(Y, _).\nother(sym, 1).\n"
+        );
+        let Ok(program) = Program::parse(&source) else { return Ok(()) };
+        let Ok(model) = program.solve(Limits { max_steps: 100_000 }) else { return Ok(()) };
+        let rendered: String = (0..model.rules().len())
+            .map(|i| format!("{}\n", model.rule_text(i).unwrap()))
+            .collect();
+        let Ok(again) = Program::parse(&rendered) else {
+            return Err(TestCaseError::fail(format!("rendered text does not parse:\n{rendered}")));
+        };
+        prop_assert_eq!(again.rules(), program.rules(), "\n{}", rendered);
+    }
+
     /// A tiny budget is an error, never a hang or a partial model.
     #[test]
     fn a_small_budget_fails_cleanly(rules in program(false), steps in 0u64..40) {

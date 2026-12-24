@@ -233,3 +233,27 @@ fn with_task_facts_extends_a_model_without_changing_the_original() {
     assert_eq!(extended.query("needs_review(F)").unwrap().len(), 1);
     assert!(base.query("needs_review(F)").unwrap().is_empty());
 }
+
+#[test]
+fn a_rendered_string_with_control_characters_parses_back() {
+    for text in [
+        "a\tb",
+        "cr\rlf",
+        "nul\0",
+        "\u{1}",
+        "\u{7f}",
+        "\u{200b}",
+        "é\"\\\n",
+        "\u{10ffff}",
+    ] {
+        let program =
+            Program::parse(&format!("p({text:?}).")).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        let model = program.solve(Limits::default()).unwrap();
+        let again = Program::parse(&model.rule_text(0).unwrap()).unwrap();
+        assert_eq!(again.rules(), program.rules(), "{text:?}");
+    }
+    assert!(Program::parse("p(\"\\u{}\").").is_err());
+    assert!(Program::parse("p(\"\\u{110000}\").").is_err());
+    assert!(Program::parse("p(\"\\u{1234567}\").").is_err());
+    assert!(Program::parse("p(\"\\u41\").").is_err());
+}

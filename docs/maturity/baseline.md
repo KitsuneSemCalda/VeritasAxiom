@@ -21,6 +21,52 @@ instead of rewritten:
 - The 21 surviving `veritas-infer` mutants, the Codex exit status and the unmeasured crates in
   "Open" were not rechecked in this pass.
 
+## Baseline of the ten crates (2026-12-24, revision `a48a6ec3d`)
+
+Taken for the backlog's Baseline item. Linux 7.3.10, rustc and cargo 1.95.0 (the pinned
+toolchain). The only dirty path was `todo.md`, the backlog itself.
+
+**Commands and results.** `cargo fmt --all -- --check`: clean. `cargo clippy --workspace
+--all-targets -- -D warnings`: no warning. `cargo test --workspace --no-fail-fast`: 1063 passed,
+0 failed (every test binary reports ok; the tests that skip a program that is not installed are
+counted as passed by cargo, so this number does not say how many ran their oracle). Not run in
+this pass: CI on macOS and Windows, cargo-deny, the secret scan, fuzz targets, the constitution
+check against the operator's manifest, mutation runs, client versions of Claude Code and Codex,
+peak memory.
+
+**Workspace graph** (`cargo metadata --no-deps`, workspace edges only; dev-dependencies are none
+between workspace crates):
+
+| Crate | Depends on (workspace) | Effects found in `src/` |
+|---|---|---|
+| `veritas-calc` | none | none |
+| `veritas-infer` | none | none |
+| `veritas-proof` | none | none |
+| `veritas-classify` | infer | none |
+| `veritas-learn` | infer | none |
+| `veritas-docs` | none | files (confined writes) |
+| `veritas-constitution` | docs | reads the tree and the manifest |
+| `veritas-library` | docs | files and SQLite |
+| `veritas-knowledge` | constitution, library | stdio MCP |
+| `veritas-engine` | calc, classify, constitution, infer, knowledge, learn, library, proof | stdio MCP, state directory, subprocesses (git, a sandbox), the loopback Observatory |
+
+The graph has no cycle. `veritas-proof` has no edge to `veritas-infer`, so a bug in the engine
+cannot also hide in the checker (the representation of proofs is deliberately duplicated there).
+A search of `infer`, `proof`, `calc`, `classify` and `learn` for `std::fs`, `std::net`,
+`std::process`, `std::env`, clocks, `tokio` and `File::` found nothing outside tests. That is a
+text search, not a proof of purity. The one composition point is `veritas-engine`.
+
+**Owners of an effect.** Constitution and manifest: the operator writes, `veritas-constitution`
+verifies, nothing else reads them. Rules: `infer` deduces, `proof` checks, `engine` composes.
+State directory (decisions, ledger, evidence, capability registry, learned reports, proposals,
+datasets): `veritas-engine` only. Library entries: `veritas-library`; an agent's proposal waits in
+`pending/` until the operator approves it. Candidate rules: `veritas-learn` computes, the engine
+stores the report, only the operator changes the constitution.
+
+**Not covered here.** The per-entry-point request traces the backlog asks for (MCP, hook, CLI)
+were not redone; the existing tests and the earlier sections cover parts of them. No finding is
+reopened by this pass.
+
 ## Repository state
 
 - Branch `feat/shared-evidence`, one commit ahead of `origin/feat/shared-evidence`

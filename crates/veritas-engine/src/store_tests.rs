@@ -424,3 +424,31 @@ fn a_partial_write_or_a_failed_sync_is_cut_back_to_the_old_length() {
         Some("claim")
     );
 }
+
+/// Measurement, not a check: restart and per-change cost against the size of the file.
+/// `cargo test --release -p veritas-engine --lib store::tests::cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement; run by hand"]
+fn cost_of_a_restart_and_of_one_change_by_file_size() {
+    for n in [100_usize, 1_000, 5_000, 20_000] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&model(), "v1".parse().unwrap(), dir.path()).unwrap();
+        for i in 0..n {
+            declare(&mut s, &format!("e{i}"), "claim");
+        }
+        let bytes = std::fs::metadata(dir.path().join("epistemic.jsonl"))
+            .unwrap()
+            .len();
+        let t = std::time::Instant::now();
+        for i in 0..20 {
+            declare(&mut s, &format!("x{i}"), "claim");
+        }
+        let change = t.elapsed() / 20;
+        drop(s);
+        let t = std::time::Instant::now();
+        let again = reopen(dir.path()).unwrap();
+        let restart = t.elapsed();
+        assert_eq!(again.graph.kind_of("e0"), Some("claim"));
+        println!("{n:>6} entities {bytes:>9} bytes: one change {change:?}, restart {restart:?}");
+    }
+}

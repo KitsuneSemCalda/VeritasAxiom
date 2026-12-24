@@ -267,10 +267,11 @@ Report differential mismatches, surviving mutations and unchecked assumptions.
   The Observatory should read the same prefix without changing the file.
   Both readers should still reject invalid UTF-8 in a completed record.
 
-- [ ] Inject partial writes, failed syncs, interruptions and altered graph and ledger records.
+- [x] Inject partial writes, failed syncs, interruptions and altered graph and ledger records.
   Progress: partial write and failed sync are cut back (`a_partial_write_or_a_failed_sync_is_cut_back_to_the_old_length`,
-  mutation of the rollback length seen to fail it); altered records in `store_tests.rs`. Open: transaction
-  cloning and restart cost measurement, and the checkpoint/SQLite comparison (only if the cost justifies).
+  mutation of the rollback length seen to fail it); altered records in `store_tests.rs`. Cost measured
+  (`docs/maturity/baseline.md`, "Epistemic file cost"): linear, 15 ms per change and 125 ms restart at
+  20,000 entities; no checkpoint or SQLite justified.
   Check atomicity, in-memory and on-disk agreement, format versions, deterministic replay and
   chain coverage. Document what a complete history rewrite could hide. Measure transaction
   cloning and restart costs. Compare simpler repairs, checkpoints and SQLite only if the

@@ -294,3 +294,20 @@ deterministic test `looking_up_by_first_argument_gives_the_answers_a_full_scan_g
    platform. See `codex-check.md`.
 4. The 21 surviving mutants in `veritas-infer` (the join bound and the parser).
 5. Mutation runs for `veritas-calc`, `veritas-classify`, `veritas-library`, `veritas-engine`.
+
+## Epistemic file cost (2026-12-24, 7552c6d82+)
+
+`cargo test --release -p veritas-engine --lib store::tests::cost -- --ignored --nocapture` on Linux,
+Rust 1.95.0, one run (not a median), entities declared one change at a time:
+
+| Entities | File | One change (clone + append + sync) | Restart (replay) |
+|---:|---:|---:|---:|
+| 100 | 21 KB | 43 µs | 0.87 ms |
+| 1,000 | 213 KB | 0.43 ms | 6.6 ms |
+| 5,000 | 1.07 MB | 2.9 ms | 29.9 ms |
+| 20,000 | 4.32 MB | 15.4 ms | 125 ms |
+
+Both grow linearly: `Store::change` clones the whole store per transaction. At the sizes a session
+produces (hundreds of records) the cost is under a millisecond, so no checkpoint or SQLite is
+justified by this measurement; revisit if a file passes about 20,000 entities. Limits: one run, one
+machine, only `declare` changes, tmpfs-or-disk effects of `sync_data` not separated.

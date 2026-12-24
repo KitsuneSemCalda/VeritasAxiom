@@ -83,6 +83,19 @@ pub fn session_tag(session: Option<&str>) -> String {
 }
 
 impl Entry {
+    /// A name for this decision that outlives compaction: `d` and twelve hex digits of the SHA-256
+    /// of its line. The same line is the same decision, and a changed line is another one.
+    #[must_use]
+    pub fn id(&self) -> String {
+        let line = serde_json::to_string(self).unwrap_or_default();
+        let hex: String = Sha256::digest(line.as_bytes())
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("d{hex}")
+    }
+
     /// An entry from the answer of `decide`.
     #[must_use]
     pub fn from_decision(

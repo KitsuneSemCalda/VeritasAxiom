@@ -37,9 +37,10 @@ is a `veritas` block and a patch you may apply yourself, then regenerate the man
 applies nothing and does not touch `constitution/`. Agents have a read-only `learn` operation on
 the `knowledge` tool with inline examples and a fixed budget; it stores nothing. Design and limits:
 [`docs/design/learn.md`](docs/design/learn.md); boundaries LR-1 to LR-6 in
-[`docs/security-boundaries.md`](docs/security-boundaries.md). Not built yet: exporting datasets
-from the decisions record and ledger, and any measurement of whether learned rules generalize on
-real projects.
+[`docs/security-boundaries.md`](docs/security-boundaries.md). `--list-decisions` and `--export-dataset <labels.json>` turn decisions you labeled into a dataset
+(closed vocabularies only, no recorded text). Not built yet: exporting from the ledger, linking a
+decision to its observed outcome, and any measurement of whether learned rules generalize on real
+projects.
 
 ## Reference constitution
 

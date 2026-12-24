@@ -244,3 +244,86 @@ fn promoting_writes_a_proposal_and_leaves_the_constitution_alone() {
     }
     assert_eq!(std::fs::read_dir(&proposals).unwrap().count(), 2);
 }
+
+#[test]
+fn decisions_are_listed_labeled_exported_and_learned_from_with_the_real_binary() {
+    use veritas_engine::decisions::{Entry, record};
+    let rig = Rig::new();
+    let entry = |at: u64, tool: &str, actions: &[&str]| Entry {
+        at,
+        source: "hook".into(),
+        session: "0a1b2c3d".into(),
+        tool: tool.into(),
+        commands: vec!["x".into()],
+        actions: actions.iter().map(|a| (*a).to_owned()).collect(),
+        decision: "ask_human".into(),
+        per_action: vec![],
+        owed: vec![],
+        consulted: vec![],
+    };
+    let (mut yes, mut no) = (vec![], vec![]);
+    for i in 0..4 {
+        let (p, n) = (
+            entry(10 + i, "Bash", &["copy_personal_data"]),
+            entry(20 + i, "Bash", &["read_only"]),
+        );
+        record(&rig.state(), &p).unwrap();
+        record(&rig.state(), &n).unwrap();
+        yes.push(p.id());
+        no.push(n.id());
+    }
+    let listed = rig.run(&["--list-decisions"]);
+    assert!(listed.status.success());
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    for id in yes.iter().chain(&no) {
+        assert!(
+            listed["decisions"].to_string().contains(id.as_str()),
+            "{id}"
+        );
+    }
+    let labels = rig.file(
+        "labels.json",
+        &json!({"target": "needs_review", "reviewer": "operator", "positives": yes, "negatives": no}),
+    );
+    let before = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    let out = rig.run(&["--export-dataset", labels.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dataset = PathBuf::from(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["dataset"]
+            .as_str()
+            .unwrap(),
+    );
+    let b = rig.file(
+        "bias.json",
+        &json!({"target": {"pred": "needs_review", "arity": 1},
+                "body": [{"pred": "acts_copy_personal_data", "arity": 1}], "holdout_one_in": 0}),
+    );
+    let out = rig.run(&[
+        "--learn",
+        dataset.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        printed["clauses"][0],
+        "needs_review(V0) :- acts_copy_personal_data(V0)."
+    );
+    let after = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    assert_eq!(before, after);
+}

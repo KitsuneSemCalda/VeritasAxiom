@@ -42,6 +42,8 @@ struct Args {
     learn: Option<PathBuf>,
     bias: Option<PathBuf>,
     promote_learned: Option<String>,
+    list_decisions: bool,
+    export_dataset: Option<PathBuf>,
     explain: Option<String>,
     refresh: bool,
     observatory: bool,
@@ -58,7 +60,7 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -83,6 +85,8 @@ fn parse_args() -> Result<Args, String> {
     let mut learn = None;
     let mut bias = None;
     let mut promote_learned = None;
+    let mut list_decisions = false;
+    let mut export_dataset = None;
     let mut refresh = false;
     let mut observatory = false;
     let mut port: Option<u16> = None;
@@ -129,6 +133,10 @@ fn parse_args() -> Result<Args, String> {
             );
             continue;
         }
+        if flag == "--list-decisions" {
+            list_decisions = true;
+            continue;
+        }
         if flag == "--refresh" {
             refresh = true;
             continue;
@@ -164,6 +172,7 @@ fn parse_args() -> Result<Args, String> {
             "--learn" => learn = Some(PathBuf::from(value)),
             "--bias" => bias = Some(PathBuf::from(value)),
             "--promote-learned" => promote_learned = Some(value),
+            "--export-dataset" => export_dataset = Some(PathBuf::from(value)),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
             "--state" => state = Some(PathBuf::from(value)),
@@ -191,6 +200,8 @@ fn parse_args() -> Result<Args, String> {
         promotions,
         learn.is_some(),
         promote_learned.is_some(),
+        list_decisions,
+        export_dataset.is_some(),
         explain.is_some(),
         refresh,
         observatory,
@@ -202,7 +213,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -230,6 +241,8 @@ fn parse_args() -> Result<Args, String> {
             || promotions
             || learn.is_some()
             || promote_learned.is_some()
+            || list_decisions
+            || export_dataset.is_some()
             || explain.is_some()
             || refresh
             || observatory
@@ -284,6 +297,8 @@ fn parse_args() -> Result<Args, String> {
             learn,
             bias,
             promote_learned,
+            list_decisions,
+            export_dataset,
             explain,
             refresh,
             observatory,
@@ -826,6 +841,41 @@ fn run_learn(
     }
 }
 
+/// `--list-decisions` and `--export-dataset`: name recorded decisions, and turn the ones the
+/// operator labeled into a dataset for `--learn`.
+fn run_decision_data(args: &Args, model: &veritas_infer::Model) -> ExitCode {
+    let Some(state) = args.state.as_deref() else {
+        eprintln!("veritas-engine: decisions live in the state directory; do not use --no-state");
+        return ExitCode::from(1);
+    };
+    let print = |value: serde_json::Value| {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+        ExitCode::SUCCESS
+    };
+    if args.list_decisions {
+        return print(serde_json::json!({
+            "meaning": "recorded decisions, newest last; write the ids you judge right or wrong into a labels file",
+            "decisions": veritas_engine::export::list(state, 500),
+        }));
+    }
+    let Some(labels) = &args.export_dataset else {
+        return ExitCode::from(1);
+    };
+    match veritas_engine::export::export(model, state, labels) {
+        Ok((path, version)) => print(serde_json::json!({
+            "dataset": path, "version": version,
+            "next": "veritas-engine --learn <dataset> --bias <bias.json>; nothing was learned or changed",
+        })),
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 /// `--promote-learned`: write a proposal (a `veritas` block and a patch) for the operator to review.
 /// The constitution is not touched.
 fn run_promote(args: &Args, model: &veritas_infer::Model, id: &str) -> ExitCode {
@@ -1144,6 +1194,9 @@ async fn main() -> ExitCode {
     }
     if let (Some(dataset), Some(bias)) = (&args.learn, &args.bias) {
         return run_learn(&args, &model, dataset, bias);
+    }
+    if args.list_decisions || args.export_dataset.is_some() {
+        return run_decision_data(&args, &model);
     }
     if let Some(id) = &args.promote_learned {
         return run_promote(&args, &model, id);

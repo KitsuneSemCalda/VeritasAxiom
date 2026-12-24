@@ -17,6 +17,7 @@ pub mod decisions;
 mod derive;
 mod epistemic;
 mod evidence;
+pub mod export;
 mod hook;
 mod install;
 mod intent;

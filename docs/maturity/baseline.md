@@ -154,6 +154,46 @@ match those before it. What is left of its skipped candidates (9 and 89) is a bo
 only through the head, a product that is part of the answer, and joins on a second column, which
 have no index. Neither is addressed; nothing measured asks for an index yet.
 
+### Steps of the recursive rule (2026-12-24, revision `b23a75708`)
+
+Steps are not exposed, but the budget is exact (`the_step_budget_is_exact_at_its_edge`), so the
+number a solve uses is the smallest `max_steps` that succeeds, found by bisection. A chain of n
+`parent` edges has n(n+1)/2 `ancestor` answers. Release build, one machine; the script was a
+disposable crate outside the repository, so this section is the record.
+
+| Recursive rule | Steps per answer, n = 25 to 200 | n = 200 |
+|---|---|---|
+| `parent(X,Y), ancestor(Y,Z)` (right) | 3.0 | 60 300 |
+| `ancestor(X,Y), parent(Y,Z)` (left) | 2.0 | 40 200 |
+| `ancestor(X,Y), ancestor(Y,Z)` (double) | 13 to 142, growing | 2 855 520 |
+
+Planned and unplanned use the same steps on all three. The naive loop needs 139 425 for n = 25 and
+2 151 350 for n = 50 on the right rule.
+
+Why the right rule costs more than the left. `plan` keeps the first written literal first, so the
+right rule scans all of `parent` once per round (rounds x |parent|) and looks `ancestor` up in the
+delta by its first argument. That is invisible on a bare chain, where rounds x |parent| is about the
+number of answers, and shows when `parent` holds facts that the recursion never reaches (chain of
+100, 5 050 answers, k unrelated `parent` edges):
+
+| k | right | left | right / left |
+|---|---|---|---|
+| 0 | 15 150 | 10 100 | 1.5x |
+| 1 000 | 117 150 | 12 100 | 9.7x |
+| 10 000 | 1 035 150 | 80 800 | 12.8x |
+| 50 000 | 5 115 150 | 400 800 | 12.8x |
+
+The learner writes every recursive candidate in the right form (`connected_order` sorts the body
+predicates before the target), so it is the form exposed to this.
+
+Tried and reverted: starting the join from the literal restricted to the delta. It makes the left
+rule cheap, but on the right rule `edge(X, Y)` is then looked up by `Y`, its second column, and
+scans the whole table per delta tuple: `the_first_argument_lookup_keeps_a_long_closure_inside_the_default_budget`
+fails (chain 150, right form, over the default million steps; it takes about 34 000 as it is). No
+fixed join order wins both shapes while only the first column is indexed. Not done: an index on the
+bound column, built per solve. Nothing measured asks for it: the cost needs many base facts outside
+the recursion relative to its depth, and no workload here has that shape.
+
 ### Learning with recursion (2026-12-24)
 
 `ancestor` over a chain of n edges, every ordered pair positive and every other pair negative, one

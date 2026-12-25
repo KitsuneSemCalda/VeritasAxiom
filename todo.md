@@ -696,6 +696,12 @@ Carry the same metrics into the independent trials in P12.
   dependency-based incremental maintenance only for a measured bottleneck. Preserve logical
   premise order across physical join orders. Test cache invalidation across negative
   dependencies, stratum changes and withdrawn evidence.
+  Progress (`b23a75708`): steps of the recursive rule measured by bisecting the exact budget
+  (`docs/maturity/baseline.md`, "Steps of the recursive rule"): about 3 per answer on a chain,
+  rounds x |base table| on top when the base table holds facts the recursion never reaches (12.8x
+  between the right and left forms at 50 000 extra facts). Starting the join from the delta literal
+  was tried and reverted: it fails the existing 150-edge closure test, because the bound column is
+  not the first one. Open: an index on the bound column, only if a workload with that shape shows up.
 
 - [ ] Require benchmark evidence before adding parallel execution, complex caches or indexes.
   Compare result sets, justifications, decisions, policy boundaries and exhaustion behavior.

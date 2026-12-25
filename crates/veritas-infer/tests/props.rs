@@ -376,6 +376,72 @@ proptest! {
         prop_assert_eq!(again.rules(), program.rules(), "\n{}", rendered);
     }
 
+    /// A ground atom written the way the engine writes one (`Value`'s `Display`, as in
+    /// `derive.rs::render`) parses back to the same predicate and the same constants: symbols,
+    /// extreme integers, strings with quotes, backslashes, control and non-ASCII characters, and
+    /// an atom with no arguments.
+    #[test]
+    fn a_rendered_ground_atom_parses_back_to_the_same_atom(
+        pred in prop_oneof![Just("p"), Just("edge"), Just("zero_arity")],
+        args in proptest::collection::vec(
+            prop_oneof![
+                prop_oneof![Just("a"), Just("alice"), Just("x1"), Just("a_b")]
+                    .prop_map(|s| Value::Sym(s.to_owned())),
+                prop_oneof![Just(i64::MIN), Just(i64::MAX), Just(0i64), any::<i64>()].prop_map(Value::Int),
+                proptest::collection::vec(any::<char>(), 0..8)
+                    .prop_map(|c| Value::Str(c.into_iter().collect())),
+            ],
+            0..4,
+        ),
+    ) {
+        let text = if args.is_empty() {
+            pred.to_owned()
+        } else {
+            let shown: Vec<String> = args.iter().map(ToString::to_string).collect();
+            format!("{pred}({})", shown.join(", "))
+        };
+        let Ok(atom) = parse_query_atom(&text) else {
+            return Err(TestCaseError::fail(format!("rendered atom does not parse: {text}")));
+        };
+        prop_assert_eq!(atom.pred, pred, "{}", text);
+        let back: Vec<veritas_infer::Term> =
+            args.into_iter().map(veritas_infer::Term::Const).collect();
+        prop_assert_eq!(atom.args, back, "{}", text);
+    }
+
+    /// What the engine does with an answer: write it out as a ground atom and ask the model about
+    /// that text. Every answer must be found again, with a proof, whatever its constants hold.
+    #[test]
+    fn every_answer_written_out_is_a_fact_the_model_holds_and_explains(
+        pairs in proptest::collection::vec(
+            (
+                proptest::collection::vec(any::<char>(), 0..6)
+                    .prop_map(|c| c.into_iter().collect::<String>()),
+                prop_oneof![Just(i64::MIN), Just(i64::MAX), any::<i64>()],
+            ),
+            1..5,
+        ),
+    ) {
+        let mut source = String::new();
+        for (text, int) in &pairs {
+            source.push_str(&format!("base({text:?}, {int}).\n"));
+        }
+        source.push_str("out(X, Y) :- base(X, Y).\n");
+        // Every constant here is written the way `Value` renders it, so the program must parse.
+        let program = match Program::parse(&source) {
+            Ok(program) => program,
+            Err(error) => return Err(TestCaseError::fail(format!("{error}:\n{source}"))),
+        };
+        let model = program.solve(Limits { max_steps: 100_000 }).unwrap();
+        let answers = model.query("out(X, Y)").unwrap();
+        prop_assert!(!answers.is_empty());
+        for binding in answers {
+            let ground = format!("out({}, {})", binding["X"], binding["Y"]);
+            prop_assert!(model.holds(&ground).unwrap(), "does not hold: {}", ground);
+            prop_assert!(model.explain(&ground).unwrap().is_some(), "no proof: {}", ground);
+        }
+    }
+
     /// A tiny budget is an error, never a hang or a partial model.
     #[test]
     fn a_small_budget_fails_cleanly(rules in program(false), steps in 0u64..40) {

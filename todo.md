@@ -242,7 +242,12 @@ Every historical finding has a current disposition or an explicit reproduction b
   `holds` were covered; added `a_query_on_an_unknown_predicate_or_arity_is_empty_and_knows_tells_them_apart`
   and documented that `query` returns an empty answer there. Checked `derive.rs::absences_hold_in`
   (reads an empty query as an absence): refuted as a fail-open, since an `absent` literal comes from
-  the same parsed program, whose arities are validated. Open: atom-level round trips.
+  the same parsed program, whose arities are validated. Atom level: added
+  `a_rendered_ground_atom_parses_back_to_the_same_atom` (symbols, extreme integers, arbitrary-character
+  strings, no arguments) and `every_answer_written_out_is_a_fact_the_model_holds_and_explains` (the
+  engine's own path: answer, `Display`, `holds` and `explain`); 3,000 cases, no defect found; both seen
+  to fail with the parser from before the escape fix. Open: only the differential and mutation items
+  below.
 - [ ] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure

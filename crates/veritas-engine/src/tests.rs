@@ -903,6 +903,104 @@ async fn decide_says_which_origins_can_satisfy_an_owed_check() {
     assert_eq!(none["required_checks"]["accepted_origins"], json!({}));
 }
 
+/// The cap on what `infer` returns is a display cap: exactly `MAX_ANSWERS` answers are all of them,
+/// one more is cut and says so, and `count` is the real number either way.
+#[tokio::test]
+async fn the_answer_cap_is_exact_at_its_edge() {
+    for (total, truncated) in [
+        (MAX_ANSWERS - 1, false),
+        (MAX_ANSWERS, false),
+        (MAX_ANSWERS + 1, true),
+    ] {
+        let facts: String = (0..total).map(|i| format!("n({i}).\n")).collect();
+        let sealed = Sealed::new(&[("N.md", &format!("# N\n\n```veritas\n{facts}```\n"))]);
+        let model = build_model(&sealed.constitution(), Limits::default()).unwrap();
+        let result = EngineServer::new(model)
+            .unwrap()
+            .infer(Parameters(InferArgs {
+                query: "n(X)".into(),
+                ..Default::default()
+            }))
+            .await
+            .unwrap();
+        let body = text(&result);
+        assert_eq!(body["count"], total, "{total} facts");
+        assert_eq!(
+            body["answers"].as_array().unwrap().len(),
+            total.min(MAX_ANSWERS),
+            "{total} facts"
+        );
+        assert_eq!(body["truncated"], truncated, "{total} facts");
+    }
+}
+
+// ---- the solver budget at the edge of a decision ----------------------------------------------
+
+fn reference_constitution() -> Constitution {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../constitution");
+    let manifest_dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_dir.path().join("MANIFEST.sha256");
+    std::fs::write(
+        &manifest,
+        veritas_constitution::generate_manifest(&root).unwrap(),
+    )
+    .unwrap();
+    Constitution::load(&root, &manifest).unwrap()
+}
+
+/// What a decision does when the budget runs out after the rules were loaded. The rules fit in a
+/// smaller budget than a call needs (its facts add work), so there is a budget on which the server
+/// starts and the decision cannot be reached. It is then an error, never a decision made from a
+/// partial model; one step more gives exactly the decision the default budget gives.
+#[test]
+fn a_decision_at_the_edge_of_its_budget_fails_closed_or_is_the_same_decision() {
+    let constitution = reference_constitution();
+    let decide_at = |steps: u64| -> Result<Json, String> {
+        let model = build_model(&constitution, Limits { max_steps: steps })
+            .map_err(|e| format!("startup: {e}"))?;
+        let classifier = veritas_classify::Classifier::from_model(&model).unwrap();
+        crate::decide::decide(
+            &model,
+            &classifier,
+            crate::decide::DecideInput {
+                actions: ["push".to_owned(), "deploy".to_owned()].into(),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| format!("decide: {e:?}"))
+    };
+    // The smallest budget that starts, and the smallest on which the decision succeeds.
+    let smallest = |works: &dyn Fn(u64) -> bool| {
+        let (mut low, mut high) = (0u64, Limits::default().max_steps);
+        assert!(works(high), "the default budget must work");
+        while low + 1 < high {
+            let middle = (low + high) / 2;
+            if works(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    };
+    let starts = smallest(&|steps| build_model(&constitution, Limits { max_steps: steps }).is_ok());
+    let decides = smallest(&|steps| decide_at(steps).is_ok());
+    assert!(
+        starts < decides,
+        "a call adds work to the rules ({starts} to start, {decides} to decide)"
+    );
+
+    let default = decide_at(Limits::default().max_steps).unwrap();
+    assert_eq!(decide_at(decides).unwrap(), default);
+    for steps in [starts, decides - 1] {
+        let error = decide_at(steps).unwrap_err();
+        assert!(
+            error.starts_with("decide:") && error.contains("budget"),
+            "{steps} steps: {error}"
+        );
+    }
+}
+
 // ---- the tree state offered as an observation -----------------------------------------------
 
 fn decide_with_tree(model: &veritas_infer::Model) -> Result<Json, crate::decide::DecideError> {

@@ -194,6 +194,47 @@ fixed join order wins both shapes while only the first column is indexed. Not do
 bound column, built per solve. Nothing measured asks for it: the cost needs many base facts outside
 the recursion relative to its depth, and no workload here has that shape.
 
+### Limits and what happens when one is reached (2026-12-24, revision `a5f133c3f`)
+
+The solver's limits are deterministic: steps, not time. No wall-clock limit applies to a solve or
+a decision; the only ones found in the engine are the 5 s capability probe and the hook timeout
+the client sets. Display caps shorten an answer and say so; they never stop a computation.
+
+| Limit | Value | Kind | When reached | Edge test |
+|---|---|---|---|---|
+| `Limits::max_steps` | 1 000 000 | budget | `InferError::BudgetExceeded`; the server refuses to start on it; `infer` and `decide` answer an MCP `invalid_params` error naming the budget; the learner skips the candidate and reports `exhausted` | `the_step_budget_is_exact_at_its_edge`; `a_decision_at_the_edge_of_its_budget_fails_closed_or_is_the_same_decision` |
+| partial bindings of one join | max(steps / 8, 1 024) | budget (memory) | the same error | `the_partial_binding_bound_is_exact_at_its_edge` |
+| `infer` answers | 200 | display | `truncated: true`, `count` is the real total | `the_answer_cap_is_exact_at_its_edge` |
+| `derive` answers | 20 | display | `truncated: true` | `derive_keeps_twenty_answers_and_says_when_there_were_more` |
+| `derive` alternatives | 5 | search bound | `alternatives_search_cut: true` when premises were left to try; `alternatives_exhaustive` is always `false` | `the_alternative_search_says_when_it_stopped_at_its_bound` |
+
+Not examined in this pass: the input caps (`MAX_TASK_FACTS`, `MAX_FACT_BYTES`, `MAX_ACTIONS`,
+`MAX_MEASUREMENTS`), the evidence file and tree caps, `MAX_EDGES` in the epistemic graph, and the
+learner's own caps. An error in the leave-one-out solves of `derive` also sets `alternatives_search_cut`
+(`derive.rs`); no test makes a solve there exhaust the budget.
+
+What the first row means for a decision. The reference constitution's rules fit in 147 steps and one
+decision of `push` and `deploy` needs 372, against the default 1 000 000. On a budget between the two
+the server starts and the decision is an error, never one made from a partial model (mutating
+`decide` to fall back to the rules alone makes the test fail). At 372 the decision equals the one at
+the default budget. On the wire the error is `invalid_params` for budget exhaustion as for bad input,
+so a client reads the message to tell them apart. Not changed: it is a contract.
+
+Peak memory at the default budget, release build, one machine (`VmHWM`), programs written to fill the
+limits:
+
+| Program | Time | Peak RSS | Result |
+|---|---|---|---|
+| `p(X,Y) :- n(X), m(Y)`, 350 x 350 (122 500 bindings, under the 125 000 bound) | 0.49 s | 171 MiB | 122 500 answers |
+| the same at 360 x 360 (129 600) | 0.22 s | 139 MiB | budget exhausted |
+| three literals, 49 x 49 x 49 (117 649 bindings) | 0.54 s | 165 MiB | solved |
+| `anc` over a chain of 550 edges | 1.6 s | 250 MiB | 151 525 answers |
+
+The binding bound is what keeps the first three below about 170 MiB; without it a 360 x 360 join would
+keep every partial binding with its premises. These are the largest programs the default budget lets
+through in these shapes, not a bound on memory in general: the chain row is bounded by steps, and
+its footprint depends on how many facts and premises the program keeps.
+
 ### Learning with recursion (2026-12-24)
 
 `ancestor` over a chain of n edges, every ordered pair positive and every other pair negative, one

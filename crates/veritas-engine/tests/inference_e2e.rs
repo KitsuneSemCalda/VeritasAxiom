@@ -631,3 +631,65 @@ fn an_alternative_proof_resting_on_a_true_absence_is_kept() {
     assert_eq!(all, [json!(["p-a"]), json!(["p-c"])], "{answer}");
     assert_eq!(kept["alternatives_exhaustive"], json!(false), "{answer}");
 }
+
+/// `derive` keeps at most 20 answers per call. They are a display cap, not a budget: 20 are all of
+/// them, 21 are cut at 20 and the reply says so.
+#[test]
+fn derive_keeps_twenty_answers_and_says_when_there_were_more() {
+    for (total, truncated) in [(20, false), (21, true)] {
+        let site = site_with_block("input(cp_a, 1).\ncp_r(X) :- cp_a(X).\n");
+        let mut server = site.server();
+        for i in 0..total {
+            premise(&mut server, &format!("p-{i}"), &format!("cp_a(x{i})"));
+        }
+        let answer = derive(&mut server, "cp_r(X)");
+        assert_eq!(answer["derived"].as_array().unwrap().len(), 20, "{total}");
+        assert_eq!(answer["truncated"], json!(truncated), "{total} answers");
+    }
+}
+
+/// A conclusion with `n` premises, each of which has its own other way to it: the rule written
+/// first uses all of them, and the rule for premise `i` uses every premise but that one.
+fn all_but_one(n: usize) -> String {
+    let all: Vec<String> = (0..n).map(|i| format!("ac_a{i}(X)")).collect();
+    let mut block: String = (0..n).map(|i| format!("input(ac_a{i}, 1).\n")).collect();
+    block.push_str(&format!("ac_r(X) :- {}.\n", all.join(", ")));
+    for left_out in 0..n {
+        let rest: Vec<&str> = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != left_out)
+            .map(|(_, a)| a.as_str())
+            .collect();
+        block.push_str(&format!("ac_r(X) :- {}.\n", rest.join(", ")));
+    }
+    block
+}
+
+/// The search for other ways to a conclusion stops at 5 alternatives. It says so when it stopped
+/// with premises left to try: 5 premises give 5 alternatives and a complete search, 6 give the same
+/// 5 and `alternatives_search_cut`. A list that was cut never reads as every way there is.
+#[test]
+fn the_alternative_search_says_when_it_stopped_at_its_bound() {
+    for (premises, cut) in [(5usize, false), (6, true), (7, true)] {
+        let site = site_with_block(&all_but_one(premises));
+        let mut server = site.server();
+        for i in 0..premises {
+            premise(&mut server, &format!("p-{i}"), &format!("ac_a{i}(x)"));
+        }
+        let answer = derive(&mut server, "ac_r(X)");
+        let kept = &answer["derived"][0];
+        assert_eq!(kept["premises"].as_array().unwrap().len(), premises);
+        assert_eq!(
+            kept["alternatives"].as_array().unwrap().len(),
+            5,
+            "{premises} premises: {answer}"
+        );
+        assert_eq!(
+            kept["alternatives_search_cut"],
+            json!(cut),
+            "{premises} premises: {answer}"
+        );
+        assert_eq!(kept["alternatives_exhaustive"], json!(false), "{answer}");
+    }
+}

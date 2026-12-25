@@ -252,6 +252,14 @@ Every historical finding has a current disposition or an explicit reproduction b
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure
   or an explicitly incomplete result when exhausted.
+  Progress (`a5f133c3f` plus this change): every limit reached in the solver, the decision and
+  `derive` is listed with what it does and its edge test (`docs/maturity/baseline.md`, "Limits and what
+  happens when one is reached"). Added edge tests for the `infer` answer cap, a decision at the edge of
+  its budget (147 steps start the server, 372 decide; fails closed in between), the `derive` answer cap
+  and the 5-alternative search bound; each seen to fail under a mutation of its limit. Peak memory at
+  the default budget measured at 139 to 250 MiB. Open: the input caps, evidence and epistemic caps and
+  the learner's caps were not examined; a budget error is `invalid_params` on the wire like bad
+  input (contract left alone); no test exhausts the budget inside `derive`'s leave-one-out solves.
 
 - [ ] **6. Recheck surviving inference mutations.**
   Rerun the [historical mutation cases](docs/maturity/baseline.md) for

@@ -134,6 +134,25 @@ Every historical finding has a current disposition or an explicit reproduction b
 
 ## P0. Evidence and deduction
 
+### P3 first findings (2026-12-26, at `daa226dc0`)
+
+- Confirmed, over-claimed: `docs/security-boundaries.md` marked seven rows STRONG on mutations run
+  by hand, while its own definition caps hand-run mutations at COVERED. Its summary (65/67/75 rows)
+  had not been recounted; the table has 89 rows. Recounted: STRONG 4, COVERED 26, PARTIAL 59.
+- New: `scripts/boundary-mutations.py` and `docs/maturity/boundary-mutations.toml` (17 entries). It
+  applies each edit to an extracted copy of a commit, never the working tree, and refuses to run
+  unless the baseline is green, then checks the baseline again at the end. Its own first runs found
+  two defects in the runner, both fixed: a literal `\n` in a TOML single-quoted string made three
+  entries match nothing (reported `not-applied`, not as detected), and a shared target directory let
+  Cargo reuse a binary built from the previous run's mutant (the baseline gate caught it; every
+  extracted file is now dated at extraction).
+- Result at `4369c7801`: 16 of 17 as expected. LR-4.4 survived: no test reached the canonical-form
+  check of `promote` with a hash-consistent forged report. Test added; detected at `daa226dc0`.
+  HK-6.3 survives by design (equivalent mutant).
+- Open: encode the by-hand mutations of EV-7 (five), LR-5 (two) and LR-7 (five) to restore them to
+  STRONG; the other 59 PARTIAL rows have not been re-read in this pass; mutations of rows outside
+  the learner and the hook-path policy are not encoded.
+
 ### P1 first findings (2026-12-26, `veritas-engine` at `40364e04c`)
 
 Measured: engine 19.6k lines against 0.5k–3.6k for every other crate, but the domain modules

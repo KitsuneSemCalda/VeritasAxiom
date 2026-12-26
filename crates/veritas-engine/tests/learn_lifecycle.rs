@@ -931,3 +931,112 @@ fn a_proposal_cut_off_before_it_was_published_is_not_a_proposal() {
     rig.promote(&id);
     Rig::json(&rig.learned("approve", &id, &args));
 }
+
+fn audit(rig: &Rig, id: &str, data: &Path) -> Output {
+    rig.run(&[
+        "--learned",
+        "audit",
+        "--report",
+        id,
+        "--on",
+        data.to_str().unwrap(),
+    ])
+}
+
+#[test]
+fn an_audit_checks_every_derivation_with_the_independent_checker_and_writes_nothing() {
+    let rig = Rig::new();
+    let id = rig.learn();
+    let train = rig.file("train.json", &training());
+    let before = snapshot(&rig.state());
+    let shown = Rig::json(&audit(&rig, &id, &train));
+    assert_eq!(snapshot(&rig.state()), before, "an audit wrote");
+    // The five positives are derived and each derivation passed `veritas-proof`.
+    assert_eq!(shown["derivations"]["positives_checked"], 5, "{shown}");
+    assert_eq!(shown["derivations"]["all_checked_ok"], true, "{shown}");
+    assert_eq!(shown["derivations"]["rejected_by_veritas_proof"], json!([]));
+    assert_eq!(shown["incomplete_coverage"]["positives_not_derived"], 0);
+    assert_eq!(shown["conflicts_with_labels"]["negatives_derived"], 0);
+    assert_eq!(
+        shown["conflicts_with_labels"]["status"],
+        "permitted_training_errors"
+    );
+    // Precision and recall by the counts and by `veritas-calc` are the same number.
+    for ratio in ["precision", "recall"] {
+        assert_eq!(shown["exact"][ratio]["agree"], true, "{shown}");
+        assert_eq!(shown["exact"][ratio]["calc"], "1", "{shown}");
+    }
+}
+
+#[test]
+fn an_audit_names_the_examples_a_rule_gets_wrong_and_says_whether_the_search_allowed_it() {
+    let rig = Rig::new();
+    let id = rig.learn();
+    // One negative the rule derives (r, t) and one positive it does not (a, z: no path).
+    let data = rig.file(
+        "mixed.json",
+        &family(
+            &[("p", "q"), ("q", "r"), ("r", "s"), ("s", "t")],
+            &[("p", "r"), ("q", "s"), ("a", "z")],
+            &[("r", "t")],
+        ),
+    );
+    let shown = Rig::json(&audit(&rig, &id, &data));
+    assert_eq!(
+        shown["incomplete_coverage"]["positives_not_derived"], 1,
+        "{shown}"
+    );
+    assert_eq!(shown["incomplete_coverage"]["examples"], json!(["p2"]));
+    let conflicts = &shown["conflicts_with_labels"];
+    assert_eq!(conflicts["negatives_derived"], 1);
+    assert_eq!(conflicts["examples"], json!(["n0"]));
+    // The search accepted no false positive: this is an outcome it would not have accepted.
+    assert_eq!(conflicts["allowed_by_the_search"], 0);
+    assert_eq!(conflicts["status"], "prohibited");
+    // The false positive's derivation is real, and was checked too.
+    assert_eq!(shown["derivations"]["negatives_derived_checked"], 1);
+    assert_eq!(shown["derivations"]["all_checked_ok"], true);
+    // Precision 2/3, recall 2/3, each exact.
+    assert_eq!(shown["exact"]["precision"]["calc"], "2/3");
+    assert_eq!(shown["exact"]["recall"]["calc"], "2/3");
+    assert_eq!(shown["exact"]["precision"]["agree"], true);
+
+    // The same errors under a search that allowed noise are permitted training errors.
+    let noisy = rig.file(
+        "noisy_bias.json",
+        &json!({"target": {"pred": "grandparent", "arity": 2},
+                "body": [{"pred": "parent", "arity": 2}],
+                "holdout_one_in": 0, "max_false_positives": 2}),
+    );
+    let train = rig.file("train.json", &training());
+    let out = rig.run(&[
+        "--learn",
+        train.to_str().unwrap(),
+        "--bias",
+        noisy.to_str().unwrap(),
+    ]);
+    let tolerant = Rig::json(&out)["id"].as_str().unwrap().to_owned();
+    assert_ne!(tolerant, id, "a different limit is a different report");
+    let allowed = Rig::json(&audit(&rig, &tolerant, &data));
+    assert_eq!(allowed["conflicts_with_labels"]["allowed_by_the_search"], 2);
+    assert_eq!(
+        allowed["conflicts_with_labels"]["status"],
+        "permitted_training_errors"
+    );
+}
+
+#[test]
+fn an_audit_refuses_what_it_cannot_read_by_name() {
+    let rig = Rig::new();
+    let id = rig.learn();
+    let train = rig.file("train.json", &training());
+    // No dataset, no report, a report that is not one, a dataset the rule cannot apply to.
+    rig_refused(&rig.run(&["--learned", "audit", "--report", &id]));
+    rig_refused(&audit(&rig, &"0".repeat(64), &train));
+    let wide = rig.file(
+        "wide.json",
+        &json!({"background": ["parent(a, b, c)"],
+                "positives": [example("p0".into(), "a", "c")], "negatives": []}),
+    );
+    rig_refused(&audit(&rig, &id, &wide));
+}

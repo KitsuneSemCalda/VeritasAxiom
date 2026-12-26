@@ -131,6 +131,15 @@ Report {                                           // format v3 (v2 lacked backg
   reports show whether the data or only the examples changed. The engine's stored file adds, beside
   the summary and outside the id, `runtime` (how long it took, which engine version); precision and
   recall as integer ratios; and the hypothesis size. Time never enters the canonical text.
+- **`--learned audit --report <id> --on <dataset>` (2026-12-26).** A reading for the operator that
+  writes nothing. Every positive the rule derives, and every negative it also derives, gets its
+  derivation from `veritas-infer` checked by `veritas-proof` (500 of each kind at most; the rest are
+  counted as not checked). It lists by id the positives not derived (incomplete coverage) and the
+  negatives derived (conflicts with labels), sets the conflict count beside the allowance the search
+  ran under (`permitted_training_errors` within it, `prohibited` past it), and computes precision and
+  recall twice, from the counts and with `veritas-calc`, which must agree. Example ids appear here and
+  never in a report or an agent's answer. The checks that a derivation is rejected, or missing, are
+  defensive: the model is built from the stored clauses, so no input reaches them today.
 - **Metrics are integers.** Precision and recall are reported as the counts they come from and
   compared by cross-multiplication. No floats in anything that orders or selects, so the result
   cannot differ between machines. A display form may print a decimal.

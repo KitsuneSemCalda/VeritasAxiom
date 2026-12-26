@@ -392,7 +392,7 @@ fn record(
 }
 
 /// Numbers from the stored acceptance limits: the most false positives and the least support.
-fn acceptance(canonical: &str) -> (u64, u64) {
+pub(crate) fn acceptance(canonical: &str) -> (u64, u64) {
     let limits: Vec<u64> = canonical
         .lines()
         .find_map(|l| l.strip_prefix("restriction\tlimits\t"))

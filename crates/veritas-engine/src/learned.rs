@@ -564,6 +564,149 @@ pub fn status(state: &Path, id: &str) -> Result<Json, String> {
     }))
 }
 
+/// Most derivations of each kind checked by `audit`; the rest are counted, not checked.
+const AUDIT_PROOFS: usize = 500;
+/// Most example ids listed in an audit, per list.
+const AUDIT_IDS: usize = 20;
+
+/// Greatest common divisor, to put a ratio in lowest terms the way `veritas-calc` does.
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// A ratio from the metrics against the same ratio computed by `veritas-calc`. They are two
+/// implementations of one number, so a disagreement is a defect in one of them.
+fn exact(num: usize, den: usize) -> Json {
+    if den == 0 {
+        return Json::Null;
+    }
+    let by_calc = veritas_calc::call("rational.div", &[num.to_string(), den.to_string()])
+        .ok()
+        .and_then(|got| got.first().cloned());
+    let (n, d) = (num as u64, den as u64);
+    let g = gcd(n, d).max(1);
+    // `veritas-calc` writes a whole number without its denominator.
+    let by_hand = if d / g == 1 {
+        (n / g).to_string()
+    } else {
+        format!("{}/{}", n / g, d / g)
+    };
+    json!({"calc": by_calc, "counts": by_hand, "agree": by_calc.as_deref() == Some(by_hand.as_str())})
+}
+
+/// Look at a stored report's hypothesis on a dataset, example by example, and check what it
+/// derives. Nothing is written.
+///
+/// - Every positive example the hypothesis derives, and every negative it also derives, has its
+///   derivation taken from `veritas-infer` and checked by `veritas-proof`, which shares no code
+///   with the engine (up to `AUDIT_PROOFS` of each kind; the rest are counted as not checked).
+/// - Positives it does not derive are the incomplete coverage; negatives it does derive are the
+///   conflicts between the rule and a label, each listed by id (up to `AUDIT_IDS`). The count of
+///   conflicts is set beside the allowance the search ran under: within it they are permitted
+///   training errors, past it the outcome is one the search did not accept (`prohibited`).
+/// - Precision and recall are computed twice, from the counts and by `veritas-calc`, and the two
+///   must agree.
+///
+/// This is an operator's command: ids of examples appear in the answer, which a report itself
+/// never keeps.
+///
+/// # Errors
+/// As [`evaluate_stored`], without the collision check on heads (a rule already adopted is
+/// audited too), and a dataset the program built from it cannot be solved within the default
+/// budget.
+pub fn audit_stored(state: &Path, id: &str, dataset: &Path) -> Result<Json, String> {
+    let (canonical, texts) = checked_clauses(state, id)?;
+    if texts.is_empty() {
+        return Err("the report learned no clause; there is nothing to audit".to_owned());
+    }
+    let data = read_dataset(dataset)?;
+    let clauses = texts
+        .iter()
+        .map(|t| Clause::parse(t).map_err(|e| format!("a stored clause: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let limits = SearchLimits::default().solve;
+    // Arity and budget problems are refused here, by name, before anything is read as coverage.
+    let coverage = evaluate(&data, &clauses, limits).map_err(|e| e.to_string())?;
+    let mut source = String::new();
+    for fact in data.background() {
+        source.push_str(fact.as_str());
+        source.push_str(".\n");
+    }
+    for text in &texts {
+        source.push_str(text);
+        source.push('\n');
+    }
+    let model = veritas_infer::Program::parse(&source)
+        .and_then(|program| program.solve(limits))
+        .map_err(|e| e.to_string())?;
+
+    let derived = |examples: &[veritas_learn::Example], held: &[bool]| {
+        let (mut checked, mut skipped) = (0usize, 0usize);
+        let mut failures: Vec<Json> = Vec::new();
+        for (example, _) in examples.iter().zip(held).filter(|(_, held)| **held) {
+            if checked >= AUDIT_PROOFS {
+                skipped += 1;
+                continue;
+            }
+            checked += 1;
+            let verdict = match model.explain(example.atom().as_str()) {
+                Ok(Some(graph)) => crate::check_proof(&model, &graph).map(|_| ()),
+                Ok(None) => Err(
+                    "the model has no derivation of what the coverage says it derives".to_owned(),
+                ),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(why) = verdict {
+                failures.push(json!({"example": example.id().as_str(), "why": why}));
+            }
+        }
+        (checked, skipped, failures)
+    };
+    let (pos_checked, pos_skipped, pos_failed) = derived(data.positives(), coverage.positives());
+    let (neg_checked, neg_skipped, neg_failed) = derived(data.negatives(), coverage.negatives());
+    let ids = |examples: &[veritas_learn::Example], held: &[bool], want: bool| -> Vec<String> {
+        examples
+            .iter()
+            .zip(held)
+            .filter(|(_, h)| **h == want)
+            .map(|(e, _)| e.id().as_str().to_owned())
+            .take(AUDIT_IDS)
+            .collect()
+    };
+    let metrics_now = coverage.metrics();
+    let (allowed, _) = crate::candidate::acceptance(&canonical);
+    let allowed = usize::try_from(allowed).unwrap_or(usize::MAX);
+    let conflicts = metrics_now.false_positives;
+    let proof_failures = pos_failed.len() + neg_failed.len();
+    Ok(json!({
+        "report": id,
+        "dataset": data.version().as_str(),
+        "metrics": metrics(&metrics_now),
+        "exact": {
+            "precision": exact(metrics_now.true_positives, metrics_now.true_positives + metrics_now.false_positives),
+            "recall": exact(metrics_now.true_positives, metrics_now.true_positives + metrics_now.false_negatives),
+        },
+        "incomplete_coverage": {
+            "positives_not_derived": metrics_now.false_negatives,
+            "examples": ids(data.positives(), coverage.positives(), false),
+        },
+        "conflicts_with_labels": {
+            "negatives_derived": conflicts,
+            "allowed_by_the_search": allowed,
+            "status": if conflicts <= allowed { "permitted_training_errors" } else { "prohibited" },
+            "examples": ids(data.negatives(), coverage.negatives(), true),
+        },
+        "derivations": {
+            "positives_checked": pos_checked, "positives_not_checked": pos_skipped,
+            "negatives_derived_checked": neg_checked, "negatives_derived_not_checked": neg_skipped,
+            "rejected_by_veritas_proof": pos_failed.into_iter().chain(neg_failed).collect::<Vec<_>>(),
+            "all_checked_ok": proof_failures == 0,
+            "independence": "each derivation was checked by veritas-proof, which shares no code with the engine; negated premises were confirmed only against the model that produced them",
+        },
+        "next": "a reading for you; nothing was written, promoted or added to the constitution",
+    }))
+}
+
 /// What `doctor` says about learning: reports and datasets in the state directory, proposals, and
 /// learned files in the constitution. Each line is `(level, text)` with level `ok`, `note` or
 /// `WARN`. Learning is optional, so none of this fails `doctor` or a server: a damaged report or

@@ -710,6 +710,20 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   `veritas-proof` and exact reference values with `veritas-calc`. Test contradictory labels,
   incomplete coverage and explicit noise allowances. Report every unresolved conflict and
   distinguish permitted training errors from prohibited outcomes. Preserve hard constraints.
+  Done (2026-12-26) except hard constraints: `veritas-engine --learned audit --report <id> --on
+  <dataset>` (read-only; `audit_stored`) takes each derivation of a covered positive and of a
+  derived negative from `veritas-infer`, checks it with `veritas-proof` (500 of each kind, the rest
+  counted), lists incomplete coverage and conflicts with labels by example id, says
+  `permitted_training_errors` or `prohibited` against the allowance the search ran under, and
+  computes precision and recall by counts and by `veritas-calc` (they must agree). Tests in
+  `learn_lifecycle.rs`: clean rule, one conflict plus one missed positive (prohibited under limit 0,
+  permitted under 2), and refusals by name (no dataset, no report, arity mismatch). Mutations: three
+  were run; ignoring the allowance and checking the wrong examples were detected, but replacing the
+  checker's verdict with success, and a missing derivation passing, were NOT: the model is built from
+  the stored clauses, so no input makes either branch fire. They are defensive and not claimed as
+  covered. Contradictory labels were already refused at load (`Contradiction`). Hard constraints:
+  the library has no constraint set C beyond `max_false_positives` and the reserved heads; a
+  design decision for the operator.
 - [ ] Reproduce byte-identical candidate reports across repeated runs and input reorderings.
   Record dataset and background hashes, constitution version, learner and inference versions,
   bias, training configuration, seed if used, limits, usage, completion status, hypotheses and

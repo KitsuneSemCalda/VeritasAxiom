@@ -156,9 +156,16 @@ Every historical finding has a current disposition or an explicit reproduction b
 - Done: the by-hand mutations of EV-7 (5), LR-5 (3) and LR-7 (6) are in the runner and all detected
   at `18249d620` (14 of 14, baseline green before and after); the three rows are STRONG again.
   Recount: STRONG 7, COVERED 23, PARTIAL 59 (89 rows).
-- Open: the other 59 PARTIAL rows have not been re-read in this pass; mutations of rows outside the
-  learner, the evidence scope and the hook-path policy are not encoded; the comparison of Claude
-  Code, Codex and a generic MCP client, and what depends on external isolation, is not written.
+- Done: 15 more mutations (evidence EV-2 to EV-5, library quarantine LQ-1 to LQ-3, PC-4, the ledger
+  lock PC-1) at `76175a287`: all detected. One first read as surviving (EV-5.1): the test that
+  notices it is the integration test `shared_evidence.rs`, and my entry ran only `--lib`; the entry
+  is fixed and detected. The runner has 45 entries (44 expected detected, 1 equivalent). No class
+  changed: those rows have Basis `name` (test bodies not read), which caps them at PARTIAL, and a
+  detected mutation shows a test notices that defect, not that the whole invariant is covered.
+- Open: read the test bodies of the Basis-`name` rows so the mutations already run can count (EV-2,
+  EV-3, EV-4, LQ-1, LQ-2, LQ-3, PC-1, PC-4); the 59 PARTIAL rows are otherwise not re-read; the
+  comparison of Claude Code, Codex and a generic MCP client, and what depends on external isolation,
+  is not written.
 
 ### P1 first findings (2026-12-26, `veritas-engine` at `40364e04c`)
 

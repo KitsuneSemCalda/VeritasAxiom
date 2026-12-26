@@ -295,3 +295,138 @@ file = "crates/veritas-engine/src/export.rs"
 old = "    if missing > 0 {"
 new = "    if false && missing > 0 {"
 test = ["test", "-p", "veritas-engine", "--test", "export"]
+
+[[mutation]]
+id = "EV-2.1"
+boundary = "EV-2"
+what = "a run in another directory counts here"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                    && scope_key(was) != scope_key(now)\n"
+new = "                    && false\n"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-2.2"
+boundary = "EV-2"
+what = "a run under another version of the constitution counts"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                ) && was != now\n"
+new = "                ) && false\n"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-2.3"
+boundary = "EV-2"
+what = "every session writes and reads one shared evidence file"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "    plain_session(session).then(|| dir.join(format!(\"{session}.jsonl\")))"
+new = "    plain_session(session).then(|| dir.join(\"shared.jsonl\"))"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-3.1"
+boundary = "EV-3"
+what = "a changed working tree does not make the evidence stale"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "            && then != now\n"
+new = "            && false\n"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-3.2"
+boundary = "EV-3"
+what = "a tree that cannot be compared is accepted"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "        if tree.is_some() && current.is_none() {"
+new = "        if false {"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-3.3"
+boundary = "EV-3"
+what = "an edit after the evidence does not clear it"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                    if CHANGES_THE_TREE.contains(&class) {"
+new = "                    if false && CHANGES_THE_TREE.contains(&class) {"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-3.4"
+boundary = "EV-3"
+what = "evidence never expires"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                    && here.now > at + EVIDENCE_TTL_SECS\n"
+new = "                    && false\n"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-4.1"
+boundary = "EV-4"
+what = "a run that covered only part of the suite is accepted"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                if record.get(\"scope\").and_then(Json::as_str) == Some(\"partial\") {"
+new = "                if false {"
+test = ["test", "-p", "veritas-engine", "--lib"]
+
+[[mutation]]
+id = "EV-5.1"
+boundary = "EV-5"
+what = "a command whose response says it failed is recorded as evidence"
+file = "crates/veritas-engine/src/hook.rs"
+old = "    response.is_object() && !response_says_it_failed(response)"
+new = "    response.is_object()"
+test = ["test", "-p", "veritas-engine", "--test", "shared_evidence"]
+
+[[mutation]]
+id = "LQ-1.1"
+boundary = "LQ-1"
+what = "queries read the pending proposals instead of the approved entries"
+file = "crates/veritas-library/src/lib.rs"
+old = "        let dir = self.root.join(\"entries\");\n        let current = stamps(&dir)?;"
+new = "        let dir = self.root.join(\"pending\");\n        let current = stamps(&dir)?;"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-2.1"
+boundary = "LQ-2"
+what = "a name may contain a dot and a slash"
+file = "crates/veritas-library/src/entry.rs"
+old = "            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')"
+new = "            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '/'))"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-2.2"
+boundary = "LQ-2"
+what = "a proposal may take the name of an existing entry or proposal"
+file = "crates/veritas-library/src/lib.rs"
+old = "        if taken(self.root.join(\"entries\").join(&file)) || taken(self.root.join(&relative)) {"
+new = "        if false {"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-3.1"
+boundary = "LQ-3"
+what = "the query text goes to FTS5 as the caller wrote it"
+file = "crates/veritas-library/src/lib.rs"
+old = "        let expression = index::match_expression(query)?;"
+new = "        let expression = query.to_owned();"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "PC-4.1"
+boundary = "PC-4"
+what = "two proposals in one process are not serialized"
+file = "crates/veritas-library/src/lib.rs"
+old = "        let _guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);\n        let taken"
+new = "        let _guard = ();\n        let taken"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "PC-1.1"
+boundary = "PC-1"
+what = "a second server on the same ledger directory is not refused"
+file = "crates/veritas-engine/src/store.rs"
+old = "        lock.try_lock()\n            .map_err(|_| StoreError::InUse(dir.to_owned()))?;"
+new = "        let _ = lock.try_lock();"
+test = ["test", "-p", "veritas-engine", "--lib", "store::tests::"]

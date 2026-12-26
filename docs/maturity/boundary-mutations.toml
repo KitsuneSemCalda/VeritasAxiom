@@ -454,8 +454,8 @@ id = "LR-10.3"
 boundary = "LR-10"
 what = "a report with no clause is evaluated, giving metrics for a hypothesis that is empty"
 file = "crates/veritas-engine/src/learned.rs"
-old = '    if texts.is_empty() {\n        return Err("the report learned no clause; there is nothing to evaluate".to_owned());\n    }'
-new = '    if false && texts.is_empty() {\n        return Err("the report learned no clause; there is nothing to evaluate".to_owned());\n    }'
+old = "    if texts.is_empty() {\n        return Err(\"the report learned no clause; there is nothing to evaluate\".to_owned());\n    }"
+new = "    if false && texts.is_empty() {\n        return Err(\"the report learned no clause; there is nothing to evaluate\".to_owned());\n    }"
 test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
 
 [[mutation]]

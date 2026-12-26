@@ -409,3 +409,89 @@ fn a_proposal_from_a_complete_search_does_not_claim_it_ran_out() {
     assert!(!exhausted);
     assert!(!text.contains("ran out of budget"), "{text}");
 }
+
+#[test]
+fn evaluating_a_stored_report_measures_it_and_writes_and_changes_nothing() {
+    let rig = Rig::new();
+    let (data, b) = (
+        rig.file("data.json", &dataset()),
+        rig.file("bias.json", &bias("grandparent", 2)),
+    );
+    let out = rig.run(&[
+        "--learn",
+        data.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    let id = serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = rig.file(
+        "other.json",
+        &json!({
+            "background": ["parent(x, y)", "parent(y, z)", "parent(z, w)", "parent(q, r)"],
+            "positives": [
+                {"id": "o1", "atom": "grandparent(x, z)", "source": "other"},
+                {"id": "o2", "atom": "grandparent(y, w)", "source": "other"}],
+            "negatives": [
+                {"id": "o3", "atom": "grandparent(x, y)", "source": "other"},
+                {"id": "o4", "atom": "grandparent(q, r)", "source": "other"}],
+        }),
+    );
+    let before = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+        snapshot(&rig.state()),
+    );
+    let out = rig.run(&["--evaluate-learned", &id, "--on", other.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["same_dataset"], false);
+    assert_eq!(got["metrics"]["true_positives"], 2);
+    assert_eq!(got["metrics"]["false_positives"], 0);
+    let after = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+        snapshot(&rig.state()),
+    );
+    assert_eq!(before, after, "an evaluation wrote or changed something");
+    // The training dataset says so.
+    let out = rig.run(&["--evaluate-learned", &id, "--on", data.to_str().unwrap()]);
+    let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(got["same_dataset"], true);
+    // A made-up id is refused; the two flags go together and alone.
+    let out = rig.run(&[
+        "--evaluate-learned",
+        &"0".repeat(64),
+        "--on",
+        other.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    for extra in [
+        vec!["--evaluate-learned", id.as_str()],
+        vec!["--on", other.to_str().unwrap()],
+        vec![
+            "--evaluate-learned",
+            id.as_str(),
+            "--on",
+            other.to_str().unwrap(),
+            "--check",
+        ],
+        vec![
+            "--evaluate-learned",
+            id.as_str(),
+            "--on",
+            other.to_str().unwrap(),
+            "--learn",
+            data.to_str().unwrap(),
+        ],
+    ] {
+        let out = rig.run(&extra);
+        assert_eq!(out.status.code(), Some(2), "{extra:?}");
+    }
+}

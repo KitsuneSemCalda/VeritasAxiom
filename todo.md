@@ -178,8 +178,12 @@ Against the P4 list:
   a step-limited skip, the two skip causes merged, sources swapped, restrictions not stored: all
   detected; one (skip causes merged) survived until a direct test of the two methods was added,
   because no candidate the search generates today is refused by the evaluator.
-- Still open for P4: independent evaluation of a stored hypothesis against another dataset (engine
-  surface); canonicalization and duplicates beyond variable renaming; join ordering; overfitting on
+- Done (operator chose it 2026-12-26): `--evaluate-learned <id> --on <dataset.json>` measures a stored
+  report's clauses on another dataset and writes nothing (row LR-10, PARTIAL: mutations by hand, not
+  yet in the runner). `same_dataset` says when the dataset is the training one. Cannot detect single
+  examples shared with the training set: a report keeps counts, not ids (a v3 could keep a digest per
+  example; not proposed). The helper `stored_clauses` is now shared with `--promote-learned`.
+- Still open for P4: canonicalization and duplicates beyond variable renaming; join ordering; overfitting on
   small datasets and tiny holdouts; steps used remain uncounted by the operator's choice.
 
 ### P3 first findings (2026-12-26, at `daa226dc0`)

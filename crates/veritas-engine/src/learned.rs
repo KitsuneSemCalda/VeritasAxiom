@@ -18,7 +18,9 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use veritas_infer::{Limits, Model};
-use veritas_learn::{Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, learn};
+use veritas_learn::{
+    Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, evaluate, learn,
+};
 
 /// The folder of reports inside the state directory.
 const DIR: &str = "learned";
@@ -299,27 +301,9 @@ fn read_one(dir: &Path, name: &str) -> Json {
     value
 }
 
-/// What `--promote-learned` wrote.
-#[derive(Debug)]
-pub struct Proposal {
-    /// The markdown file to add to the constitution, with a `veritas` block.
-    pub markdown: PathBuf,
-    /// The same file as a `git apply` patch. The engine never applies it.
-    pub patch: PathBuf,
-}
-
-const PROPOSALS: &str = "proposals";
-
-/// Turn a stored report into a proposal for the operator: a markdown file with the learned clauses
-/// in a `veritas` block, and a patch that would add it to `constitution/`. Nothing is applied and
-/// the constitution is not read or written; the operator reviews, applies the patch, and
-/// regenerates the manifest.
-///
-/// # Errors
-/// An id that is not 64 hex digits, a report that is missing or fails its id check, a report with
-/// no clause, a clause that no longer parses or whose head the constitution now defines, or a file
-/// that cannot be written.
-pub fn promote(model: &Model, state: &Path, id: &str) -> Result<Proposal, String> {
+/// The canonical text of a stored report that passes its id check, and its clauses, each checked to
+/// be in canonical single-line form and not to define a predicate the constitution uses.
+fn stored_clauses(model: &Model, state: &Path, id: &str) -> Result<(String, Vec<String>), String> {
     if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("a report id is 64 lowercase hex digits".to_owned());
     }
@@ -347,6 +331,31 @@ pub fn promote(model: &Model, state: &Path, id: &str) -> Result<Proposal, String
         }
         clauses.push(text.to_owned());
     }
+    Ok((canonical.to_owned(), clauses))
+}
+
+/// What `--promote-learned` wrote.
+#[derive(Debug)]
+pub struct Proposal {
+    /// The markdown file to add to the constitution, with a `veritas` block.
+    pub markdown: PathBuf,
+    /// The same file as a `git apply` patch. The engine never applies it.
+    pub patch: PathBuf,
+}
+
+const PROPOSALS: &str = "proposals";
+
+/// Turn a stored report into a proposal for the operator: a markdown file with the learned clauses
+/// in a `veritas` block, and a patch that would add it to `constitution/`. Nothing is applied and
+/// the constitution is not read or written; the operator reviews, applies the patch, and
+/// regenerates the manifest.
+///
+/// # Errors
+/// An id that is not 64 hex digits, a report that is missing or fails its id check, a report with
+/// no clause, a clause that no longer parses or whose head the constitution now defines, or a file
+/// that cannot be written.
+pub fn promote(model: &Model, state: &Path, id: &str) -> Result<Proposal, String> {
+    let (canonical, clauses) = stored_clauses(model, state, id)?;
     if clauses.is_empty() {
         return Err("the report learned no clause; there is nothing to propose".to_owned());
     }
@@ -420,3 +429,49 @@ fn patch(file: &str, text: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Measure the clauses of a stored report on a dataset it was not given, without writing anything.
+///
+/// The report must pass its id check and its clauses the same checks `promote` makes. The dataset is
+/// read whole: nothing is held out, because the point is to measure on examples the search did not
+/// pick. `same_dataset` says whether it is the very dataset the report was learned from (compared by
+/// version), in which case the numbers are the training numbers again and not independent. Overlap
+/// of single examples with the training set cannot be told, because a report keeps counts of its
+/// examples, not their ids.
+///
+/// # Errors
+/// As [`promote`] for the report; a dataset that cannot be read or the learner refuses; a clause
+/// that uses a predicate with another arity than the dataset; a solve that runs out of steps.
+pub fn evaluate_stored(
+    model: &Model,
+    state: &Path,
+    id: &str,
+    dataset: &Path,
+) -> Result<Json, String> {
+    let (canonical, texts) = stored_clauses(model, state, id)?;
+    if texts.is_empty() {
+        return Err("the report learned no clause; there is nothing to evaluate".to_owned());
+    }
+    let data = read_capped(dataset, MAX_JSON_BYTES as u64, "dataset")?;
+    let dataset = Dataset::from_json(&data).map_err(|e| e.to_string())?;
+    let clauses = texts
+        .iter()
+        .map(|t| Clause::parse(t).map_err(|e| format!("a stored clause: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let coverage =
+        evaluate(&dataset, &clauses, SearchLimits::default().solve).map_err(|e| e.to_string())?;
+    let version = dataset.version();
+    let trained_on = canonical
+        .lines()
+        .find_map(|l| l.strip_prefix("dataset\t"))
+        .unwrap_or_default();
+    Ok(json!({
+        "report": id,
+        "dataset": version.as_str(),
+        "same_dataset": version.as_str() == trained_on,
+        "clauses": texts,
+        "examples": {"positives": dataset.positives().len(), "negatives": dataset.negatives().len()},
+        "metrics": metrics(&coverage.metrics()),
+        "next": "a measurement for you to read; nothing was written, promoted or added to the constitution",
+    }))
+}

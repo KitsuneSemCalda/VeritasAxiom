@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use veritas_infer::{Limits, Model, Program};
 
-use super::{DIR, list, promote, read_one, render, run};
+use super::{DIR, evaluate_stored, list, promote, read_one, render, run};
 
 fn model() -> Model {
     Program::parse("risk(X) :- danger(X).\ndanger(fire).\n")
@@ -471,4 +471,170 @@ fn a_report_stored_in_the_v1_format_still_lists_as_valid_and_promotes() {
     assert!(markdown.contains("grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1)."));
     // `search` says the budget held, so the proposal does not claim it ran out.
     assert!(!markdown.contains("ran out of budget"), "{markdown}");
+}
+
+// ---- P4: independent evaluation of a stored report ---------------------------------------------
+
+fn tree(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let bytes = std::fs::read(&p).unwrap();
+                out.push(format!("{}:{}", p.display(), bytes.len()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A family the learner never saw, with one parent edge that makes a naive rule wrong.
+fn other_family(positives: &[&str], negatives: &[&str]) -> String {
+    json!({
+        "background": ["parent(x, y)", "parent(y, z)", "parent(z, w)", "parent(q, r)"],
+        "positives": positives.iter().enumerate().map(|(i, a)| example(&format!("o{i}"), a)).collect::<Vec<_>>(),
+        "negatives": negatives.iter().enumerate().map(|(i, a)| example(&format!("m{i}"), a)).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+#[test]
+fn a_stored_hypothesis_is_measured_on_another_dataset_and_nothing_is_written() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let other = d.file(
+        "other.json",
+        &other_family(
+            &["grandparent(x, z)", "grandparent(y, w)"],
+            &["grandparent(x, y)", "grandparent(q, r)"],
+        ),
+    );
+    let before = tree(d.root.path());
+    let got = evaluate_stored(&model(), &d.state(), &id, &other).unwrap();
+    assert_eq!(
+        tree(d.root.path()),
+        before,
+        "an evaluation must write nothing"
+    );
+    assert_eq!(got["same_dataset"], false);
+    assert_eq!(got["examples"], json!({"positives": 2, "negatives": 2}));
+    assert_eq!(
+        got["metrics"],
+        json!({"true_positives": 2, "false_positives": 0, "false_negatives": 0, "true_negatives": 2})
+    );
+    assert_eq!(
+        got["clauses"],
+        json!(["grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1)."])
+    );
+}
+
+#[test]
+fn a_rule_that_does_not_carry_over_is_measured_as_wrong_not_as_fine() {
+    let d = Dir::new();
+    let id = learned(&d);
+    // The rule derives grandparent(x, z) here, but this dataset says it is false, and says a
+    // grandparent it can derive from no chain is true.
+    let other = d.file(
+        "other.json",
+        &other_family(&["grandparent(q, w)"], &["grandparent(x, z)"]),
+    );
+    let got = evaluate_stored(&model(), &d.state(), &id, &other).unwrap();
+    assert_eq!(
+        got["metrics"],
+        json!({"true_positives": 0, "false_positives": 1, "false_negatives": 1, "true_negatives": 0})
+    );
+}
+
+#[test]
+fn the_training_dataset_is_marked_as_the_same_and_its_numbers_are_not_independent() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let again = d.file("again.json", &grandparent_dataset());
+    let got = evaluate_stored(&model(), &d.state(), &id, &again).unwrap();
+    assert_eq!(got["same_dataset"], true);
+    // A dataset with one more example is another version, even though almost all of it is the same.
+    let mut value: Json = serde_json::from_str(&grandparent_dataset()).unwrap();
+    value["positives"]
+        .as_array_mut()
+        .unwrap()
+        .push(example("extra", "grandparent(a, c)"));
+    let nearly = d.file("nearly.json", &value.to_string());
+    let got = evaluate_stored(&model(), &d.state(), &id, &nearly).unwrap();
+    assert_eq!(got["same_dataset"], false);
+}
+
+#[test]
+fn a_report_that_cannot_be_trusted_is_not_evaluated() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let other = d.file(
+        "other.json",
+        &other_family(&["grandparent(x, z)"], &["grandparent(x, y)"]),
+    );
+    // Not a report id, a report that does not exist, a text that no longer hashes to its id.
+    assert!(evaluate_stored(&model(), &d.state(), "../../etc", &other).is_err());
+    assert!(evaluate_stored(&model(), &d.state(), &"0".repeat(64), &other).is_err());
+    let path = d.state().join(DIR).join(format!("{id}.json"));
+    let mut value: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let edited = value["canonical"]
+        .as_str()
+        .unwrap()
+        .replace("parent(V2, V1)", "parent(V1, V2)");
+    value["canonical"] = Json::String(edited);
+    std::fs::write(&path, value.to_string()).unwrap();
+    let error = evaluate_stored(&model(), &d.state(), &id, &other).unwrap_err();
+    assert!(error.contains("not a valid stored report"), "{error}");
+}
+
+#[test]
+fn a_head_the_constitution_now_defines_is_not_evaluated_either() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let other = d.file(
+        "other.json",
+        &other_family(&["grandparent(x, z)"], &["grandparent(x, y)"]),
+    );
+    let later = Program::parse("grandparent(x, y).\n")
+        .unwrap()
+        .solve(Limits::default())
+        .unwrap();
+    let error = evaluate_stored(&later, &d.state(), &id, &other).unwrap_err();
+    assert!(error.contains("grandparent"), "{error}");
+}
+
+#[test]
+fn a_dataset_the_hypothesis_cannot_apply_to_is_refused_by_name_not_read_as_covering_nothing() {
+    let d = Dir::new();
+    let id = learned(&d);
+    // `parent` has arity 3 here: the rule could never match, and zero coverage would hide that.
+    let wrong = d.file(
+        "wrong.json",
+        &json!({
+            "background": ["parent(x, y, z)"],
+            "positives": [example("o1", "grandparent(x, z)")],
+            "negatives": [example("o2", "grandparent(x, y)")],
+        })
+        .to_string(),
+    );
+    let error = evaluate_stored(&model(), &d.state(), &id, &wrong).unwrap_err();
+    assert!(error.to_lowercase().contains("arity"), "{error}");
+}
+
+#[test]
+fn a_report_with_no_clause_has_nothing_to_evaluate() {
+    let d = Dir::new();
+    let data = d.file("data.json", &grandparent_dataset());
+    let bias = d.file(
+        "bias.json",
+        r#"{"target": {"pred": "grandparent", "arity": 2},
+            "body": [{"pred": "parent", "arity": 2}], "min_support": 50, "holdout_one_in": 0}"#,
+    );
+    let id = run(&model(), &data, &bias, &d.state()).unwrap().id();
+    let error = evaluate_stored(&model(), &d.state(), &id, &data).unwrap_err();
+    assert!(error.contains("nothing to evaluate"), "{error}");
 }

@@ -42,6 +42,8 @@ struct Args {
     learn: Option<PathBuf>,
     bias: Option<PathBuf>,
     promote_learned: Option<String>,
+    evaluate_learned: Option<String>,
+    on: Option<PathBuf>,
     list_decisions: bool,
     export_dataset: Option<PathBuf>,
     explain: Option<String>,
@@ -85,6 +87,8 @@ fn parse_args() -> Result<Args, String> {
     let mut learn = None;
     let mut bias = None;
     let mut promote_learned = None;
+    let mut evaluate_learned = None;
+    let mut on = None;
     let mut list_decisions = false;
     let mut export_dataset = None;
     let mut refresh = false;
@@ -172,6 +176,8 @@ fn parse_args() -> Result<Args, String> {
             "--learn" => learn = Some(PathBuf::from(value)),
             "--bias" => bias = Some(PathBuf::from(value)),
             "--promote-learned" => promote_learned = Some(value),
+            "--evaluate-learned" => evaluate_learned = Some(value),
+            "--on" => on = Some(PathBuf::from(value)),
             "--export-dataset" => export_dataset = Some(PathBuf::from(value)),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
@@ -200,6 +206,7 @@ fn parse_args() -> Result<Args, String> {
         promotions,
         learn.is_some(),
         promote_learned.is_some(),
+        evaluate_learned.is_some(),
         list_decisions,
         export_dataset.is_some(),
         explain.is_some(),
@@ -213,7 +220,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -222,6 +229,12 @@ fn parse_args() -> Result<Args, String> {
     }
     if learn.is_some() && bias.is_none() {
         return Err("`--learn` needs `--bias <bias.json>`".to_owned());
+    }
+    if on.is_some() && evaluate_learned.is_none() {
+        return Err("`--on` needs `--evaluate-learned <report id>`".to_owned());
+    }
+    if evaluate_learned.is_some() && on.is_none() {
+        return Err("`--evaluate-learned` needs `--on <dataset.json>`".to_owned());
     }
     if port.is_some() && !observatory {
         return Err("`--port` needs `--observatory`".to_owned());
@@ -241,6 +254,7 @@ fn parse_args() -> Result<Args, String> {
             || promotions
             || learn.is_some()
             || promote_learned.is_some()
+            || evaluate_learned.is_some()
             || list_decisions
             || export_dataset.is_some()
             || explain.is_some()
@@ -297,6 +311,8 @@ fn parse_args() -> Result<Args, String> {
             learn,
             bias,
             promote_learned,
+            evaluate_learned,
+            on,
             list_decisions,
             export_dataset,
             explain,
@@ -853,6 +869,31 @@ fn run_promote(args: &Args, model: &veritas_infer::Model, id: &str) -> ExitCode 
     }
 }
 
+fn run_evaluate_learned(
+    args: &Args,
+    model: &veritas_infer::Model,
+    id: &str,
+    dataset: &std::path::Path,
+) -> ExitCode {
+    let Some(state) = args.state.as_deref() else {
+        eprintln!("veritas-engine: reports live in the state directory; do not use --no-state");
+        return ExitCode::from(1);
+    };
+    match veritas_engine::learned::evaluate_stored(model, state, id, dataset) {
+        Ok(measured) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&measured).unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_attest(server: &EngineServer) -> ExitCode {
     let mut raw = String::new();
     if let Err(error) = std::io::stdin().take(65_536).read_to_string(&mut raw) {
@@ -1150,6 +1191,9 @@ async fn main() -> ExitCode {
     }
     if let Some(id) = &args.promote_learned {
         return run_promote(&args, &model, id);
+    }
+    if let (Some(id), Some(dataset)) = (&args.evaluate_learned, &args.on) {
+        return run_evaluate_learned(&args, &model, id, dataset);
     }
     if args.observatory {
         return run_observatory(

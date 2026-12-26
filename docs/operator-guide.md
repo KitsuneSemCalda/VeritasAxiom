@@ -248,6 +248,7 @@ verified, and `--author` (default `agent`) is stamped by the server.
 ```text
 veritas-engine ... --learn dataset.json --bias bias.json   # writes <state>/learned/<id>.json
 veritas-engine ... --promote-learned <id>                  # writes <state>/proposals/<id>.md and .patch
+veritas-engine ... --evaluate-learned <id> --on other.json # measures a stored report on another dataset; writes nothing
 ```
 
 A report's id is the SHA-256 of its text, and the Observatory lists reports read-only. A proposal

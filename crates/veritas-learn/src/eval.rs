@@ -137,6 +137,13 @@ impl std::fmt::Display for Ratio {
     }
 }
 
+// Calls of `evaluate` on this thread: the independent counter that tests compare the report's
+// per-stage totals with. It does not exist outside tests.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Solve the background plus `clauses` and report which examples hold.
 ///
 /// # Errors
@@ -149,6 +156,8 @@ pub fn evaluate(
     clauses: &[Clause],
     limits: Limits,
 ) -> Result<Coverage, LearnError> {
+    #[cfg(test)]
+    CALLS.with(|calls| calls.set(calls.get() + 1));
     let program = build(dataset, clauses)?;
     let model = program.solve(limits)?;
     read(dataset, &model)

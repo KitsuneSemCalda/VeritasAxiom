@@ -150,9 +150,13 @@ fn read_capped(path: &Path, cap: u64, what: &str) -> Result<String, String> {
 }
 
 fn metrics(m: &Metrics) -> Json {
+    // A ratio is its two integers, never a float, and `null` where 0/0 has no value.
+    let ratio =
+        |r: Option<veritas_learn::Ratio>| r.map(|r| json!({"num": r.num(), "den": r.den()}));
     json!({
         "true_positives": m.true_positives, "false_positives": m.false_positives,
         "false_negatives": m.false_negatives, "true_negatives": m.true_negatives,
+        "precision": ratio(m.precision()), "recall": ratio(m.recall()),
     })
 }
 
@@ -165,7 +169,9 @@ fn stored(report: &Report) -> Json {
         "canonical": report.canonical(),
         "summary": {
             "dataset": report.dataset.as_str(),
+            "background": report.background,
             "bias": report.bias_digest,
+            "complexity": {"clauses": report.complexity().0, "body_literals": report.complexity().1},
             "learner": report.learner,
             "train_examples": [report.train_examples.0, report.train_examples.1],
             "holdout_examples": [report.holdout_examples.0, report.holdout_examples.1],
@@ -177,9 +183,14 @@ fn stored(report: &Report) -> Json {
             "holdout": metrics(&report.holdout),
             // Derived from the counts when written; a reader trusts `canonical`, not this.
             "holdout_warning": report.holdout_reading().warning(),
+            "stages": {
+                "base": report.search.stages.base, "recursive": report.search.stages.recursive,
+                "pruning": report.search.stages.pruning, "rescoring": report.search.stages.rescoring,
+                "whole": report.search.stages.whole,
+            },
             "generated": report.search.generated, "evaluated": report.search.evaluated,
             "skipped": report.search.skipped, "exhausted": report.search.exhausted,
-            // Since report v2. A v1 report on disk has none of these, and says so by lacking them.
+            // Since report v2 (`stages`, v3). A v1 report on disk has none of these, and says so by lacking them.
             "restrictions": report.restrictions,
             "budget": {
                 "max_candidates": report.budget.max_candidates,
@@ -209,8 +220,9 @@ pub fn run(model: &Model, dataset: &Path, bias: &Path, state: &Path) -> Result<R
     let data = read_capped(dataset, MAX_JSON_BYTES as u64, "dataset")?;
     let dataset = Dataset::from_json(&data).map_err(|e| e.to_string())?;
     let (bias, limits) = parse_bias(&read_capped(bias, BIAS_BYTES, "bias")?, model, true)?;
+    let started = std::time::Instant::now();
     let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
-    write(state, &report)?;
+    write(state, &report, started.elapsed())?;
     Ok(report)
 }
 
@@ -243,12 +255,19 @@ pub fn run_inline(model: &Model, dataset: &str, bias: &str) -> Result<Json, Stri
     Ok(answer)
 }
 
-fn write(state: &Path, report: &Report) -> Result<(), String> {
+fn write(state: &Path, report: &Report, took: std::time::Duration) -> Result<(), String> {
     let dir = state.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let id = report.id();
     let target = dir.join(format!("{id}.json"));
-    let text = serde_json::to_string_pretty(&stored(report)).map_err(|e| e.to_string())?;
+    let mut shown = stored(report);
+    // Not part of the canonical text and so not of the id: it is how long this run took on this
+    // machine, and the engine that wrote it. The same report from another run differs only here.
+    shown["runtime"] = json!({
+        "millis": u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+        "engine": env!("CARGO_PKG_VERSION"),
+    });
+    let text = serde_json::to_string_pretty(&shown).map_err(|e| e.to_string())?;
     // The name is the content: a report that is already there is the same report.
     let temporary = dir.join(format!("{id}.json.tmp"));
     std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;

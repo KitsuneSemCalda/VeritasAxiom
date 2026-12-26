@@ -478,3 +478,48 @@ touches the filesystem and SQLite-adjacent state (`store.rs`, `decisions.rs`, `l
 `evidence.rs`, `capability.rs`, ...); its largest files are `main.rs` (1,400 lines), `hook.rs`
 (1,235) and `lib.rs` (1,105). File size alone is no finding.
 
+
+
+#### Learner, rechecked 2026-12-26 (todo.md item 4)
+
+`cargo run --release -p veritas-learn --example bench_learn`, median of 7 runs, same machine, two
+runs shown where they differ (timings moved by up to 2x between runs; the counts did not).
+
+Measuring one clause, `chosen(X) :- item(X).`
+
+| Examples | Run 1 | Run 2 |
+|---|---|---|
+| 1 000 | 2.9 ms | 3.6 ms |
+| 2 000 | 5.6 ms | 7.2 ms |
+| 4 000 | 13.7 ms | 15.1 ms |
+| 8 000 | 36.1 ms | 31.8 ms |
+
+Still proportional to the examples (the original 17.7, 73.5 and 269 ms at 1 000, 2 000 and 4 000 were
+quadratic). A whole search now reports every solve by stage (`stages`: base, recursive, pruning,
+rescoring, whole-hypothesis), checked against a counter in the evaluator that the search does not
+write:
+
+| Search | Time (run 1 / run 2) | Generated | Skipped | Exhausted | Solves: base, recursive, pruning, rescoring, whole |
+|---|---|---|---|---|---|
+| grandparent, 10 chains | 26 / 49 ms | 120 | 0 | no | 120, 0, 0, 0, 2 |
+| grandparent, 50 chains | 357 / 377 ms | 120 | 9 | yes | 120, 0, 0, 0, 2 |
+| grandparent, 200 chains | 834 / 808 ms | 120 | 52 | yes | 120, 0, 0, 0, 2 |
+| ancestor (recursion), 6, 10, 14 edges | 27 to 194 ms | 71 | 0 | no | 24, 93, 3, 2, 4 |
+
+The 1 262 candidates of 2026-12-23 are 120 generated now. The generator changed since (linked bodies,
+canonical order, literals that add nothing left out); the drop was not attributed to one of them. The skips at 50 and 200 chains are still candidates that
+reach the step budget, and still mark the search exhausted.
+
+Memory and the worst case (`crates/veritas-learn/tests/memory.rs`, release): the largest dataset the
+format accepts (10 000 background facts, 10 000 positives and 10 000 negatives, recursion and negation
+on) with 30 evaluations took 2.5 s and a peak of 67 MB (17 MB at start); with the default limits
+it took 194 s, peak 88 MB, and ended `exhausted` (392 base and 1 003 recursive solves). Memory is
+small; time is not: the limits are step counts, the library has no clock, so the default budget on
+the largest input is minutes. An operator who needs less sets `max_evaluations` or `max_steps` in the
+bias file. The agent's `learn` is capped far below this (2 000 candidates, 300 solves).
+
+Against `solve_naive`: `evaluation_agrees_with_the_naive_reference` (`eval_tests.rs`, property test)
+gives the same coverage for any subset of a pool with recursion and negation, labeled positive and
+negative, under budgets of 40, 400 and a million steps, and requires that the fast loop may finish
+where the naive one cannot, never the reverse; `recursive_hypotheses_measure_the_same_under_the_naive_loop`
+(`search_tests.rs`) does the same for whole searches. Not measured: memory.

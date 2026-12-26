@@ -653,7 +653,19 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   derived atom with no label is not a false positive (it passed without a code change); an atom both
   positive and negative is already refused (`Contradiction`). Open: the other limits at their edges,
   hostile inputs, memory.
-- [ ] Account separately for per-operation and global budgets. Count generation, base and
+  Progress (2026-12-26): `limits_tests.rs` pins every size limit at its edge, accepted at N and
+  refused as `TooLarge` at N+1 (background, positives, negatives, fact bytes, clause bytes, label
+  characters, hypothesis size, JSON bytes, candidate and evaluation ceilings, body predicates,
+  arity, `max_body`, `max_vars`); five one-character mutations of those comparisons were each seen
+  to fail it. Hostile input: JSON nested 200 000 deep is a typed `Json` refusal, control
+  characters and BOMs in atoms are refused or survive exactly, a 100-argument fact is refused by
+  name (`Arity`) instead of reading as "covers nothing". Memory: `tests/memory.rs` and
+  `baseline.md` (peak 67 MB for the largest dataset; 194 s and 88 MB with default limits).
+  Not done: "reject violations of C regardless of score" has no input to attach to. The
+  library has no separate hard-constraint set C: `max_false_positives` (default 0) is the only
+  constraint the search enforces, and the operator's reserved predicates the only forbidden
+  heads. Whether a C is worth adding is a design decision, not a test.
+- [x] Account separately for per-operation and global budgets. Count generation, base and
   recursive evaluations, pruning, rescoring, and final train and holdout evaluations. Include
   inference steps in every solve, even skipped candidates. Bound input sizes and peak memory.
   Force exhaustion at each stage and compare reported totals with independent test counters.
@@ -675,6 +687,14 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   `SearchLimits::max_evaluations`). Decided by the operator (2026-12-25): document the bound, do
   not count or cap total steps; the bound is in `learn.md`. Still open: independent counters per
   stage, and the other limits at their edges.
+  Done (2026-12-26): report v3 has a `stages` line (`SearchStats::stages`): solves of the base
+  search, the recursive stage, pruning, rescoring and the four whole-hypothesis solves that open
+  stages and measure train and holdout. `evaluated` is the sum of the first four. A counter inside
+  `evaluate` that exists only in tests is compared with the report for every cap 0..130 on a
+  recursive search, which ends in the base stage, in the recursive stage, in pruning and complete
+  (`the_reported_solves_by_stage_equal_the_calls_the_evaluator_received`); no stage's count passes its
+  cap. Inconclusive work: an exhausted report is marked and its proposal says so; the operator kept
+  the notice instead of a refusal (2026-12-25). The limits at their edges are the next item.
 - [x] Check minimum support, redundancy, negation and dependencies between clauses. Combine
   clauses that each meet the false-positive limit but together exceed it. Verify the declared
   scope of every limit and report violations for the whole hypothesis. Require a reproducible
@@ -702,14 +722,26 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   (`the_same_inputs_give_an_identical_report_and_id`). Not done: the other fields the item lists
   (hashes of dataset and background, versions, usage, precision, recall, cost) and the separation of
   runtime measurements.
+  Progress (2026-12-26): report v3 adds the background hash and the per-stage usage to the canonical
+  text; the stored summary adds precision and recall as integer ratios (`null` where 0/0), rule and
+  body-literal counts, and the stored file carries `runtime` (milliseconds, engine version) beside
+  the summary, outside the id. Learner version, bias, limits, budget, completion status,
+  rejection counts, sources and the dataset hash were there already. Not done: the constitution's
+  version (a report does not read the constitution; the predicates it reserved are in
+  `restrictions`), validation and independent test coverage in one report (the independent
+  measurement is `--evaluate-learned` and `--learned revalidate`, a separate record), an
+  "indeterminate rate" (the item does not define it and the evaluator has no third value), and a
+  seed (the search has no randomness).
 
-- [ ] **4. Recheck coverage cost and bounds across the whole search.**
+- [x] **4. Recheck coverage cost and bounds across the whole search.**
   Repeat `cargo run --release -p veritas-learn --example bench_learn` with seven runs per case.
   For `chosen(X) :- item(X).` with one positive per fact, the original medians were 17.68,
   73.50 and 269.10 ms at 1,000, 2,000 and 4,000 examples. The [later measurements](docs/maturity/baseline.md)
   include 272 to 17.4 ms at 4,000 after direct lookup. Compare today's coverage with
   `solve_naive` across multiple candidates, negatives, recursion and exhaustion. Record
   candidate counts, skipped cases and total search cost as well as single-clause latency.
+  Done (2026-12-26): numbers and the comparison are in `docs/maturity/baseline.md` ("Learner, rechecked");
+  the comparison with `solve_naive` is the two property tests named there. Limit: memory is not measured.
 
 **Exit** — Reproduce success, conflicting labels, rejection and exhaustion on fixed fixtures.
 Account for all work within the published limits. Identical inputs and algorithm versions

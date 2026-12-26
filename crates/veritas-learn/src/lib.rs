@@ -24,12 +24,14 @@ pub use error::LearnError;
 pub use eval::{Coverage, MAX_CLAUSES, Metrics, Ratio, evaluate};
 pub use fact::{Fact, Label, MAX_FACT_BYTES, MAX_LABEL_CHARS};
 pub use report::{
-    Budget, HOLDOUT_MIN_PER_CLASS, HoldoutReading, LearnedClause, Report, SearchStats,
+    Budget, HOLDOUT_MIN_PER_CLASS, HoldoutReading, LearnedClause, Report, SearchStats, Stages,
 };
 pub use search::learn;
 
 #[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod limits_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

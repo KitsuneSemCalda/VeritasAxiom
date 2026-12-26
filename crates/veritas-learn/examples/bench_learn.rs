@@ -105,8 +105,13 @@ fn main() {
     }
     println!();
     println!(
-        "{:<46} {:>12} {:>10}",
-        "search for grandparent, chains", "median", "evaluated"
+        "{:<40} {:>12} {:>9} {:>10} {:>8} {:>10}  stages (base recursive pruning rescoring whole)",
+        "search for grandparent, chains",
+        "median",
+        "generated",
+        "evaluated",
+        "skipped",
+        "exhausted"
     );
     let bias = Bias::new(("grandparent", 2), &[("parent", 2)]);
     for chains in [10, 50, 200] {
@@ -118,15 +123,29 @@ fn main() {
             report
         });
         let s = stats.expect("ran");
+        let g = s.stages;
         println!(
-            "{chains:<40} {t:>12.2?} {:>10} {:>8} {:>10}",
-            s.evaluated, s.skipped, s.exhausted
+            "{chains:<40} {t:>12.2?} {:>9} {:>10} {:>8} {:>10}  {} {} {} {} {}",
+            s.generated,
+            s.evaluated,
+            s.skipped,
+            s.exhausted,
+            g.base,
+            g.recursive,
+            g.pruning,
+            g.rescoring,
+            g.whole
         );
     }
     println!();
     println!(
-        "{:<40} {:>12} {:>10} {:>8} {:>10}",
-        "search for ancestor (recursion), edges", "median", "evaluated", "skipped", "exhausted"
+        "{:<40} {:>12} {:>9} {:>10} {:>8} {:>10}  stages (base recursive pruning rescoring whole)",
+        "search for ancestor (recursion), edges",
+        "median",
+        "generated",
+        "evaluated",
+        "skipped",
+        "exhausted"
     );
     let mut bias = Bias::new(("ancestor", 2), &[("parent", 2)]);
     bias.max_body = 2;
@@ -140,11 +159,18 @@ fn main() {
             report
         });
         let (s, clauses, m) = stats.expect("ran");
+        let g = s.stages;
         println!(
-            "{len:<40} {t:>12.2?} {:>10} {:>8} {:>10}   {clauses} clauses, {}/{} positives",
+            "{len:<40} {t:>12.2?} {:>9} {:>10} {:>8} {:>10}  {} {} {} {} {}  {clauses} clauses, {}/{} positives",
+            s.generated,
             s.evaluated,
             s.skipped,
             s.exhausted,
+            g.base,
+            g.recursive,
+            g.pruning,
+            g.rescoring,
+            g.whole,
             m.true_positives,
             m.true_positives + m.false_negatives
         );

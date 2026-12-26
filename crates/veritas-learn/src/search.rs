@@ -11,7 +11,7 @@ use crate::clause::Clause;
 use crate::dataset::{Dataset, Example};
 use crate::error::LearnError;
 use crate::eval::{Coverage, evaluate};
-use crate::report::{Budget, LearnedClause, Report, SearchStats};
+use crate::report::{Budget, LearnedClause, Report, SearchStats, Stage, Stages};
 
 /// Search for clauses that derive the positive examples and few or none of the negative ones.
 ///
@@ -46,6 +46,7 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         rejected_support: 0,
         rejected_false_positives: 0,
         exhausted: truncated,
+        stages: Stages::default(),
     };
     let mut kept: Vec<Candidate> = Vec::new();
     for text in &texts {
@@ -57,7 +58,7 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
             stats.skip_refused();
             continue;
         };
-        stats.evaluated += 1;
+        stats.count(Stage::Base);
         match evaluate(&train, std::slice::from_ref(&clause), limits.solve) {
             Ok(coverage) => {
                 let positives: Vec<usize> = coverage
@@ -101,14 +102,20 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         add_recursive(&train, &bias, &limits, &mut hypothesis, &mut stats)?;
     }
     let clauses: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
+    // The two measurements of the result: counted as whole-hypothesis solves, not capped.
+    stats.count(Stage::Whole);
+    stats.count(Stage::Whole);
+    let train_metrics = evaluate(&train, &clauses, limits.solve)?.metrics();
+    let holdout_metrics = evaluate(&holdout, &clauses, limits.solve)?.metrics();
     Ok(Report {
         dataset: dataset.version(),
+        background: background_digest(dataset),
         bias_digest: bias.digest(),
         learner: env!("CARGO_PKG_VERSION"),
         train_examples: (train.positives().len(), train.negatives().len()),
         holdout_examples: (holdout.positives().len(), holdout.negatives().len()),
-        train: evaluate(&train, &clauses, limits.solve)?.metrics(),
-        holdout: evaluate(&holdout, &clauses, limits.solve)?.metrics(),
+        train: train_metrics,
+        holdout: holdout_metrics,
         hypothesis,
         search: stats,
         restrictions: bias
@@ -152,6 +159,7 @@ fn add_recursive(
         }
     }
     let mut current: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
+    stats.count(Stage::Whole);
     let mut covered = evaluate(train, &current, limits.solve)?;
     let count = |list: &[bool]| list.iter().filter(|&&c| c).count();
     while hypothesis.iter().filter(|l| l.recursive).count() < MAX_RECURSIVE_CLAUSES {
@@ -166,7 +174,7 @@ fn add_recursive(
                 stats.exhausted = true;
                 break;
             }
-            stats.evaluated += 1;
+            stats.count(Stage::Recursive);
             let mut trial = current.clone();
             trial.push(candidate.clone());
             match evaluate(train, &trial, limits.solve) {
@@ -220,6 +228,7 @@ fn prune(
     let count = |list: &[bool]| list.iter().filter(|&&c| c).count();
     let texts =
         |list: &[LearnedClause]| -> Vec<Clause> { list.iter().map(|l| l.clause.clone()).collect() };
+    stats.count(Stage::Whole);
     let whole = evaluate(train, &texts(hypothesis), limits.solve)?;
     let mut at = 0;
     while at < hypothesis.len() && hypothesis.len() > 1 {
@@ -231,7 +240,7 @@ fn prune(
         }
         let mut rest = texts(hypothesis);
         rest.remove(at);
-        stats.evaluated += 1;
+        stats.count(Stage::Pruning);
         match evaluate(train, &rest, limits.solve) {
             Ok(now) if now.positives() == whole.positives() => {
                 hypothesis.remove(at);
@@ -249,7 +258,7 @@ fn prune(
     }
     let (mut before_positives, mut before_negatives) = (0, 0);
     for upto in 1..=hypothesis.len() {
-        stats.evaluated += 1;
+        stats.count(Stage::Rescoring);
         let now = evaluate(train, &texts(&hypothesis[..upto]), limits.solve)?;
         let (positives, negatives) = (count(now.positives()), count(now.negatives()));
         hypothesis[upto - 1].positives = positives.saturating_sub(before_positives);
@@ -288,6 +297,16 @@ fn cover(kept: &[Candidate], positives: usize) -> Vec<usize> {
         }
         chosen.push(i);
     }
+}
+
+/// SHA-256 of the background facts in their canonical order, one per line.
+fn background_digest(dataset: &Dataset) -> String {
+    let mut hasher = Sha256::new();
+    for fact in dataset.background() {
+        hasher.update(fact.as_str().as_bytes());
+        hasher.update(b"\n");
+    }
+    crate::bias::hex(&hasher.finalize())
 }
 
 fn check_dataset(dataset: &Dataset, bias: &Bias) -> Result<(), LearnError> {

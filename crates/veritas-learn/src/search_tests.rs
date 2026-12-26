@@ -1369,10 +1369,12 @@ fn the_new_lines_come_after_every_v1_line_and_leave_them_where_they_were() {
         .collect();
     let first = |kind: &str| kinds.iter().position(|k| *k == kind).unwrap();
     let last = |kind: &str| kinds.iter().rposition(|k| *k == kind).unwrap();
-    assert_eq!(kinds[0], "veritas-learn report v2");
+    assert_eq!(kinds[0], "veritas-learn report v3");
     assert!(last("clause") < first("train") && first("train") < first("holdout"));
     assert!(first("holdout") < first("search") && first("search") < first("budget"));
-    assert!(first("budget") < first("rejected") && first("rejected") < first("restriction"));
+    assert!(first("budget") < first("rejected") && first("rejected") < first("background"));
+    assert!(first("background") < first("stages"));
+    assert!(first("stages") < first("restriction"));
     assert!(last("restriction") < first("source"));
     // What `--promote-learned` reads keeps its shape: five fields on a `clause` and a `search` line,
     // the last of `search` being `exhausted`.
@@ -1424,6 +1426,7 @@ fn the_two_kinds_of_skip_are_kept_apart_and_only_running_out_of_steps_ends_exhau
         rejected_support: 0,
         rejected_false_positives: 0,
         exhausted: false,
+        stages: crate::Stages::default(),
     };
     s.skip_refused();
     assert_eq!(
@@ -1665,4 +1668,151 @@ fn a_small_dataset_with_a_holdout_is_read_as_thin_not_as_a_verdict() {
     bias.holdout_one_in = 3;
     let report = learn(&family_dataset(&[]), &bias, &SearchLimits::default()).unwrap();
     assert_ne!(report.holdout_reading(), crate::HoldoutReading::Sized);
+}
+
+// ---- P3: every solve, by stage, against a counter the search does not write -------------------
+
+fn calls() -> usize {
+    crate::eval::CALLS.with(std::cell::Cell::get)
+}
+
+/// One search with `cap` evaluations, and the number of solves the evaluator was really asked for.
+fn counted(cap: usize, dataset: &Dataset, bias: &Bias) -> Option<(crate::Report, usize)> {
+    let limits = SearchLimits {
+        max_evaluations: cap,
+        ..SearchLimits::default()
+    };
+    let before = calls();
+    let report = learn(dataset, bias, &limits).ok()?;
+    Some((report, calls() - before))
+}
+
+#[test]
+fn the_reported_solves_by_stage_equal_the_calls_the_evaluator_received() {
+    let data = chain_ancestors(8);
+    let bias = ancestor_bias();
+    let (mut base_stop, mut recursive_stop, mut pruning_stop, mut complete) = (0, 0, 0, 0);
+    // The whole search needs 122 solves of the capped kinds; the sweep goes past that.
+    for cap in 0..130 {
+        let Some((report, asked)) = counted(cap, &data, &bias) else {
+            continue;
+        };
+        let (s, g) = (report.search, report.search.stages);
+        // The independent counter and the report agree, whichever stage the budget ended in.
+        assert_eq!(g.total(), asked, "cap {cap}: {g:?}");
+        // `evaluated` is what the cap bounds, plus the rescoring that is counted and not cut.
+        assert_eq!(
+            s.evaluated,
+            g.base + g.recursive + g.pruning + g.rescoring,
+            "cap {cap}"
+        );
+        assert!(g.whole <= 4, "cap {cap}: {g:?}");
+        assert!(g.base + g.recursive + g.pruning <= cap, "cap {cap}: {g:?}");
+        // Where the budget ended the search: the stages after it did not start.
+        if s.exhausted && g.recursive == 0 {
+            base_stop += 1;
+            assert_eq!((g.pruning, g.rescoring), (0, 0), "cap {cap}");
+        } else if s.exhausted && g.pruning == 0 {
+            recursive_stop += 1;
+        } else if s.exhausted {
+            pruning_stop += 1;
+        } else {
+            complete += 1;
+        }
+    }
+    assert!(
+        base_stop > 0 && recursive_stop > 0 && pruning_stop > 0 && complete > 0,
+        "the sweep did not end in every stage: {base_stop} {recursive_stop} {pruning_stop} {complete}"
+    );
+}
+
+#[test]
+fn the_solves_of_a_search_without_recursion_are_all_base_and_the_final_measurements() {
+    let before = calls();
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let g = report.search.stages;
+    assert_eq!(g.total(), calls() - before);
+    assert_eq!((g.recursive, g.pruning, g.rescoring), (0, 0, 0));
+    assert_eq!(g.whole, 2, "the train and the held-out measurement");
+    assert_eq!(g.base, report.search.evaluated);
+}
+
+#[test]
+fn a_stage_count_survives_into_the_canonical_text_and_changes_the_id() {
+    let data = chain_ancestors(8);
+    let bias = ancestor_bias();
+    let (low, _) = counted(30, &data, &bias).unwrap();
+    let (high, _) = counted(60, &data, &bias).unwrap();
+    let line = |r: &crate::Report| lines_starting(&r.canonical(), "stages\t")[0].to_owned();
+    let g = low.search.stages;
+    assert_eq!(
+        line(&low),
+        format!(
+            "stages\t{}\t{}\t{}\t{}\t{}",
+            g.base, g.recursive, g.pruning, g.rescoring, g.whole
+        )
+    );
+    assert_ne!(line(&low), line(&high));
+    assert_ne!(low.id(), high.id());
+}
+
+#[test]
+fn the_background_hash_follows_the_background_alone() {
+    let run =
+        |dataset: &Dataset| learn(dataset, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    let base = run(&family_dataset(&[]));
+    // Another example, the same background: the dataset version moves, the background hash does not.
+    let plain = family_dataset(&[]);
+    let mut negatives = plain.negatives().to_vec();
+    negatives.push(example("extra", "grandparent(b, a)"));
+    let more = Dataset::new(
+        plain.background().to_vec(),
+        plain.positives().to_vec(),
+        negatives,
+    )
+    .unwrap();
+    let other = run(&more);
+    assert_ne!(other.dataset, base.dataset);
+    assert_eq!(other.background, base.background);
+    // Another background fact: the hash moves, and it is in the text the id hashes.
+    let plain = family_dataset(&[]);
+    let mut background = plain.background().to_vec();
+    background.push(fact("parent(z, y)"));
+    let changed = Dataset::new(
+        background,
+        plain.positives().to_vec(),
+        plain.negatives().to_vec(),
+    )
+    .unwrap();
+    let after = run(&changed);
+    assert_ne!(after.background, base.background);
+    assert_eq!(base.background.len(), 64);
+    assert!(
+        base.canonical()
+            .contains(&format!("background\t{}", base.background))
+    );
+    assert_ne!(base.id(), after.id());
+}
+
+#[test]
+fn complexity_counts_clauses_and_body_literals() {
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let (clauses, literals) = report.complexity();
+    assert_eq!(clauses, report.hypothesis.len());
+    let by_hand: usize = report
+        .hypothesis
+        .iter()
+        .map(|l| l.clause.as_str().matches("), ").count() + 1)
+        .sum();
+    assert_eq!(literals, by_hand);
 }

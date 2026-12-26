@@ -95,7 +95,7 @@ Bias {
 ```
 Hypothesis { clauses: Vec<Clause> }                // rendered as Datalog text, in a fixed order
 Metrics    { tp, fp, fn_, tn }                     // integers
-Report {                                           // format v2 (v1 lacked the last four fields)
+Report {                                           // format v3 (v2 lacked background and stages; v1 the last four)
   id: sha256 of the canonical report body,
   dataset: DatasetVersion, bias_digest, learner: crate version,
   hypothesis, train: Metrics, holdout: Metrics,
@@ -103,6 +103,8 @@ Report {                                           // format v2 (v1 lacked the l
             skipped_budget, skipped_refused, rejected_support, rejected_false_positives },
   restrictions: the lines of the canonical bias (their SHA-256 is bias_digest),
   budget: { max_candidates, max_evaluations, max_steps },   // not part of bias_digest
+  background: sha256 of the background facts alone,
+  stages: { base, recursive, pruning, rescoring, whole },   // every solve, by the stage that asked
   sources: the dataset's examples counted by their `source` label
 }
 ```
@@ -120,6 +122,15 @@ Report {                                           // format v2 (v1 lacked the l
   is a defensive count). `sources` is a claim by whoever wrote the dataset, like the label itself.
   The new lines come after every v1 line in the canonical text and leave the shape of the `clause`
   and `search` lines alone, so a report stored as v1 still lists as valid and still promotes.
+- **Every solve is counted by stage (v3, 2026-12-26).** `stages` has the solves of the plain search
+  (`base`), the recursive stage, pruning, the final rescoring, and the whole-hypothesis solves that
+  open the recursive stage and pruning and measure train and held-out (`whole`, at most four).
+  `evaluated` is the first four added up, and `max_evaluations` bounds all of it but `rescoring`. A
+  counter in the evaluator that exists only in tests is compared with these totals at every cap of a
+  sweep that ends the search in each stage. `background` is the hash of the background alone, so two
+  reports show whether the data or only the examples changed. The engine's stored file adds, beside
+  the summary and outside the id, `runtime` (how long it took, which engine version); precision and
+  recall as integer ratios; and the hypothesis size. Time never enters the canonical text.
 - **Metrics are integers.** Precision and recall are reported as the counts they come from and
   compared by cross-multiplication. No floats in anything that orders or selects, so the result
   cannot differ between machines. A display form may print a decimal.

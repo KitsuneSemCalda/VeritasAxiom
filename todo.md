@@ -239,7 +239,12 @@ Against the P4 list:
   is fixed and detected. The runner has 45 entries (44 expected detected, 1 equivalent). No class
   changed: those rows have Basis `name` (test bodies not read), which caps them at PARTIAL, and a
   detected mutation shows a test notices that defect, not that the whole invariant is covered.
-- Open: read the test bodies of the Basis-`name` rows so the mutations already run can count (EV-2,
+- Done (2026-12-26, later): the bodies of the LQ-1, LQ-2 and LQ-3 tests were read; each asserts
+  what its name says and has a control. Four mutations added to the runner (LQ-1.2 author from the
+  declared label, LQ-2.3 a link followed by a confined write, LQ-2.4 a name that starts with a dash,
+  LQ-3.2 control characters in a title), all detected at `cd19fa580`. The three rows are STRONG.
+  Recount: STRONG 11, COVERED 23, PARTIAL 56 (90 rows). Still Basis `name`: EV-2, EV-3, EV-4, PC-1, PC-4.
+- Open (rest): read the test bodies of the Basis-`name` rows so the mutations already run can count (EV-2,
   EV-3, EV-4, LQ-1, LQ-2, LQ-3, PC-1, PC-4); the 59 PARTIAL rows are otherwise not re-read; the
   comparison of Claude Code, Codex and a generic MCP client, and what depends on external isolation,
   is not written.

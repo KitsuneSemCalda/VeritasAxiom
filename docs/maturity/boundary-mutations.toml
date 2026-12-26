@@ -494,3 +494,39 @@ file = "crates/veritas-engine/src/learned.rs"
 old = "    let (canonical, texts) = stored_clauses(model, state, id)?;\n    if texts.is_empty() {"
 new = "    let (canonical, texts) = stored_clauses(model, state, id)?;\n    let _ = std::fs::write(state.join(\"evaluated\"), \"\");\n    if texts.is_empty() {"
 test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LQ-1.2"
+boundary = "LQ-1"
+what = "the proposal's declared label becomes the author"
+file = "crates/veritas-library/src/lib.rs"
+old = "            author: Some(self.author.clone()),\n            declared_by: proposal.declared_by,"
+new = "            author: Some(proposal.declared_by.clone().unwrap_or_else(|| self.author.clone())),\n            declared_by: proposal.declared_by,"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-2.3"
+boundary = "LQ-2"
+what = "a directory component that is a link is followed by a confined write"
+file = "crates/veritas-docs/src/confinement.rs"
+old = "fn require_directory(path: &Path, metadata: &std::fs::Metadata) -> DocsResult<()> {\n    if is_link_like(metadata) {"
+new = "fn require_directory(path: &Path, metadata: &std::fs::Metadata) -> DocsResult<()> {\n    if true {\n        return Ok(());\n    }\n    if is_link_like(metadata) {"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-3.2"
+boundary = "LQ-3"
+what = "a title or label may contain control characters and line separators"
+file = "crates/veritas-library/src/entry.rs"
+old = "    let bad = |c: char| c.is_control() || matches!(c, '\\u{2028}' | '\\u{2029}');"
+new = "    let bad = |_c: char| false;"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-2.4"
+boundary = "LQ-2"
+what = "a name may start with a dot or a dash (hidden file, option-like name)"
+file = "crates/veritas-library/src/entry.rs"
+old = "        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())\n"
+new = ""
+test = ["test", "-p", "veritas-library"]

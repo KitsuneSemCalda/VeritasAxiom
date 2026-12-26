@@ -430,3 +430,58 @@ file = "crates/veritas-engine/src/store.rs"
 old = "        lock.try_lock()\n            .map_err(|_| StoreError::InUse(dir.to_owned()))?;"
 new = "        let _ = lock.try_lock();"
 test = ["test", "-p", "veritas-engine", "--lib", "store::tests::"]
+
+[[mutation]]
+id = "LR-10.1"
+boundary = "LR-10"
+what = "the evaluation never says the dataset is the training one"
+file = "crates/veritas-engine/src/learned.rs"
+old = '        "same_dataset": version.as_str() == trained_on,'
+new = '        "same_dataset": false,'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-10.2"
+boundary = "LR-10"
+what = "the evaluation always says the dataset is the training one"
+file = "crates/veritas-engine/src/learned.rs"
+old = '        "same_dataset": version.as_str() == trained_on,'
+new = '        "same_dataset": true,'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-10.3"
+boundary = "LR-10"
+what = "a report with no clause is evaluated, giving metrics for a hypothesis that is empty"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    if texts.is_empty() {\n        return Err("the report learned no clause; there is nothing to evaluate".to_owned());'
+new = '    if false && texts.is_empty() {\n        return Err("the report learned no clause; there is nothing to evaluate".to_owned());'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-10.4"
+boundary = "LR-10"
+what = "a dataset a clause cannot apply to is read as covering nothing"
+file = "crates/veritas-learn/src/eval.rs"
+old = "    check_arities(dataset, clauses)?;\n    let mut source"
+new = "    let mut source"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-10.5"
+boundary = "LR-10"
+what = "the 64-hex format check of the id is dropped (read_one's hash check still refuses; it only avoids opening a path outside the directory)"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b\'0\'..=b\'9\' | b\'a\'..=b\'f\')) {\n        return Err("a report id is 64 lowercase hex digits".to_owned());\n    }\n    let dir = state.join(DIR);\n    let report = read_one(&dir, &format!("{id}.json"));'
+new = '    let dir = state.join(DIR);\n    let report = read_one(&dir, &format!("{id}.json"));'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+expect = "equivalent"
+
+[[mutation]]
+id = "LR-10.6"
+boundary = "LR-10"
+what = "the evaluation applies no clause"
+file = "crates/veritas-engine/src/learned.rs"
+old = "evaluate(&dataset, &clauses, SearchLimits::default().solve)"
+new = "evaluate(&dataset, &clauses[..0], SearchLimits::default().solve)"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]

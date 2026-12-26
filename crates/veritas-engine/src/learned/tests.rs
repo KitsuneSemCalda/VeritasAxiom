@@ -623,6 +623,19 @@ fn a_dataset_the_hypothesis_cannot_apply_to_is_refused_by_name_not_read_as_cover
     );
     let error = evaluate_stored(&model(), &d.state(), &id, &wrong).unwrap_err();
     assert!(error.to_lowercase().contains("arity"), "{error}");
+    // The examples are about `grandparent` with three arguments, the rule derives two: that is the
+    // learner's own check (the background case above is the inference engine's).
+    let wrong = d.file(
+        "wrong3.json",
+        &json!({
+            "background": ["parent(x, y)", "parent(y, z)"],
+            "positives": [example("o1", "grandparent(x, z, w)")],
+            "negatives": [example("o2", "grandparent(x, y, w)")],
+        })
+        .to_string(),
+    );
+    let error = evaluate_stored(&model(), &d.state(), &id, &wrong).unwrap_err();
+    assert!(error.contains("grandparent"), "{error}");
 }
 
 #[test]

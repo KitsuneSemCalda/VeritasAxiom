@@ -243,14 +243,20 @@ Against the P4 list:
   what its name says and has a control. Four mutations added to the runner (LQ-1.2 author from the
   declared label, LQ-2.3 a link followed by a confined write, LQ-2.4 a name that starts with a dash,
   LQ-3.2 control characters in a title), all detected at `cd19fa580`. The three rows are STRONG.
-  Recount: STRONG 11, COVERED 23, PARTIAL 56 (90 rows). Still Basis `name`: PC-1, PC-4.
+  Recount: STRONG 11, COVERED 23, PARTIAL 56 (90 rows). Still Basis `name`: PC-1, PC-4 (see the next entry).
 - Done: EV-2, EV-3 and EV-4 read and STRONG. Three mutations added (EV-2.4 no session id reads a
   made-up session, EV-2.5 a second session replaces the first, EV-4.2 an observation supports a
   broader claim), all detected at `cd19fa580`. EV-4.2 first reported `not-applied`: the guard text
   exists twice in `knowledge.rs` (the other copy is `calculate_claim`, row SC-1), and the entry
   now includes the line before it. Recount: STRONG 14, COVERED 23, PARTIAL 53.
-- Open (rest): read the test bodies of the Basis-`name` rows so the mutations already run can count (PC-1,
-  PC-4); the 53 PARTIAL rows are otherwise not re-read; the
+- Done: PC-1 (STRONG) and PC-4 (COVERED) read. Real finding: PC-1.3 (the chain link to the
+  previous line is not checked) survived the whole suite; no test had a foreign line valid here, and
+  my first splice test used one that was refused for its meaning, not for the chain. The test now
+  uses a line that is valid here;
+  PC-1.3 detected. PC-4's race test accepted several winners and any file containing `body `;
+  it now demands one winner and its whole file. PC-4 stays COVERED (not-torn rests on `write_atomic`,
+  unmutated). Recount: STRONG 15, COVERED 24, PARTIAL 51.
+- Open (rest): the 51 PARTIAL rows are otherwise not re-read; the
   comparison of Claude Code, Codex and a generic MCP client, and what depends on external isolation,
   is not written.
 

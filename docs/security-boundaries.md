@@ -47,9 +47,9 @@ summaries (65, 67 and 75 rows) were out of date and are replaced.
 
 | Class | Rows |
 |---|---|
-| STRONG | 14 |
-| COVERED | 23 |
-| PARTIAL | 53 |
+| STRONG | 15 |
+| COVERED | 24 |
+| PARTIAL | 51 |
 | UNTESTED | 0 |
 | FUTURE | 0 |
 | **Total** | **90** |
@@ -158,10 +158,10 @@ mutations, not that the boundaries cannot be crossed some other way.
 
 | ID | Invariant / threat | Enforcing code | Adversarial test | Control | Mutation | Basis | Coverage |
 |---|---|---|---|---|---|---|---|
-| PC-1 | A damaged or forged store stops the server; a second server on the same store is refused. | `store.rs` `open`; lock | `knowledge_e2e::a_damaged_or_forged_file_stops_the_server`, `a_second_server_on_the_same_store_is_refused` | `a_lost_premise_is_followed_through_and_remembered_across_a_restart` | **Run by `scripts/boundary-mutations.py`, 2026-12-26, commit `76175a287` (baseline green before and after)**: PC-1.1 (a second server on the same ledger directory is not refused) are each detected. A damaged or forged store stopping the server has no entry yet. Basis is still `name`: the test bodies were not read, so the class does not change. | name | PARTIAL |
+| PC-1 | A damaged or forged store stops the server; a second server on the same store is refused. | `store.rs` `open`; lock | `knowledge_e2e::a_damaged_or_forged_file_stops_the_server`, `a_second_server_on_the_same_store_is_refused` | `a_lost_premise_is_followed_through_and_remembered_across_a_restart` | **Run by `scripts/boundary-mutations.py`, 2026-12-26, commit `76175a287` (baseline green before and after)**: PC-1.1 (a second server on the same ledger directory is not refused) are each detected. PC-1.2 (a line whose hash does not match is accepted) and PC-1.3 (a line that does not chain to the previous one is accepted) were added. PC-1.3 first survived everything, including my first splice test: its foreign line made no sense here and was refused for that reason, never for the chain; `a_line_taken_from_another_history_is_refused_at_the_line_that_follows_it` now splices a line that means something here, and PC-1.3 is detected. PC-1.2 is noticed by the store unit tests, not by the e2e test the row cites (that one catches the lock, PC-1.1, and a damaged file by the edit it makes). Test bodies read 2026-12-26; the control is the restored file starting again. | read | STRONG |
 | PC-2 | A write replaces a file whole; a reader never sees a torn file. | `veritas-docs` `atomic.rs` `write_atomic`, `persist_with_retry` | `veritas-docs/tests/e2e.rs::concurrent_writers_never_produce_a_torn_file` | `write_a_document_read_it_back...` | Planned: write in place | read | COVERED: on Windows the test accepts a refused write (see commit `a6e94adeb`) |
 | PC-3 | The library index is rebuildable; a corrupt cache stops the library, not the entries. | `veritas-library` `index.rs`, `load` | `losing_the_index_loses_nothing`, `a_corrupt_index_file_stops_the_library_until_the_cache_is_deleted` | `propose_review_approve_search_get_across_restarts` | Planned | name | PARTIAL |
-| PC-4 | Concurrent proposals for one name leave one whole file. | `Library::write_pending` | `proposals_racing_for_one_name_leave_one_whole_file`, `many_threads_searching_and_proposing_at_once_stay_consistent` | single proposal | **Run by `scripts/boundary-mutations.py`, 2026-12-26, commit `76175a287` (baseline green before and after)**: PC-4.1 (two proposals in one process are not serialized) are each detected. That the file left is whole (not torn) has no entry yet. Basis is still `name`: the test bodies were not read, so the class does not change. | name | PARTIAL |
+| PC-4 | Concurrent proposals for one name leave one whole file. | `Library::write_pending` | `proposals_racing_for_one_name_leave_one_whole_file`, `many_threads_searching_and_proposing_at_once_stay_consistent` | single proposal | **Run by `scripts/boundary-mutations.py`, 2026-12-26, commit `76175a287` (baseline green before and after)**: PC-4.1 (two proposals in one process are not serialized) are each detected. Test bodies read 2026-12-26: `proposals_racing_for_one_name_leave_one_whole_file` accepted any number of winners (`wins >= 1`) and a file that merely contained `body `; it now demands exactly one winner and the winner's whole file (frontmatter first, only its body). That the write is not torn rests on `write_atomic` (rename), which no test here observes with a concurrent reader and no mutation was run on: not claimed. | read | COVERED |
 
 ## 10. Library quarantine and promotion
 

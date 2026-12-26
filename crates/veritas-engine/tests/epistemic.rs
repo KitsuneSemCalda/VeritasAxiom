@@ -538,3 +538,102 @@ fn every_predicate_the_ledger_reads_is_defined_by_the_reference_constitution() {
     }
     assert!(!model.knows("step_needs_trusted_orign"));
 }
+
+/// Todo P1: one `climb`, walking the ladder the constitution declares (`verification_step`).
+#[test]
+fn climb_follows_the_constitution_ladder_and_stops_where_asked() {
+    use veritas_engine::Voucher;
+    let (model, version) = load();
+    let observed = |why: &str| Voucher {
+        origin: "observed",
+        rule: "r1",
+        why: why.to_owned(),
+    };
+    let mut ledger = Ledger::new();
+    ledger
+        .climb(
+            &model,
+            &version,
+            ("c1", "claim"),
+            "supported",
+            "e1",
+            &observed("seen"),
+        )
+        .unwrap();
+    assert_eq!(
+        ledger.state(&model, "c1", "verification").as_deref(),
+        Some("supported")
+    );
+    // Two rungs, each recorded with the server's origin and its own words.
+    let records = ledger.records();
+    assert_eq!(records.len(), 2);
+    assert!(
+        records
+            .iter()
+            .all(|r| r.request.origin == "observed" && r.request.justification == "seen")
+    );
+
+    // Already there, or asked for a lower rung: nothing is recorded.
+    ledger
+        .climb(
+            &model,
+            &version,
+            ("c1", "claim"),
+            "supported",
+            "e1",
+            &observed("again"),
+        )
+        .unwrap();
+    ledger
+        .climb(
+            &model,
+            &version,
+            ("c1", "claim"),
+            "unverified",
+            "e1",
+            &observed("down"),
+        )
+        .unwrap();
+    // A target that is not on the ladder is not a reason to invent a step.
+    ledger
+        .climb(
+            &model,
+            &version,
+            ("c1", "claim"),
+            "bogus",
+            "e1",
+            &observed("x"),
+        )
+        .unwrap();
+    assert_eq!(ledger.records().len(), 2);
+
+    // The last rung needs a trusted origin: a voucher that is only the agent's cannot reach it.
+    let agent = Voucher {
+        origin: "agent_declared",
+        rule: "r1",
+        why: "claimed".into(),
+    };
+    assert!(
+        ledger
+            .climb(&model, &version, ("c1", "claim"), "verified", "e1", &agent)
+            .is_err()
+    );
+    assert_eq!(
+        ledger.state(&model, "c1", "verification").as_deref(),
+        Some("supported")
+    );
+    ledger
+        .climb(
+            &model,
+            &version,
+            ("c1", "claim"),
+            "verified",
+            "e1",
+            &observed("seen"),
+        )
+        .unwrap();
+    assert_eq!(
+        ledger.state(&model, "c1", "verification").as_deref(),
+        Some("verified")
+    );
+}

@@ -15,9 +15,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value as Json, json};
 use veritas_classify::Classifier;
-use veritas_infer::{Model, TaskFact, Value};
+use veritas_infer::{Model, TaskFact};
 
-use crate::decide::{DecideInput, decide};
+use crate::decide::{DecideInput, decide, text_of};
 use crate::evidence::tree_fingerprint;
 use crate::evidence::{
     Here, append, now, observe, read_records, runs_whole_suite_in, session_view,
@@ -68,13 +68,6 @@ impl Event {
             "stop" => Some(Self::Stop),
             _ => None,
         }
-    }
-}
-
-pub(crate) fn text_of(value: &Value) -> String {
-    match value {
-        Value::Sym(s) | Value::Str(s) => s.clone(),
-        Value::Int(i) => i.to_string(),
     }
 }
 

@@ -129,6 +129,19 @@ fn digest(record: &Record) -> String {
     hex(&Sha256::digest(text.as_bytes()))
 }
 
+/// Most steps one [`Ledger::climb`] follows.
+const MAX_LADDER: usize = 16;
+
+/// How the server itself vouches for a step: the origin and rule are its own, never a payload's.
+pub struct Voucher<'a> {
+    /// Where the support comes from (`observed`, never taken from a payload).
+    pub origin: &'a str,
+    /// The rule or procedure that justifies the step.
+    pub rule: &'a str,
+    /// Why, in words, kept in the record.
+    pub why: String,
+}
+
 /// The append-only history.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Ledger {
@@ -196,6 +209,63 @@ impl Ledger {
         };
         record.hash = digest(&record);
         Ok(self.push(record))
+    }
+
+    /// Take `entity` up the verification axis, one step the constitution allows at a time, to `to`
+    /// and not past it. The ladder is read from the model's `verification_step` facts, not copied
+    /// here. Already at `to`, past it or unable to reach it by those steps: nothing is recorded.
+    pub fn climb(
+        &mut self,
+        model: &Model,
+        constitution: &ConstitutionVersion,
+        entity: (&str, &str),
+        to: &str,
+        evidence: &str,
+        voucher: &Voucher<'_>,
+    ) -> Result<(), Refusal> {
+        // Forward from where it stands; a bound keeps a malformed ladder from looping.
+        let mut at = self
+            .state(model, entity.0, "verification")
+            .unwrap_or_default();
+        let mut path = Vec::new();
+        for _ in 0..MAX_LADDER {
+            if at == to {
+                break;
+            }
+            let next = if symbol(&at) {
+                column(model, &format!("verification_step({at}, T)"), "T")
+            } else {
+                Vec::new()
+            };
+            let chosen = match next.as_slice() {
+                [only] => only.clone(),
+                many if many.iter().any(|n| n == to) => to.to_owned(),
+                _ => break,
+            };
+            path.push(chosen.clone());
+            at = chosen;
+        }
+        if at != to {
+            return Ok(());
+        }
+        for step in path {
+            self.apply(
+                model,
+                constitution,
+                Request {
+                    entity: EntityId::try_from(entity.0)?,
+                    kind: entity.1.to_owned(),
+                    axis: "verification".to_owned(),
+                    to: step,
+                    rule: voucher.rule.to_owned(),
+                    evidence: vec![EvidenceId::try_from(evidence)?],
+                    origin: voucher.origin.to_owned(),
+                    authority: None,
+                    justification: voucher.why.clone(),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     fn push(&mut self, record: Record) -> &Record {

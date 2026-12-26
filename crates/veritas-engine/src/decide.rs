@@ -82,6 +82,15 @@ pub(crate) fn column(model: &Model, query: &str, var: &str) -> Vec<String> {
     out
 }
 
+/// A value as plain text: a symbol or string unquoted, an integer in decimal.
+pub(crate) fn text_of(value: &veritas_infer::Value) -> String {
+    use veritas_infer::Value;
+    match value {
+        Value::Sym(s) | Value::Str(s) => s.clone(),
+        Value::Int(i) => i.to_string(),
+    }
+}
+
 /// Decide from the constitution's rules. The text risk, the planned actions and the measurements
 /// are built here from the arguments, so a caller cannot forge them through `evidence`, which
 /// must be `has_evidence(...)` facts.

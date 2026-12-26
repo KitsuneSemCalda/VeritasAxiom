@@ -42,7 +42,7 @@ pub use codex_hook::CodexHookConfig;
 pub use constitution_copy::install_constitution;
 use decide::{DecideError, DecideInput, decide};
 pub use decide::{MAX_ACTIONS, MAX_MEASUREMENTS};
-pub use epistemic::{Ledger, Record, Refusal, Request, constitution_version};
+pub use epistemic::{Ledger, Record, Refusal, Request, Voucher, constitution_version};
 pub use evidence::EvidenceContext;
 pub use hook::{Event, Hook, MAX_PAYLOAD_BYTES};
 pub use install::{

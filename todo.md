@@ -134,6 +134,25 @@ Every historical finding has a current disposition or an explicit reproduction b
 
 ## P0. Evidence and deduction
 
+### P1 first findings (2026-12-26, `veritas-engine` at `40364e04c`)
+
+Measured: engine 19.6k lines against 0.5k–3.6k for every other crate, but the domain modules
+(`epistemic`, `truth`, `derive`, `decide`, `matrix`, `profiles`, `shell`, `options`) do no IO and no
+transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`, `learned`,
+`promotion`, `skills`, `constitution_copy`, `main`. Size alone is not a finding.
+- Confirmed, duplicated semantics: `climb` existed twice (`knowledge.rs`, `profiles.rs`), each with
+  the verification ladder hard-coded next to the constitution's `verification_step` facts. Now one
+  `Ledger::climb` in `epistemic.rs` that reads the ladder from the model; a ladder the constitution
+  changes is followed, not contradicted. Test `climb_follows_the_constitution_ladder_and_stops_where_asked`;
+  removing the "target is not on the ladder" guard fails it. Behavior on the reference constitution
+  is unchanged (1113 tests pass).
+- Confirmed, inverted dependency: `matrix` (checks of the constitution's tables) imported
+  `hook::text_of`, a domain helper living in the transport adapter. Moved to `decide.rs`.
+- Open: `knowledge.rs` is the hub (imports 12 modules; holds `justify_once`, entity views and the
+  step builder besides the MCP arguments); `main.rs` (1400 lines, `run_*` per subcommand) and
+  `observatory` read many modules. Not moved: no defect shown yet, only size.
+- Not verified: the same duplication in `derive.rs` (`step`, three step builders in all).
+
 ### CI findings at `6b74b0815` (run 51871949379, Windows) — fixed 2026-12-26, awaiting a CI run
 
 - Confirmed, product bug: `Store::write_via` cut a failed append back through the append-only

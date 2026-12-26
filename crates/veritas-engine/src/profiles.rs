@@ -20,7 +20,7 @@ use serde::Serialize;
 use veritas_infer::Model;
 
 use crate::capability::{Profile, Registry, file_digest, resolve};
-use crate::epistemic::{Refusal, Request};
+use crate::epistemic::{Refusal, Request, Voucher};
 use crate::names::{ConstitutionVersion, EntityId, EvidenceId, JustificationId, NameError};
 use crate::store::Store;
 use crate::truth::{Graph, Justification, MAX_STATEMENT_ENTITY};
@@ -64,40 +64,17 @@ fn step(
     })
 }
 
-fn state(store: &Store, model: &Model, entity: &str, axis: &str) -> String {
-    store.ledger.state(model, entity, axis).unwrap_or_default()
+/// The server's own vouching for a profile: it read the help in a sandbox, so `observed`.
+fn vouch(why: &str) -> Voucher<'static> {
+    Voucher {
+        origin: "observed",
+        rule: RULE,
+        why: why.to_owned(),
+    }
 }
 
-fn climb(
-    s: &mut Store,
-    model: &Model,
-    version: &ConstitutionVersion,
-    (entity, kind): (&str, &str),
-    to: &str,
-    evidence: &str,
-    why: &str,
-) -> Result<(), Refusal> {
-    const ORDER: [&str; 4] = ["unknown", "unverified", "supported", "verified"];
-    let target = ORDER.iter().position(|o| *o == to).unwrap_or(0);
-    loop {
-        let have = state(s, model, entity, "verification");
-        let at = ORDER.iter().position(|o| *o == have).unwrap_or(0);
-        if at >= target {
-            return Ok(());
-        }
-        s.ledger.apply(
-            model,
-            version,
-            step(
-                entity,
-                kind,
-                "verification",
-                ORDER[at + 1],
-                evidence,
-                why.to_owned(),
-            )?,
-        )?;
-    }
+fn state(store: &Store, model: &Model, entity: &str, axis: &str) -> String {
+    store.ledger.state(model, entity, axis).unwrap_or_default()
 }
 
 pub(crate) fn evidence_name(profile: &Profile) -> String {
@@ -197,14 +174,13 @@ pub(crate) fn sync(
                          about this file, not about what the program does",
                         evidence
                     );
-                    climb(
-                        s,
+                    s.ledger.climb(
                         model,
                         &version,
                         (&evidence, "evidence"),
                         "verified",
                         &evidence,
-                        &why,
+                        &vouch(&why),
                     )?;
                     recorded.push(evidence.clone());
                     // A newer profile of the same program replaces the older ones.
@@ -228,14 +204,13 @@ pub(crate) fn sync(
                         )?;
                     }
                     // The claim rests on the evidence, and goes no higher than supported.
-                    climb(
-                        s,
+                    s.ledger.climb(
                         model,
                         &version,
                         (&claim, "claim"),
                         "supported",
                         &evidence,
-                        "the help text was read; the behavior it describes was not checked",
+                        &vouch("the help text was read; the behavior it describes was not checked"),
                     )?;
                     justify_once(
                         &mut s.graph,

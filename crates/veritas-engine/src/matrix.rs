@@ -19,7 +19,7 @@ use std::fmt;
 
 use veritas_infer::{Model, TaskFact, Term};
 
-use crate::hook::text_of;
+use crate::decide::text_of;
 
 /// Most values an `order` domain may have: the transitivity check is cubic.
 const MAX_ORDER_DOMAIN: usize = 64;

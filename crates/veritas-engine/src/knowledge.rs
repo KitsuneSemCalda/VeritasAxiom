@@ -8,10 +8,8 @@ use serde_json::{Value as Json, json};
 
 use crate::EngineServer;
 use crate::decide::column;
-use crate::epistemic::Request;
-use crate::names::{
-    self, ConflictId, ConstitutionVersion, EntityId, EvidenceId, JustificationId, NameError,
-};
+use crate::epistemic::{Request, Voucher};
+use crate::names::{self, ConflictId, EntityId, EvidenceId, JustificationId, NameError};
 use crate::operation::{Operation, StepArgs};
 use crate::store::Store;
 use crate::truth::{Conflict, Justification, Support};
@@ -326,13 +324,6 @@ impl EngineServer {
     }
 }
 
-/// How the server itself vouches for a step: the origin and rule are its own, never a payload's.
-struct Voucher<'a> {
-    origin: &'a str,
-    rule: &'a str,
-    why: String,
-}
-
 fn server_step(
     entity: &str,
     kind: &str,
@@ -361,43 +352,6 @@ fn justify_once(s: &mut Store, j: Justification) -> Result<(), crate::epistemic:
         return Ok(());
     }
     s.graph.justify(j)
-}
-
-const ORDER: [&str; 4] = ["unknown", "unverified", "supported", "verified"];
-
-/// Take `entity` up the verification axis, one allowed step at a time, to `to` (and not past it).
-fn climb(
-    s: &mut Store,
-    model: &veritas_infer::Model,
-    version: &ConstitutionVersion,
-    entity: (&str, &str),
-    to: &str,
-    evidence: &str,
-    voucher: &Voucher<'_>,
-) -> Result<(), crate::epistemic::Refusal> {
-    let target = ORDER.iter().position(|o| *o == to).unwrap_or(0);
-    loop {
-        let have = s
-            .ledger
-            .state(model, entity.0, "verification")
-            .unwrap_or_default();
-        let at = ORDER.iter().position(|o| *o == have).unwrap_or(0);
-        if at >= target {
-            return Ok(());
-        }
-        s.ledger.apply(
-            model,
-            version,
-            server_step(
-                entity.0,
-                entity.1,
-                "verification",
-                ORDER[at + 1],
-                evidence,
-                voucher,
-            )?,
-        )?;
-    }
 }
 
 impl EngineServer {
@@ -471,8 +425,7 @@ impl EngineServer {
                     ),
                 };
                 let id = format!("hook:{check}:{tree}");
-                climb(
-                    s,
+                s.ledger.climb(
                     model,
                     &version,
                     (&observation, "evidence"),
@@ -507,8 +460,7 @@ impl EngineServer {
                     }
                 }
                 // The claim rests on it: supported, with a justification that can fail later.
-                climb(
-                    s,
+                s.ledger.climb(
                     model,
                     &version,
                     (claim, "claim"),
@@ -650,8 +602,7 @@ impl EngineServer {
             .change(|s| {
                 s.graph.declare(&calculation, "evidence")?;
                 let evidence = format!("veritas-calc:{function}");
-                climb(
-                    s,
+                s.ledger.climb(
                     model,
                     &version,
                     (&calculation, "evidence"),
@@ -659,8 +610,7 @@ impl EngineServer {
                     &evidence,
                     &voucher,
                 )?;
-                climb(
-                    s,
+                s.ledger.climb(
                     model,
                     &version,
                     (claim, "claim"),

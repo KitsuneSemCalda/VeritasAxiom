@@ -310,7 +310,7 @@ Every historical finding has a current disposition or an explicit reproduction b
   turns a refused proof into an internal error with no decision, now forced through
   `decide_checked` (checker as a parameter; `decide` passes the real one): SC-13. Open: invalid
   constitutions.
-- [ ] Differentially test semi-naive Datalog against `solve_naive` for deltas, recursive joins,
+- [x] Differentially test semi-naive Datalog against `solve_naive` for deltas, recursive joins,
   overlapping derivations, stratified negation, binding, arity and fixpoint termination. Check
   value, atom and rule round trips through parser and serializer. Compare complete answers
   on terminating runs and check exhaustion separately.
@@ -329,8 +329,9 @@ Every historical finding has a current disposition or an explicit reproduction b
   `a_rendered_ground_atom_parses_back_to_the_same_atom` (symbols, extreme integers, arbitrary-character
   strings, no arguments) and `every_answer_written_out_is_a_fact_the_model_holds_and_explains` (the
   engine's own path: answer, `Display`, `holds` and `explain`); 3,000 cases, no defect found; both seen
-  to fail with the parser from before the escape fix. Open: only the differential and mutation items
-  below.
+  to fail with the parser from before the escape fix. Closed: the differential items are the property
+  tests above; the `veritas-infer` mutation rerun of 2026-12-25 killed 3 real survivors and judged 4
+  equivalent (`baseline.md`, "Test quality").
 - [ ] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure
@@ -497,7 +498,7 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   `SearchLimits::max_evaluations`). Decided by the operator (2026-12-25): document the bound, do
   not count or cap total steps; the bound is in `learn.md`. Still open: independent counters per
   stage, and the other limits at their edges.
-- [ ] Check minimum support, redundancy, negation and dependencies between clauses. Combine
+- [x] Check minimum support, redundancy, negation and dependencies between clauses. Combine
   clauses that each meet the false-positive limit but together exceed it. Verify the declared
   scope of every limit and report violations for the whole hypothesis. Require a reproducible
   failure on a relevant case before adding a more complex search strategy.
@@ -507,7 +508,7 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   does, and `without_recursion_the_false_positive_limit_is_per_clause_and_the_report_shows_the_total`
   pins it (two clauses, each with one negative, limit one: two negatives in the report). Whether the
   plain clauses should be held to the total: the operator decided on 2026-12-25 to keep the limit per
-  clause.
+  clause. Closed on that decision: the scope is documented and pinned by a test.
 - [ ] Evaluate with `veritas-infer`. Use the engine to check applicable derivations with
   `veritas-proof` and exact reference values with `veritas-calc`. Test contradictory labels,
   incomplete coverage and explicit noise allowances. Report every unresolved conflict and

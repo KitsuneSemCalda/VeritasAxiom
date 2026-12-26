@@ -472,8 +472,8 @@ id = "LR-10.5"
 boundary = "LR-10"
 what = "the 64-hex format check of the id is dropped (read_one's hash check still refuses; it only avoids opening a path outside the directory)"
 file = "crates/veritas-engine/src/learned.rs"
-old = '    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b\'0\'..=b\'9\' | b\'a\'..=b\'f\')) {\n        return Err("a report id is 64 lowercase hex digits".to_owned());\n    }\n    let dir = state.join(DIR);\n    let report = read_one(&dir, &format!("{id}.json"));'
-new = '    let dir = state.join(DIR);\n    let report = read_one(&dir, &format!("{id}.json"));'
+old = "    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {\n        return Err(\"a report id is 64 lowercase hex digits\".to_owned());\n    }\n    let dir = state.join(DIR);\n    let report = read_one(&dir, &format!(\"{id}.json\"));"
+new = "    let dir = state.join(DIR);\n    let report = read_one(&dir, &format!(\"{id}.json\"));"
 test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
 expect = "equivalent"
 

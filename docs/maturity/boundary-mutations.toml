@@ -485,3 +485,12 @@ file = "crates/veritas-engine/src/learned.rs"
 old = "evaluate(&dataset, &clauses, SearchLimits::default().solve)"
 new = "evaluate(&dataset, &clauses[..0], SearchLimits::default().solve)"
 test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-10.7"
+boundary = "LR-10"
+what = "the evaluation leaves a file in the state directory"
+file = "crates/veritas-engine/src/learned.rs"
+old = "    let (canonical, texts) = stored_clauses(model, state, id)?;\n    if texts.is_empty() {"
+new = "    let (canonical, texts) = stored_clauses(model, state, id)?;\n    let _ = std::fs::write(state.join(\"evaluated\"), \"\");\n    if texts.is_empty() {"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]

@@ -142,6 +142,31 @@ pub struct Voucher<'a> {
     pub why: String,
 }
 
+impl Voucher<'_> {
+    /// The step this voucher asks for: the origin, rule and words are the voucher's, the rest
+    /// the caller's. Names are checked here, so a bad entity or evidence id is an error.
+    pub fn request(
+        &self,
+        entity: &str,
+        kind: &str,
+        axis: &str,
+        to: &str,
+        evidence: &[impl AsRef<str>],
+    ) -> Result<Request, crate::names::NameError> {
+        Ok(Request {
+            entity: EntityId::try_from(entity)?,
+            kind: kind.to_owned(),
+            axis: axis.to_owned(),
+            to: to.to_owned(),
+            rule: self.rule.to_owned(),
+            evidence: crate::names::all(evidence)?,
+            origin: self.origin.to_owned(),
+            authority: None,
+            justification: self.why.clone(),
+        })
+    }
+}
+
 /// The append-only history.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Ledger {
@@ -252,17 +277,7 @@ impl Ledger {
             self.apply(
                 model,
                 constitution,
-                Request {
-                    entity: EntityId::try_from(entity.0)?,
-                    kind: entity.1.to_owned(),
-                    axis: "verification".to_owned(),
-                    to: step,
-                    rule: voucher.rule.to_owned(),
-                    evidence: vec![EvidenceId::try_from(evidence)?],
-                    origin: voucher.origin.to_owned(),
-                    authority: None,
-                    justification: voucher.why.clone(),
-                },
+                voucher.request(entity.0, entity.1, "verification", &step, &[evidence])?,
             )?;
         }
         Ok(())

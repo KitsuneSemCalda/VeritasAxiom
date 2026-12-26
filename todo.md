@@ -151,7 +151,19 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
 - Open: `knowledge.rs` is the hub (imports 12 modules; holds `justify_once`, entity views and the
   step builder besides the MCP arguments); `main.rs` (1400 lines, `run_*` per subcommand) and
   `observatory` read many modules. Not moved: no defect shown yet, only size.
-- Not verified: the same duplication in `derive.rs` (`step`, three step builders in all).
+- Done after the first commit: the three request builders (`derive::step`, `knowledge::server_step`,
+  `profiles::step`) are one `Voucher::request`, and the two `justify_once` are one
+  `Graph::justify_once` (tests in `tests/truth.rs`; removing the repeat guard fails its test).
+- Confirmed, policy in the wrong place: which paths the hook protects and guards lived in `main.rs`,
+  read `HOME`, `CODEX_HOME`, `XDG_DATA_HOME` and `current_exe()` from the process, and had only
+  binary-level tests. Now `guard.rs` with the environment passed in (8 unit tests on a disposable
+  home, links included); same behavior, same paths. Six mutations by hand: five detected, one
+  equivalent (empty `CODEX_HOME`; the absolute-path filter already drops it); one more test was
+  added because the manifest's real-path mutation survived (row HK-6 in `docs/security-boundaries.md`).
+- Left as is, with the reason: `knowledge.rs` imports many modules because it is the MCP
+  coordinator of the knowledge operations, and its helpers are now the shared ones; `intent.rs` and
+  `operation.rs` use its argument types, which is the transport layer of the same operation.
+  `observatory` reads many modules read-only. No defect found in either; size alone is not one.
 
 ### CI findings at `6b74b0815` (run 51871949379, Windows) — fixed 2026-12-26, awaiting a CI run
 

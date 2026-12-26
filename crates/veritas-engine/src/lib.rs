@@ -18,6 +18,7 @@ mod derive;
 mod epistemic;
 mod evidence;
 pub mod export;
+pub mod guard;
 mod hook;
 mod install;
 mod intent;

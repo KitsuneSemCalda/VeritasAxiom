@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use crate::EngineServer;
 use crate::decide::column;
 use crate::epistemic::{Request, Voucher};
-use crate::names::{self, ConflictId, EntityId, EvidenceId, JustificationId, NameError};
+use crate::names::{self, ConflictId, EntityId, JustificationId, NameError};
 use crate::operation::{Operation, StepArgs};
 use crate::store::Store;
 use crate::truth::{Conflict, Justification, Support};
@@ -324,36 +324,6 @@ impl EngineServer {
     }
 }
 
-fn server_step(
-    entity: &str,
-    kind: &str,
-    axis: &str,
-    to: &str,
-    evidence: &str,
-    v: &Voucher<'_>,
-) -> Result<Request, NameError> {
-    Ok(Request {
-        entity: EntityId::try_from(entity)?,
-        kind: kind.to_owned(),
-        axis: axis.to_owned(),
-        to: to.to_owned(),
-        rule: v.rule.to_owned(),
-        evidence: vec![EvidenceId::try_from(evidence)?],
-        origin: v.origin.to_owned(),
-        authority: None,
-        justification: v.why.clone(),
-    })
-}
-
-/// Add the justification unless this very one is already there: recording the same thing twice is
-/// not an error and not a second justification.
-fn justify_once(s: &mut Store, j: Justification) -> Result<(), crate::epistemic::Refusal> {
-    if s.graph.justifications().iter().any(|old| old.id == j.id) {
-        return Ok(());
-    }
-    s.graph.justify(j)
-}
-
 impl EngineServer {
     /// `observe`: record what the hooks watched as evidence for a claim. The agent names the claim
     /// and the check; whether it passed, in which directory and on which working tree is read from
@@ -447,13 +417,12 @@ impl EngineServer {
                         s.ledger.apply(
                             model,
                             &version,
-                            server_step(
+                            voucher.request(
                                 &old,
                                 "evidence",
                                 "freshness",
                                 "stale",
-                                &observation,
-                                &voucher,
+                                &[&observation],
                             )?,
                         )?;
                         stale.push(old);
@@ -468,30 +437,20 @@ impl EngineServer {
                     &observation,
                     &voucher,
                 )?;
-                justify_once(
-                    s,
-                    Justification {
-                        id: JustificationId::try_from(format!("j:{claim}:{observation}"))?,
-                        conclusion: EntityId::try_from(claim)?,
-                        premises: vec![EntityId::try_from(observation.as_str())?],
-                        rule: "hook_observation".to_owned(),
-                        engine: false,
-                    },
-                )?;
+                s.graph.justify_once(Justification {
+                    id: JustificationId::try_from(format!("j:{claim}:{observation}"))?,
+                    conclusion: EntityId::try_from(claim)?,
+                    premises: vec![EntityId::try_from(observation.as_str())?],
+                    rule: "hook_observation".to_owned(),
+                    engine: false,
+                })?;
                 let graph = s.graph.clone();
                 graph.maintain(model, &version, &mut s.ledger)?;
                 if at(s, claim, "freshness") == "stale" {
                     s.ledger.apply(
                         model,
                         &version,
-                        server_step(
-                            claim,
-                            "claim",
-                            "freshness",
-                            "current",
-                            &observation,
-                            &voucher,
-                        )?,
+                        voucher.request(claim, "claim", "freshness", "current", &[&observation])?,
                     )?;
                 }
                 Ok(())
@@ -618,16 +577,13 @@ impl EngineServer {
                     &calculation,
                     &voucher,
                 )?;
-                justify_once(
-                    s,
-                    Justification {
-                        id: JustificationId::try_from(format!("j:{claim}:{calculation}"))?,
-                        conclusion: EntityId::try_from(claim)?,
-                        premises: vec![EntityId::try_from(calculation.as_str())?],
-                        rule: "veritas_calc".to_owned(),
-                        engine: false,
-                    },
-                )?;
+                s.graph.justify_once(Justification {
+                    id: JustificationId::try_from(format!("j:{claim}:{calculation}"))?,
+                    conclusion: EntityId::try_from(claim)?,
+                    premises: vec![EntityId::try_from(calculation.as_str())?],
+                    rule: "veritas_calc".to_owned(),
+                    engine: false,
+                })?;
                 Ok(())
             })
             .map_err(refuse)?;

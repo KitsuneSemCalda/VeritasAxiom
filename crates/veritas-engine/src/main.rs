@@ -341,76 +341,23 @@ fn refuse(args: &Args, error: &str) -> ExitCode {
     }
 }
 
-/// Paths an agent must not write, for the hook and for `--explain`, which must judge the same way.
+/// The paths the hook protects, from the arguments (the policy is `veritas_engine::guard`).
 fn protected_paths(args: &Args) -> Vec<PathBuf> {
-    let mut protected = vec![args.constitution.clone(), args.manifest.clone()];
-    // The evidence files are the hook's to write: an agent that could append to them
-    // could forge an observation.
-    protected.extend(args.skills.iter().cloned());
-    protected.extend(args.skills.iter().filter_map(|dir| dir.canonicalize().ok()));
-    protected.extend(args.state.iter().cloned());
-    protected.extend(args.state.iter().filter_map(|dir| dir.canonicalize().ok()));
-    protected.extend(args.constitution.canonicalize());
-    protected.extend(args.manifest.canonicalize());
-    protected
+    veritas_engine::guard::protected_paths(
+        &args.constitution,
+        &args.manifest,
+        args.skills.as_deref(),
+        args.state.as_deref(),
+    )
 }
 
-/// Paths whose writing asks, for the hook and for `--explain`: what names this hook in a settings
-/// file is a file the agent could use to turn it off, and so are the engine that runs, the
-/// directory its manifest lives in and the hook scripts of the memory tool installed beside it.
+/// The paths the hook asks about, and the manifest that has to stay where it is.
 fn guarded_paths(args: &Args) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
-    let mut guarded: Vec<PathBuf> = Vec::new();
-    if let Some(home) = &home {
-        guarded.push(home.join(".claude").join("settings.json"));
-        guarded.push(home.join(".claude").join("settings.local.json"));
-        guarded.push(home.join(".claude").join("hooks"));
-        guarded.push(home.join(".codex").join("hooks.json"));
-        // Where the engine is installed, whichever copy is running this hook.
-        guarded.push(home.join(".local").join("bin").join("veritas-engine"));
-        guarded.push(home.join(".cargo").join("bin").join("veritas-engine"));
-    }
-    for dir in args.guard_codex_home.iter().cloned().chain(
-        std::env::var_os("CODEX_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from),
-    ) {
-        guarded.push(dir.join("hooks.json"));
-        guarded.push(dir.join("config.toml"));
-    }
-    // Where ai-memory keeps its hook scripts, by its own rules for the data directory.
-    let memory = std::env::var_os("AI_MEMORY_DATA_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(|d| PathBuf::from(d).join("ai-memory"))
-                .or_else(|| home.as_ref().map(|h| h.join(".local/share/ai-memory")))
-        });
-    guarded.extend(memory.map(|dir| dir.join("hooks")));
-    guarded.extend(std::env::current_exe().ok());
-    guarded.extend(
-        std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.canonicalize().ok()),
-    );
-    guarded.retain(|p| p.is_absolute());
-    guarded.sort();
-    guarded.dedup();
-    // The manifest has to stay where it is: moving it, or the directory it is in, leaves the next
-    // start with nothing to check the constitution against.
-    let mut kept: Vec<PathBuf> = [
-        Some(args.manifest.clone()),
-        args.manifest.canonicalize().ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|p| p.is_absolute())
-    .collect();
-    kept.sort();
-    kept.dedup();
-    (guarded, kept)
+    veritas_engine::guard::guarded_paths(
+        &args.manifest,
+        args.guard_codex_home.as_deref(),
+        &veritas_engine::guard::Environment::from_process(),
+    )
 }
 
 /// Run one hook event: payload on stdin, answer on stdout. Always exits 0 with an answer a

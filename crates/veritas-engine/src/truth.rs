@@ -185,6 +185,15 @@ impl Graph {
             .map(|(e, t)| (e.as_str(), t.as_str()))
     }
 
+    /// [`Graph::justify`] unless this very justification is already there: recording the same
+    /// thing twice is not an error and not a second justification.
+    pub fn justify_once(&mut self, j: Justification) -> Result<(), Refusal> {
+        if self.justifications.iter().any(|old| old.id == j.id) {
+            return Ok(());
+        }
+        self.justify(j)
+    }
+
     /// Add a justification. The conclusion and every premise must be declared.
     ///
     /// # Errors

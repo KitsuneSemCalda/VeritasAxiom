@@ -20,10 +20,10 @@ use serde::Serialize;
 use veritas_infer::Model;
 
 use crate::capability::{Profile, Registry, file_digest, resolve};
-use crate::epistemic::{Refusal, Request, Voucher};
-use crate::names::{ConstitutionVersion, EntityId, EvidenceId, JustificationId, NameError};
+use crate::epistemic::{Refusal, Voucher};
+use crate::names::{ConstitutionVersion, EntityId, JustificationId};
 use crate::store::Store;
-use crate::truth::{Graph, Justification, MAX_STATEMENT_ENTITY};
+use crate::truth::{Justification, MAX_STATEMENT_ENTITY};
 
 const RULE: &str = "sandboxed_help";
 const DIGEST_CHARS: usize = 12;
@@ -40,28 +40,6 @@ pub struct Synced {
     pub stale: Vec<String>,
     /// Profiles that could not be recorded, with why.
     pub skipped: Vec<(String, String)>,
-}
-
-fn step(
-    entity: &str,
-    kind: &str,
-    axis: &str,
-    to: &str,
-    evidence: &str,
-    why: String,
-) -> Result<Request, NameError> {
-    Ok(Request {
-        entity: EntityId::try_from(entity)?,
-        kind: kind.to_owned(),
-        axis: axis.to_owned(),
-        to: to.to_owned(),
-        rule: RULE.to_owned(),
-        evidence: vec![EvidenceId::try_from(evidence)?],
-        // The server's, never a payload's.
-        origin: "observed".to_owned(),
-        authority: None,
-        justification: why,
-    })
 }
 
 /// The server's own vouching for a profile: it read the help in a sandbox, so `observed`.
@@ -113,18 +91,11 @@ fn mark_stale(
         s.ledger.apply(
             model,
             version,
-            step(entity, kind, "freshness", "stale", RULE, why.to_owned())?,
+            vouch(why).request(entity, kind, "freshness", "stale", &[RULE])?,
         )?;
         out.push(entity.to_owned());
     }
     Ok(())
-}
-
-fn justify_once(graph: &mut Graph, j: Justification) -> Result<(), Refusal> {
-    if graph.justifications().iter().any(|old| old.id == j.id) {
-        return Ok(());
-    }
-    graph.justify(j)
 }
 
 /// Bring the ledger in line with the registry and with the programs now on `path_var`: record each
@@ -212,31 +183,21 @@ pub(crate) fn sync(
                         &evidence,
                         &vouch("the help text was read; the behavior it describes was not checked"),
                     )?;
-                    justify_once(
-                        &mut s.graph,
-                        Justification {
-                            id: JustificationId::try_from(format!("j:{claim}:{evidence}"))?,
-                            conclusion: EntityId::try_from(claim.as_str())?,
-                            premises: vec![EntityId::try_from(evidence.as_str())?],
-                            rule: RULE.to_owned(),
-                            engine: false,
-                        },
-                    )?;
+                    s.graph.justify_once(Justification {
+                        id: JustificationId::try_from(format!("j:{claim}:{evidence}"))?,
+                        conclusion: EntityId::try_from(claim.as_str())?,
+                        premises: vec![EntityId::try_from(evidence.as_str())?],
+                        rule: RULE.to_owned(),
+                        engine: false,
+                    })?;
                     let graph = s.graph.clone();
                     graph.maintain(model, &version, &mut s.ledger)?;
                     if is_stale(s, model, &claim) {
                         s.ledger.apply(
                             model,
                             &version,
-                            step(
-                                &claim,
-                                "claim",
-                                "freshness",
-                                "current",
-                                &evidence,
-                                "a profile of the file now on the PATH supports it again"
-                                    .to_owned(),
-                            )?,
+                            vouch("a profile of the file now on the PATH supports it again")
+                                .request(&claim, "claim", "freshness", "current", &[&evidence])?,
                         )?;
                     }
                 }

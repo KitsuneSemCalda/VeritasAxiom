@@ -14,8 +14,8 @@ use sha2::{Digest, Sha256};
 use veritas_infer::{Basis, Model, ProofGraph, TaskFact, Term, parse_query_atom};
 
 use crate::decide::column;
-use crate::epistemic::Request;
-use crate::names::{self, ConstitutionVersion, EntityId, JustificationId, NameError};
+use crate::epistemic::{Request, Voucher};
+use crate::names::{self, ConstitutionVersion, EntityId, JustificationId};
 use crate::store::Store;
 use crate::truth::Justification;
 
@@ -183,27 +183,17 @@ fn render(
     Some(format!("{}({})", atom.pred, args?.join(", ")))
 }
 
-fn step(
-    entity: &str,
-    to: &str,
-    evidence: &[String],
-    version: &ConstitutionVersion,
-) -> Result<Request, NameError> {
-    Ok(Request {
-        entity: EntityId::try_from(entity)?,
-        kind: "conclusion".to_owned(),
-        axis: "verification".to_owned(),
-        to: to.to_owned(),
-        rule: "datalog_derivation".to_owned(),
-        evidence: names::all(evidence)?,
-        origin: "computed".to_owned(),
-        authority: None,
-        justification: format!(
+/// How a kept conclusion is vouched for: computed by the rules, the proof checked by the verifier.
+fn derived(version: &ConstitutionVersion) -> Voucher<'static> {
+    Voucher {
+        origin: "computed",
+        rule: "datalog_derivation",
+        why: format!(
             "derived by the constitution's rules ({}) from stored premises; proof checked by the \
              independent verifier",
             version.short()
         ),
-    })
+    }
 }
 
 /// A kept conclusion is only as good as the rules that gave it. Its recorded premises are the
@@ -392,21 +382,41 @@ pub(crate) fn derive(
                 }
                 let at = ledger_state.as_deref().unwrap_or("unknown");
                 if at == "unknown" {
-                    s.ledger
-                        .apply(model, &version, step(&entity, "unverified", &[], &version)?)?;
+                    s.ledger.apply(
+                        model,
+                        &version,
+                        derived(&version).request(
+                            &entity,
+                            "conclusion",
+                            "verification",
+                            "unverified",
+                            &[] as &[&str],
+                        )?,
+                    )?;
                 }
                 if matches!(at, "unknown" | "unverified") {
                     s.ledger.apply(
                         model,
                         &version,
-                        step(&entity, "supported", &premises, &version)?,
+                        derived(&version).request(
+                            &entity,
+                            "conclusion",
+                            "verification",
+                            "supported",
+                            &premises,
+                        )?,
                     )?;
                 }
                 // Derived again, with a proof the independent checker accepted, from what is
                 // admissible now: a conclusion made stale earlier is current again.
                 if s.ledger.state(model, &entity, "freshness").as_deref() == Some("stale") {
-                    let mut again = step(&entity, "current", &premises, &version)?;
-                    again.axis = "freshness".to_owned();
+                    let again = derived(&version).request(
+                        &entity,
+                        "conclusion",
+                        "freshness",
+                        "current",
+                        &premises,
+                    )?;
                     s.ledger.apply(model, &version, again)?;
                 }
                 Ok(())

@@ -339,3 +339,59 @@ fn a_long_chain_added_backwards_is_assessed_in_linear_time() {
         started.elapsed()
     );
 }
+
+/// Todo P1: `justify_once` is `justify` that accepts the same justification again, and nothing else.
+#[test]
+fn justify_once_repeats_quietly_but_refuses_what_justify_refuses() {
+    let mut g = graph(&["a", "b"]);
+    g.justify_once(just("j1", "a", &["b"])).unwrap();
+    g.justify_once(just("j1", "a", &["b"])).unwrap();
+    assert_eq!(g.justifications().len(), 1);
+    // A second justification for the same conclusion is a different id, and is kept.
+    g.justify_once(just("j2", "a", &["b"])).unwrap();
+    assert_eq!(g.justifications().len(), 2);
+    // No premises, an undeclared entity, a cycle onto itself: still refused, nothing added.
+    assert!(g.justify_once(just("j3", "a", &[])).is_err());
+    assert!(
+        g.justify_once(just("j4", "a", &["never_declared"]))
+            .is_err()
+    );
+    assert!(g.justify_once(just("j5", "a", &["a"])).is_err());
+    assert_eq!(g.justifications().len(), 2);
+}
+
+/// Todo P1: one request builder for every server-side step: the voucher's origin, rule and words,
+/// the caller's entity, axis, target and evidence; a bad name is an error, not a request.
+#[test]
+fn a_voucher_builds_the_request_and_checks_the_names() {
+    let voucher = veritas_engine::Voucher {
+        origin: "computed",
+        rule: "r1",
+        why: "words".into(),
+    };
+    let r = voucher
+        .request("c1", "claim", "verification", "supported", &["e1", "e2"])
+        .unwrap();
+    assert_eq!((r.origin.as_str(), r.rule.as_str()), ("computed", "r1"));
+    assert_eq!(r.justification, "words");
+    assert_eq!(r.evidence.len(), 2);
+    assert!(r.authority.is_none());
+    let none: &[&str] = &[];
+    assert!(
+        voucher
+            .request("c1", "claim", "verification", "supported", none)
+            .unwrap()
+            .evidence
+            .is_empty()
+    );
+    assert!(
+        voucher
+            .request("bad\nname", "claim", "verification", "supported", &["e1"])
+            .is_err()
+    );
+    assert!(
+        voucher
+            .request("c1", "claim", "verification", "supported", &[""])
+            .is_err()
+    );
+}

@@ -245,7 +245,7 @@ Against the P4 list:
   LQ-3.2 control characters in a title), all detected at `cd19fa580`. The three rows are STRONG.
   Recount: STRONG 11, COVERED 23, PARTIAL 56 (90 rows). Still Basis `name`: EV-2, EV-3, EV-4, PC-1, PC-4.
 - Open (rest): read the test bodies of the Basis-`name` rows so the mutations already run can count (EV-2,
-  EV-3, EV-4, LQ-1, LQ-2, LQ-3, PC-1, PC-4); the 59 PARTIAL rows are otherwise not re-read; the
+  EV-3, EV-4, PC-1, PC-4); the 56 PARTIAL rows are otherwise not re-read; the
   comparison of Claude Code, Codex and a generic MCP client, and what depends on external isolation,
   is not written.
 

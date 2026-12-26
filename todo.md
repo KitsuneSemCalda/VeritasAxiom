@@ -153,9 +153,12 @@ Every historical finding has a current disposition or an explicit reproduction b
   and 1 failed; I had filtered the output and did not capture the test's name. Five later full runs
   (one more on the same tree, four with the output kept) gave 1124 passed and 0 failed. Not
   reproduced, cause unknown. If it recurs, keep the whole output and name the test here.
-- Open: encode the by-hand mutations of EV-7 (five), LR-5 (two) and LR-7 (five) to restore them to
-  STRONG; the other 59 PARTIAL rows have not been re-read in this pass; mutations of rows outside
-  the learner and the hook-path policy are not encoded.
+- Done: the by-hand mutations of EV-7 (5), LR-5 (3) and LR-7 (6) are in the runner and all detected
+  at `18249d620` (14 of 14, baseline green before and after); the three rows are STRONG again.
+  Recount: STRONG 7, COVERED 23, PARTIAL 59 (89 rows).
+- Open: the other 59 PARTIAL rows have not been re-read in this pass; mutations of rows outside the
+  learner, the evidence scope and the hook-path policy are not encoded; the comparison of Claude
+  Code, Codex and a generic MCP client, and what depends on external isolation, is not written.
 
 ### P1 first findings (2026-12-26, `veritas-engine` at `40364e04c`)
 

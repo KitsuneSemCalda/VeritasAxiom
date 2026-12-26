@@ -158,3 +158,140 @@ file = "crates/veritas-engine/src/learned.rs"
 old = "    if !own_limits\n        && ("
 new = "    if false\n        && ("
 test = ["test", "-p", "veritas-engine", "--test", "learn_agent"]
+
+[[mutation]]
+id = "EV-7.1"
+boundary = "EV-7"
+what = "a bare `cargo test` counts as the whole suite wherever it ran (the place is not consulted)"
+file = "crates/veritas-engine/src/evidence.rs"
+old = '''    cargo_runs_everything(cwd)
+}
+
+// ---- the session file'''
+new = '''    let _ = cwd;
+    true
+}
+
+// ---- the session file'''
+test = ["test", "-p", "veritas-engine", "--lib", "evidence::tests::"]
+
+[[mutation]]
+id = "EV-7.2"
+boundary = "EV-7"
+what = "a package that is a member of a workspace is treated as standalone, so a member-only run counts as whole"
+file = "crates/veritas-engine/src/evidence.rs"
+old = '''            return found.package
+                && !dir.ancestors().skip(1).any(|up| {
+                    up.join("Cargo.toml").exists() && read_manifest(up).is_none_or(|m| m.workspace)
+                });'''
+new = '''            return found.package;'''
+test = ["test", "-p", "veritas-engine", "--lib", "evidence::tests::"]
+
+[[mutation]]
+id = "EV-7.3"
+boundary = "EV-7"
+what = "a workspace root with `default-members` is treated as running every member"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                return !found.package && !found.default_members;"
+new = "                return !found.package;"
+test = ["test", "-p", "veritas-engine", "--lib", "evidence::tests::"]
+
+[[mutation]]
+id = "EV-7.4"
+boundary = "EV-7"
+what = "`--workspace` and `--all` are ignored: a run from a member that names them is not whole"
+file = "crates/veritas-engine/src/evidence.rs"
+old = '''    if key != "cargo test" || after.iter().any(|w| matches!(*w, "--workspace" | "--all")) {'''
+new = '''    if key != "cargo test" {'''
+test = ["test", "-p", "veritas-engine", "--lib", "evidence::tests::"]
+
+[[mutation]]
+id = "EV-7.5"
+boundary = "EV-7"
+what = "a root package that also declares members counts as running every member"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "                return !found.package && !found.default_members;"
+new = "                return !found.default_members;"
+test = ["test", "-p", "veritas-engine", "--lib", "evidence::tests::"]
+
+[[mutation]]
+id = "LR-5.2"
+boundary = "LR-5"
+what = "an agent's search runs with the operator's default limits instead of the fixed small budget"
+file = "crates/veritas-engine/src/learned.rs"
+old = "    let mut limits = if own_limits {"
+new = "    let mut limits = if true || own_limits {"
+test = ["test", "-p", "veritas-engine", "--test", "learn_agent"]
+
+[[mutation]]
+id = "LR-5.3"
+boundary = "LR-5"
+what = "no cap on the size of the dataset or bias an agent sends inline"
+file = "crates/veritas-engine/src/learned.rs"
+old = "    if dataset.len() > AGENT_DATASET_BYTES || bias.len() > AGENT_BIAS_BYTES {"
+new = "    if false {"
+test = ["test", "-p", "veritas-engine", "--test", "learn_agent"]
+
+[[mutation]]
+id = "LR-7.1"
+boundary = "LR-7"
+what = "the recorded outcome is written into the dataset as it is, not from the constitution's vocabulary"
+file = "crates/veritas-engine/src/export.rs"
+old = '''        format!("outcome_{}({id})", pick(&entry.decision, &vocab.outcomes)),'''
+new = '''        format!("outcome_{}({id})", entry.decision),'''
+test = ["test", "-p", "veritas-engine", "--test", "export"]
+
+[[mutation]]
+id = "LR-7.2"
+boundary = "LR-7"
+what = "an unknown tool name is written into the dataset as it is"
+file = "crates/veritas-engine/src/export.rs"
+old = '''    } else {
+        "other".to_owned()
+    };
+    let source'''
+new = '''    } else {
+        entry.tool.to_lowercase()
+    };
+    let source'''
+test = ["test", "-p", "veritas-engine", "--test", "export"]
+
+[[mutation]]
+id = "LR-7.3"
+boundary = "LR-7"
+what = "an action class is written into the dataset as it is, not from the constitution's vocabulary"
+file = "crates/veritas-engine/src/export.rs"
+old = '''            .map(|a| format!("acts_{}({id})", pick(a, &vocab.actions))),'''
+new = '''            .map(|a| format!("acts_{a}({id})")),'''
+test = ["test", "-p", "veritas-engine", "--test", "export"]
+
+[[mutation]]
+id = "LR-7.4"
+boundary = "LR-7"
+what = "every recorded decision is exported, not only the ones the operator labeled"
+file = "crates/veritas-engine/src/export.rs"
+old = '''    for id in &wanted {
+        background.extend(facts(by_id[*id], id, &vocab));
+    }'''
+new = '''    for entry in &record {
+        background.extend(facts(entry, &entry.id(), &vocab));
+    }'''
+test = ["test", "-p", "veritas-engine", "--test", "export"]
+
+[[mutation]]
+id = "LR-7.5"
+boundary = "LR-7"
+what = "a target the constitution already uses is accepted"
+file = "crates/veritas-engine/src/export.rs"
+old = "    if model.knows(&target) {"
+new = "    if false && model.knows(&target) {"
+test = ["test", "-p", "veritas-engine", "--test", "export"]
+
+[[mutation]]
+id = "LR-7.6"
+boundary = "LR-7"
+what = "a label for a decision that is not in the record is not refused"
+file = "crates/veritas-engine/src/export.rs"
+old = "    if missing > 0 {"
+new = "    if false && missing > 0 {"
+test = ["test", "-p", "veritas-engine", "--test", "export"]

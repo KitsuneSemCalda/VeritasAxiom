@@ -192,8 +192,24 @@ Against the P4 list:
   rule was weakened to its exact form (a body that maps into itself minus a literal has a core
   that is safe, linked and generated). Limit of the differential: one recursive clause in 504.
   Reports older than this change do not reproduce byte for byte (their counts were larger).
-- Still open for P4: join ordering; overfitting on
-  small datasets and tiny holdouts; steps used remain uncounted by the operator's choice.
+- Done: tiny holdouts. The holdout is chosen by id hash, so a small dataset gives an empty or tiny
+  one, and its counts looked like a result (zeros, or a perfect score on three examples).
+  `Report::holdout_reading()` gives `Empty` (no example), `Thin` (a class under 10; with no error
+  on n examples the true error may still be near 3/n at 95%, so 30% at ten) or `Sized`. It is
+  derived from the stored counts, not part of the id (no format change); `--learn`, the stored
+  summary and the Observatory show `holdout_warning`. Tests: the edges 9/10 in each class, zero
+  in one class, and the real binary. Limit: `Sized` still means one sample of the same dataset;
+  independent data is `--evaluate-learned`. The 10 is a convention, not a derived threshold.
+- Refuted: join ordering as an open item. The engine already plans the join order (`solve`;
+  `tests/plan.rs` shows a body with unrelated literals first fits 5 000 steps planned and not
+  unplanned, and a differential property says the order never changes a model or proof). The
+  learner calls `solve`, and orders candidate literals by predicate, so the planner decides.
+  Bench at this revision (release): unrelated literals first, 120: 0.62 ms planned, 16.4 ms as
+  written, 135.5 ms naive; the other four workloads are within 10% of each other planned or not.
+  Not measured: the learner's own end-to-end time on a large real dataset.
+- Overfitting beyond the holdout is not measured: the search is greedy and bounded by
+  `max_false_positives` and `min_support`, which are the only guards; no experiment compares
+  train and holdout gaps over many datasets. Steps used remain uncounted by the operator's choice.
 
 ### P3 first findings (2026-12-26, at `daa226dc0`)
 

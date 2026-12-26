@@ -116,7 +116,51 @@ pub struct Budget {
     pub max_steps: u64,
 }
 
+/// How far the held-out counts can be trusted. Derived from the counts; not part of the id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldoutReading {
+    /// No held-out example at all: the holdout counts are zeros that say nothing.
+    Empty,
+    /// A class has fewer than [`HOLDOUT_MIN_PER_CLASS`] examples. Even with no error on them the
+    /// true error rate of that class may be near `3/n` (rule of three, 95%): 30% at ten, 60% at
+    /// five. A good holdout score is then not evidence of generalization.
+    Thin,
+    /// Each class has at least [`HOLDOUT_MIN_PER_CLASS`] examples. Still one sample from the same
+    /// dataset, not an independent one.
+    Sized,
+}
+
+/// Fewest held-out examples per class for [`HoldoutReading::Sized`].
+pub const HOLDOUT_MIN_PER_CLASS: usize = 10;
+
+impl HoldoutReading {
+    /// One line a reader sees beside the counts; `None` when there is nothing to warn about.
+    #[must_use]
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => Some("no held-out example: the holdout counts are not a measurement"),
+            Self::Thin => Some(
+                "held-out set under 10 examples in a class: a good score is weak evidence (error may still be near 3/n)",
+            ),
+            Self::Sized => None,
+        }
+    }
+}
+
 impl Report {
+    /// How far the holdout counts can be trusted.
+    #[must_use]
+    pub fn holdout_reading(&self) -> HoldoutReading {
+        let (p, n) = self.holdout_examples;
+        if p + n == 0 {
+            HoldoutReading::Empty
+        } else if p < HOLDOUT_MIN_PER_CLASS || n < HOLDOUT_MIN_PER_CLASS {
+            HoldoutReading::Thin
+        } else {
+            HoldoutReading::Sized
+        }
+    }
+
     /// The clauses alone, as the evaluator takes them.
     #[must_use]
     pub fn clauses(&self) -> Vec<Clause> {

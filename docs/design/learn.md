@@ -209,6 +209,10 @@ offered), so a base clause that only a recursive one makes useful is not found.
 **Holdout split.** Deterministic: an example goes to holdout when the SHA-256 of its `id` and a
 split label, taken modulo `k`, is zero. No randomness, stable under reordering, and an example cannot
 be moved by changing its position. The learner never sees holdout examples while searching.
+A small dataset gives an empty or tiny holdout. `Report::holdout_reading()` says `Empty`, `Thin`
+(a class under 10 examples) or `Sized`, from the stored counts; `--learn`, the stored summary and the
+Observatory show the warning. It is not part of the report id. `Sized` is still the same dataset's
+sample, not independent data.
 
 **Budgets.** Candidates examined, total `infer` steps and clause size are all capped. A request that
 exceeds a cap is refused at construction; a search that reaches one reports `exhausted`.

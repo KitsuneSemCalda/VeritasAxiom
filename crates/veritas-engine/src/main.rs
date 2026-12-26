@@ -790,6 +790,7 @@ fn run_learn(
                     "clauses": report.hypothesis.iter().map(|l| l.clause.as_str()).collect::<Vec<_>>(),
                     "train": {"true_positives": report.train.true_positives, "false_positives": report.train.false_positives, "false_negatives": report.train.false_negatives, "true_negatives": report.train.true_negatives},
                     "holdout": {"true_positives": report.holdout.true_positives, "false_positives": report.holdout.false_positives, "false_negatives": report.holdout.false_negatives, "true_negatives": report.holdout.true_negatives},
+                    "holdout_warning": report.holdout_reading().warning(),
                     "exhausted": report.search.exhausted,
                     "restrictions": report.restrictions,
                     "budget": {"max_candidates": report.budget.max_candidates, "max_evaluations": report.budget.max_evaluations, "max_steps": report.budget.max_steps},

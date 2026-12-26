@@ -1628,3 +1628,41 @@ fn a_negated_literal_is_never_redundant_because_of_a_positive_one() {
         "{all:?}"
     );
 }
+
+#[test]
+fn the_holdout_reading_follows_the_class_sizes_at_their_edges() {
+    use crate::{HOLDOUT_MIN_PER_CLASS as MIN, HoldoutReading};
+    let base = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    // No holdout was asked for: zeros that are not a measurement.
+    assert_eq!(base.holdout_examples, (0, 0));
+    assert_eq!(base.holdout_reading(), HoldoutReading::Empty);
+    assert!(base.holdout_reading().warning().is_some());
+
+    let with = |p: usize, n: usize| {
+        let mut r = base.clone();
+        r.holdout_examples = (p, n);
+        r.holdout_reading()
+    };
+    assert_eq!(with(MIN, MIN), HoldoutReading::Sized);
+    assert_eq!(with(MIN - 1, MIN), HoldoutReading::Thin);
+    assert_eq!(with(MIN, MIN - 1), HoldoutReading::Thin);
+    assert_eq!(with(0, 500), HoldoutReading::Thin);
+    assert_eq!(with(500, 0), HoldoutReading::Thin);
+    assert_eq!(with(1, 0), HoldoutReading::Thin);
+    assert_eq!(HoldoutReading::Sized.warning(), None);
+    assert!(HoldoutReading::Thin.warning().is_some());
+}
+
+#[test]
+fn a_small_dataset_with_a_holdout_is_read_as_thin_not_as_a_verdict() {
+    // Twelve labeled examples, one in three held out: the holdout cannot reach ten per class.
+    let mut bias = Bias::new(("grandparent", 2), &[("parent", 2)]);
+    bias.holdout_one_in = 3;
+    let report = learn(&family_dataset(&[]), &bias, &SearchLimits::default()).unwrap();
+    assert_ne!(report.holdout_reading(), crate::HoldoutReading::Sized);
+}

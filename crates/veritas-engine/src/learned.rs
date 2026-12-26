@@ -175,6 +175,8 @@ fn stored(report: &Report) -> Json {
             })).collect::<Vec<_>>(),
             "train": metrics(&report.train),
             "holdout": metrics(&report.holdout),
+            // Derived from the counts when written; a reader trusts `canonical`, not this.
+            "holdout_warning": report.holdout_reading().warning(),
             "generated": report.search.generated, "evaluated": report.search.evaluated,
             "skipped": report.search.skipped, "exhausted": report.search.exhausted,
             // Since report v2. A v1 report on disk has none of these, and says so by lacking them.

@@ -171,7 +171,7 @@ const views = {
         const d = s.rejected ? s.rejected.below_min_support + '/' + s.rejected.over_max_false_positives : old;
         const n = s.rejected ? String(s.rejected.not_judged_out_of_steps) : old;
         const src = s.sources ? s.sources.map((x) => x.source + ': ' + x.positives + '/' + x.negatives).join('; ') : old;
-        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout), s.exhausted ? 'yes' : 'no', b, d, n, src] };
+        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout) + (s.holdout_warning ? ' (' + s.holdout_warning + ')' : ''), s.exhausted ? 'yes' : 'no', b, d, n, src] };
       })));
   },
 };

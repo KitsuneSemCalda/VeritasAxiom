@@ -239,6 +239,34 @@ decide today.
    could be.
 5. **Agent surface.** A read-only, capped `learn` operation of the `knowledge` tool (decision 2).
 
+### The operator's commands and the candidate lifecycle (P5)
+
+Everything the operator does with learning is one flag, `veritas-engine --learned <action>`, over
+the same state directory and the same epistemic ledger. None of it is an MCP tool.
+
+| Action | Needs | What it does |
+|---|---|---|
+| `validate --on <dataset>` | | Parses the dataset with the learner and prints its version and counts. Writes nothing. |
+| `import --on <dataset>` | state | Keeps the validated file as `datasets/<version>.json` (the name is the content). |
+| `status --report <id>` | state, `--epistemic` for the ledger part | The report's aggregates, its clauses, whether a proposal exists and, with a ledger, the candidate's three axes, label, support, history and whether the loaded constitution holds the rule (`in_force`). Shows no example, id or atom. |
+| `record --report <id>` | `--epistemic` | Declares `learnrun:<id>` (evidence, origin `computed`, verified) and `learned:<id>` (hypothesis, origin `agent_declared`, so at most `supported`), and a justification from the first to the second. Refused when the rules would not load with the constitution (dry run, `build_model_with`). |
+| `approve --report <id> --authority <who> --reason <text>` | proposal written, valid candidate | Origin `human` with a named authority, `supported` to `verified`. The reason and the SHA-256 of the proposal approved are in the record. |
+| `reject --report <id> --authority <who> --reason <text>` | recorded candidate | Standing to `refuted`. A refuted candidate is invalid and cannot be approved. |
+| `revalidate --report <id> --on <dataset>` | recorded candidate | Measures the clauses on a dataset other than the training one and applies the search's own limits (false positives, support). A failure makes `learnrun:<id>` stale and truth maintenance makes the candidate stale; a pass brings both back. The measurement is evidence `learneval:<id12>:<dataset12>`. |
+
+A rule is in force only when the operator adds the proposal file to `constitution/` and regenerates
+the manifest; `--check` and every start then judge it as any other constitution text. The engine
+never does this. Withdrawing it is the reverse, and `status` reports the change (`in_force`). A rule
+in force whose candidate is not approved and current is reported with a warning; it is not
+disabled, because the constitution is the operator's and an engine that edits what it enforces
+would be a second authority. A new training on another dataset is another report and another
+candidate; rolling back is `reject` of the newer one, and the older keeps its standing.
+
+An agent over MCP cannot reach any of this: the actions are not tools, its steps carry the origin
+`agent_declared`, and the entity names `learned:`, `learnrun:` and `learneval:` cannot be declared
+by it. The agent's `learn` runs one search at a time on a blocking thread and is refused at once
+when one is running, so a burst cannot delay decisions (`learn_load.rs`).
+
 ### Guards that need an adversarial test
 
 - A hypothesis whose head is a predicate the constitution defines or declares as an input is

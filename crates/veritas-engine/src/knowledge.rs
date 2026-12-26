@@ -239,11 +239,12 @@ impl EngineServer {
                     || entity.starts_with("calc:")
                     || crate::profiles::RESERVED
                         .iter()
+                        .chain(&crate::candidate::RESERVED)
                         .any(|p| entity.starts_with(p))
                 {
                     return Err(refuse(
-                        "names starting with `obs:`, `calc:`, `prof:` or `cap:` are recorded by \
-                         `observe`, `calculate` and `profiles`, not declared",
+                        "names starting with `obs:`, `calc:`, `prof:`, `cap:`, `learned:`, `learnrun:` or `learneval:` are \
+                         recorded by the server and the operator, not declared",
                     ));
                 }
                 store

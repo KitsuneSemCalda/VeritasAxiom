@@ -721,12 +721,22 @@ Use the existing engine for dataset creation, import, validation, training, vers
 storage, evaluation, inspection and proposal export. Keep `veritas-learn` pure. Use the
 existing MCP server and require explicit capability configuration for agent access.
 
-- [ ] Keep computational dataset checks, generation, evaluation, search limits, metrics and
+- [x] Keep computational dataset checks, generation, evaluation, search limits, metrics and
   reproducibility in the learner. The engine handles dataset import and export, training
   requests, storage, replay, audit, proposals and user interfaces. Exercise decisions before,
   during and after bounded learning requests, including failure and exhaustion. Compare
   service latency and memory against the learning-disabled baseline. Address starvation
   with measured limits or scheduling before considering parallel or distributed workers.
+  Done (2026-12-26, uncommitted working tree): the learner owns the dataset parse (`--learned
+  validate` and `import` call `Dataset::from_json`; the engine only reads the capped file and
+  copies it under its version). Starvation was real: 16 agent `learn` calls on 8 workers made a
+  `decide` wait 7 s (`tests/learn_load.rs`, measured before the change). Now one search runs at a
+  time on a blocking thread and the others are refused at once (`LEARN_AT_ONCE`): `decide` median
+  14 ms before, 13 ms during the burst, worst 37 ms over 198 decisions; peak memory 17.7 to 22.3 MB;
+  the decision after is byte-identical to the one before; with `TOKIO_WORKER_THREADS=1` as well.
+  Limits: memory is read only where `/proc` exists (Linux); the one search that ran is not
+  asserted to have exhausted its budget; no parallel or distributed workers were built, and the
+  measurement gives no reason to.
 
 - [ ] **8. Complete the [engine integration](docs/design/learn.md#integration-with-veritas-engine-p4).**
   - [x] Verify the direct dependency and `--learn <dataset.json> --bias <bias.json>` through
@@ -737,10 +747,18 @@ existing MCP server and require explicit capability configuration for agent acce
     nothing written, and `an_altered_report_is_refused_and_nothing_is_proposed` edits a stored report
     in a way that keeps it well formed (seen to fail with the hash check in `read_one` disabled).
     The Observatory listing is covered in `tests/observatory.rs`.
-  - [ ] Give operators CLI access to dataset validation and import, configuration, training,
+  - [x] Give operators CLI access to dataset validation and import, configuration, training,
     evaluation, status, provenance, candidate inspection, export, approval, rejection and
     revalidation. Test that an MCP client cannot invoke privileged operator operations.
     Expose only safe metadata and aggregate metrics to agents. Protect held-out answers.
+    Done: `--learned validate|import|status|record|approve|reject|revalidate` (design in
+    `docs/design/learn.md`, tests in `tests/learn_lifecycle.rs`); training, evaluation, export and
+    promotion were already flags. "Configuration" is the bias file and the learning block of
+    `doctor`; there is no feature switch and none was added. An agent cannot call these (not
+    tools, `an_agent_cannot_reach_the_operators_operations_or_forge_a_candidate`), cannot declare
+    their entity names, and sees aggregates only (`status_shows_aggregates_and_no_example`, and
+    `learn_agent.rs` asserts no example id or atom in the answer). A report keeps counts, not
+    examples, so held-out answers are not stored anywhere an agent can read.
   - [x] Verify that `--promote-learned <report-id>` exports a fenced `veritas` block and an unapplied
     patch under the state's proposals directory. Verify that the constitution and manifest
     stay byte-identical. Exporting a report confers no approval.
@@ -752,27 +770,59 @@ existing MCP server and require explicit capability configuration for agent acce
     `a_learn_call_reads_no_file_and_borrows_no_privilege` (a path or `file://` URL is not read as a
     dataset; extra fields naming a write, a state directory or a privilege change nothing).
 
-- [ ] Reuse the ledger and truth maintenance for the candidate lifecycle. Record generation,
+- [x] Reuse the ledger and truth maintenance for the candidate lifecycle. Record generation,
   evaluation, consistency, proof assumptions, independent validation, supporting and conflicting
   evidence, quarantine and the operator's approval or rejection. Keep learning, knowledge,
   constitutional authority and execution enforcement separate. A candidate cannot change
   trusted origins, its own acceptance criteria, mandatory checks or approval requirements.
   Test a high-scoring candidate that would permit a forbidden operation. Reject it before
   activation and show that a proposal alone cannot satisfy a decision premise.
-- [ ] Test explicit operator activation with a disposable constitution and regenerated manifest.
+  Done: `src/candidate.rs` (boundary row LR-11). Generation, the holdout counts, independent
+  validation (`revalidate`, evidence `learneval:`), the dry run of adopting the rules (consistency),
+  approval and rejection with an authority are ledger steps; a failed revalidation makes the
+  evidence stale and `Graph::maintain` makes the candidate stale. The high-scoring candidate named
+  for a forbidden operation is recorded, approved and even adopted in a disposable constitution,
+  and the `decide` answer is byte-identical each time. Limits: a failed measurement is recorded as
+  stale evidence, not as an explicit `conflict` entity; "proof assumptions" are the justification
+  text of an `agent_declared` step, not a structured field; quarantine is the candidate's
+  `supported` standing plus a proposal that is not in the constitution.
+- [x] Test explicit operator activation with a disposable constitution and regenerated manifest.
   Only current, applicable, authorized rules may affect operational inference. Test withdrawal
   and revalidation after rule, evidence or background changes. Record promotion history and
   retraining against a new dataset. Avoid a second authoritative store.
-- [ ] Extend configuration checks for enabled features, dataset locations, budgets and registries.
+  Done: `adopting_a_rule_is_the_operators_edit_and_withdrawing_it_is_seen` (the file without a
+  regenerated manifest is refused by `--check`; with it the rule loads, answers, and `status` says
+  `in_force`, with a warning while unapproved), withdrawal, revalidation after new data or a
+  constitution that no longer takes the rule, and
+  `retraining_on_a_new_dataset_is_a_new_candidate_and_rolling_back_is_the_operators_rejection`. The
+  promotion history is the ledger's own record (`status` shows it); there is no second store.
+  Limit: a rule in force whose candidate is stale or unapproved is warned about, not disabled; the
+  constitution is the operator's and the engine does not edit what it enforces.
+- [x] Extend configuration checks for enabled features, dataset locations, budgets and registries.
   Exercise `veritas-engine run`, `install`, `uninstall` and `doctor` with Claude Code, Codex and
   generic MCP where applicable. Verify governance with learning disabled. Fail startup on
   invalid constitutional configuration and keep required checks pending on optional failures.
-- [ ] Interrupt training and publication. Test atomic version changes, restart and authorized
+  Done: `doctor` prints a `learning:` block (reports and datasets checked, proposals, learned
+  files in the constitution, the agent's fixed budget); a damaged report or dataset is a `WARN` and
+  never changes the exit status (`damaged_learning_state_is_reported_and_governance_goes_on`, which
+  also shows the server answers as without any state and that a constitution that does not load
+  still stops everything). Existing `e2e.rs` tests cover `run`, `install`, `uninstall` and `doctor`
+  for Codex and Claude Code. There is no learning feature flag and no registry of datasets beyond
+  `datasets/<version>.json`, so there was nothing more to check.
+- [x] Interrupt training and publication. Test atomic version changes, restart and authorized
   rollback to a previously accepted version. Verify that failed training leaves existing
   knowledge and policy intact. Failed verification, corrupt proposals and
   stale premises must leave unsupported conclusions out of live decisions.
+  Done: `an_interrupted_or_failed_training_leaves_what_was_accepted_as_it_was` kills a real
+  `--learn` from outside, and a refused one; reports, proposals and the ledger are byte-identical
+  and every report on disk checks. `a_proposal_cut_off_before_it_was_published_is_not_a_proposal`
+  covers promotion. Versions are content-addressed and immutable, so a version change is one
+  rename and rollback is the operator's `reject` of the newer candidate. A learned conclusion
+  reaches a decision only through the constitution, so a stale or unapproved one is out of live
+  decisions unless the operator put it in; `status` says so. Limit: the kill lands at an arbitrary
+  point, not between a write and its rename.
 
-**Exit** — Run both CLI operations on controlled fixtures. Check persisted artifacts and
+**Exit (met 2026-12-26 on the working tree; commit and a CI run pending)** — Run both CLI operations on controlled fixtures. Check persisted artifacts and
 byte-identical constitutional files. MCP learning cannot write state, change privileges or
 promote a rule. A failed run leaves the previously accepted state usable.
 

@@ -575,3 +575,94 @@ file = "crates/veritas-engine/src/store.rs"
 old = "                    || s.prev != self.tip\n"
 new = ""
 test = ["test", "-p", "veritas-engine"]
+
+[[mutation]]
+id = "LR-11.1"
+boundary = "LR-11"
+what = "approve does not require a valid candidate (stale, contradicted or refuted)"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''            require_valid(model, &store, &candidate)?;'''
+new = '''            let _ = require_valid;'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.2"
+boundary = "LR-11"
+what = "approve does not require a written proposal"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''            let digest = proposal_digest(ctx.state, id)
+                .ok_or("there is no proposal for this report; run `--promote-learned` first")?;'''
+new = '''            let digest = proposal_digest(ctx.state, id).unwrap_or_default();'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.3"
+boundary = "LR-11"
+what = "a candidate is recorded with an origin the constitution trusts"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''                    origin: "agent_declared",
+                    rule: RULE_RUN,'''
+new = '''                    origin: "human",
+                    rule: RULE_RUN,'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.4"
+boundary = "LR-11"
+what = "revalidation accepts the dataset the rule was learned from"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''    if measured["same_dataset"] == true {'''
+new = '''    if false {'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.5"
+boundary = "LR-11"
+what = "revalidation ignores the false-positive limit the search used"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''    if false_positives > max_false_positives {'''
+new = '''    if false {'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.6"
+boundary = "LR-11"
+what = "record and approve skip the dry run of adopting the rules"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''        if matches!(action, "record" | "approve") {'''
+new = '''        if false {'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.7"
+boundary = "LR-11"
+what = "an agent may declare the entity names only the operator records"
+file = "crates/veritas-engine/src/knowledge.rs"
+old = '''                        .chain(&crate::candidate::RESERVED)
+'''
+new = ""
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-12.1"
+boundary = "LR-12"
+what = "any number of agent learn searches run at once"
+file = "crates/veritas-engine/src/lib.rs"
+old = "pub const LEARN_AT_ONCE: usize = 1;"
+new = "pub const LEARN_AT_ONCE: usize = 100;"
+test = ["test", "-p", "veritas-engine", "--test", "learn_load"]
+
+[[mutation]]
+id = "LR-12.2"
+boundary = "LR-12"
+what = "the agent's learn search runs on the async worker instead of a blocking thread"
+file = "crates/veritas-engine/src/lib.rs"
+old = '''            let answer = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                server.run_knowledge(&args)
+            })
+            .await
+            .map_err(|error| McpError::internal_error(format!("the search failed: {error}"), None))?;'''
+new = '''            let _slot = slot;
+            let answer: Result<Json, McpError> = server.run_knowledge(&args);'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_load"]

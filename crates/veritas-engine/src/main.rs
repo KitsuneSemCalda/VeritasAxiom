@@ -44,6 +44,10 @@ struct Args {
     promote_learned: Option<String>,
     evaluate_learned: Option<String>,
     on: Option<PathBuf>,
+    learned: Option<String>,
+    report: Option<String>,
+    authority: Option<String>,
+    reason: Option<String>,
     list_decisions: bool,
     export_dataset: Option<PathBuf>,
     explain: Option<String>,
@@ -62,7 +66,7 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --learned <validate|import|status|record|approve|reject|revalidate> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -89,6 +93,10 @@ fn parse_args() -> Result<Args, String> {
     let mut promote_learned = None;
     let mut evaluate_learned = None;
     let mut on = None;
+    let mut learned = None;
+    let mut report = None;
+    let mut authority = None;
+    let mut reason = None;
     let mut list_decisions = false;
     let mut export_dataset = None;
     let mut refresh = false;
@@ -178,6 +186,10 @@ fn parse_args() -> Result<Args, String> {
             "--promote-learned" => promote_learned = Some(value),
             "--evaluate-learned" => evaluate_learned = Some(value),
             "--on" => on = Some(PathBuf::from(value)),
+            "--learned" => learned = Some(value),
+            "--report" => report = Some(value),
+            "--authority" => authority = Some(value),
+            "--reason" => reason = Some(value),
             "--export-dataset" => export_dataset = Some(PathBuf::from(value)),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
@@ -207,6 +219,7 @@ fn parse_args() -> Result<Args, String> {
         learn.is_some(),
         promote_learned.is_some(),
         evaluate_learned.is_some(),
+        learned.is_some(),
         list_decisions,
         export_dataset.is_some(),
         explain.is_some(),
@@ -220,7 +233,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -230,8 +243,15 @@ fn parse_args() -> Result<Args, String> {
     if learn.is_some() && bias.is_none() {
         return Err("`--learn` needs `--bias <bias.json>`".to_owned());
     }
-    if on.is_some() && evaluate_learned.is_none() {
-        return Err("`--on` needs `--evaluate-learned <report id>`".to_owned());
+    if on.is_some() && evaluate_learned.is_none() && learned.is_none() {
+        return Err(
+            "`--on` needs `--evaluate-learned <report id>` or `--learned <action>`".to_owned(),
+        );
+    }
+    if (report.is_some() || authority.is_some() || reason.is_some()) && learned.is_none() {
+        return Err(
+            "`--report`, `--authority` and `--reason` need `--learned <action>`".to_owned(),
+        );
     }
     if evaluate_learned.is_some() && on.is_none() {
         return Err("`--evaluate-learned` needs `--on <dataset.json>`".to_owned());
@@ -255,6 +275,7 @@ fn parse_args() -> Result<Args, String> {
             || learn.is_some()
             || promote_learned.is_some()
             || evaluate_learned.is_some()
+            || learned.is_some()
             || list_decisions
             || export_dataset.is_some()
             || explain.is_some()
@@ -313,6 +334,10 @@ fn parse_args() -> Result<Args, String> {
             promote_learned,
             evaluate_learned,
             on,
+            learned,
+            report,
+            authority,
+            reason,
             list_decisions,
             export_dataset,
             explain,
@@ -870,6 +895,89 @@ fn run_promote(args: &Args, model: &veritas_infer::Model, id: &str) -> ExitCode 
     }
 }
 
+/// `--learned <action>`: the operator's own commands over datasets, reports and the candidate
+/// lifecycle. Nothing here is an MCP tool, and the lifecycle actions record under the operator's
+/// authority, so an agent can neither reach nor imitate them.
+fn run_learned<'a>(
+    args: &'a Args,
+    model: &veritas_infer::Model,
+    constitution: &'a Constitution,
+    version: &veritas_engine::names::ConstitutionVersion,
+    action: &str,
+) -> ExitCode {
+    use veritas_engine::{candidate, learned};
+    let Some(state) = args.state.as_deref() else {
+        eprintln!(
+            "veritas-engine: learned data live in the state directory; do not use --no-state"
+        );
+        return ExitCode::from(1);
+    };
+    let need = |value: &Option<String>, flag: &str| {
+        value
+            .clone()
+            .ok_or_else(|| format!("`--learned {action}` needs `{flag}`"))
+    };
+    let dataset = || {
+        args.on
+            .clone()
+            .ok_or_else(|| format!("`--learned {action}` needs `--on <dataset.json>`"))
+    };
+    let ctx = |dir: &'a std::path::Path| candidate::Context {
+        version: version.clone(),
+        constitution,
+        state,
+        epistemic: dir,
+    };
+    let result = match action {
+        "validate" => dataset().and_then(|d| learned::validate_dataset(&d)),
+        "import" => dataset().and_then(|d| learned::import_dataset(state, &d)),
+        "status" => need(&args.report, "--report <id>").and_then(|id| {
+            let mut answer = learned::status(state, &id)?;
+            if let Some(dir) = args.epistemic.as_deref() {
+                answer["candidate"] = candidate::standing(model, &ctx(dir), &id)?;
+            }
+            Ok(answer)
+        }),
+        "record" | "approve" | "reject" | "revalidate" => {
+            let Some(dir) = args.epistemic.as_deref() else {
+                eprintln!(
+                    "veritas-engine: `--learned {action}` writes the ledger; give `--epistemic <dir>`"
+                );
+                return ExitCode::from(1);
+            };
+            need(&args.report, "--report <id>").and_then(|id| {
+                candidate::act(
+                    model,
+                    &ctx(dir),
+                    action,
+                    &id,
+                    &candidate::Words {
+                        authority: args.authority.as_deref(),
+                        reason: args.reason.as_deref(),
+                        dataset: args.on.as_deref(),
+                    },
+                )
+            })
+        }
+        other => Err(format!(
+            "`--learned` takes validate, import, status, record, approve, reject or revalidate; not `{other}`"
+        )),
+    };
+    match result {
+        Ok(answer) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&answer).unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("veritas-engine: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_evaluate_learned(
     args: &Args,
     model: &veritas_infer::Model,
@@ -1083,6 +1191,13 @@ fn run_subcommand(cli: veritas_engine::cli::Cli) -> ExitCode {
                     Err(error) => return fail(error),
                 }
             }
+            // Learning is optional: what is wrong with it is said and does not fail the check.
+            println!("learning:");
+            for (level, line) in
+                veritas_engine::learned::health(setup.state.as_deref(), &setup.constitution)
+            {
+                println!("  {level:<7} {line}");
+            }
             if healthy {
                 ExitCode::SUCCESS
             } else {
@@ -1186,6 +1301,15 @@ async fn main() -> ExitCode {
     }
     if let (Some(dataset), Some(bias)) = (&args.learn, &args.bias) {
         return run_learn(&args, &model, dataset, bias);
+    }
+    if let Some(action) = &args.learned {
+        return run_learned(
+            &args,
+            &model,
+            &constitution,
+            &veritas_engine::constitution_version(&constitution),
+            action,
+        );
     }
     if args.list_decisions || args.export_dataset.is_some() {
         return run_decision_data(&args, &model);

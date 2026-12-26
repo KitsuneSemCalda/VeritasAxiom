@@ -305,7 +305,27 @@ fn read_one(dir: &Path, name: &str) -> Json {
 
 /// The canonical text of a stored report that passes its id check, and its clauses, each checked to
 /// be in canonical single-line form and not to define a predicate the constitution uses.
-fn stored_clauses(model: &Model, state: &Path, id: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn stored_clauses(
+    model: &Model,
+    state: &Path,
+    id: &str,
+) -> Result<(String, Vec<String>), String> {
+    let (canonical, clauses) = checked_clauses(state, id)?;
+    for text in &clauses {
+        let clause = Clause::parse(text).map_err(|e| format!("a stored clause: {e}"))?;
+        if model.knows(&clause.rule().head.pred) {
+            return Err(format!(
+                "the constitution now uses `{}`; a learned rule for it is refused",
+                clause.rule().head.pred
+            ));
+        }
+    }
+    Ok((canonical, clauses))
+}
+
+/// As [`stored_clauses`] without the collision check: the id check and the canonical form only.
+/// For a rule the operator already adopted, whose head the constitution of course uses.
+pub(crate) fn checked_clauses(state: &Path, id: &str) -> Result<(String, Vec<String>), String> {
     if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("a report id is 64 lowercase hex digits".to_owned());
     }
@@ -324,12 +344,6 @@ fn stored_clauses(model: &Model, state: &Path, id: &str) -> Result<(String, Vec<
         let clause = Clause::parse(text).map_err(|e| format!("a stored clause: {e}"))?;
         if clause.as_str() != text || text.contains(['\n', '\r']) {
             return Err("a stored clause is not in canonical single-line form".to_owned());
-        }
-        if model.knows(&clause.rule().head.pred) {
-            return Err(format!(
-                "the constitution now uses `{}`; a learned rule for it is refused",
-                clause.rule().head.pred
-            ));
         }
         clauses.push(text.to_owned());
     }
@@ -429,6 +443,213 @@ fn patch(file: &str, text: &str) -> String {
     out
 }
 
+/// What `--validate-dataset` says about a dataset file: nothing is written.
+///
+/// # Errors
+/// A file that cannot be read, is over the cap, or that the learner refuses (rule syntax in an atom,
+/// a control character, a duplicate id, a contradiction, an arity clash).
+pub fn validate_dataset(path: &Path) -> Result<Json, String> {
+    let dataset = read_dataset(path)?;
+    let sources: std::collections::BTreeMap<&str, (usize, usize)> = dataset
+        .positives()
+        .iter()
+        .map(|e| (e.source().as_str(), (1, 0)))
+        .chain(
+            dataset
+                .negatives()
+                .iter()
+                .map(|e| (e.source().as_str(), (0, 1))),
+        )
+        .fold(
+            std::collections::BTreeMap::new(),
+            |mut acc, (source, (p, n))| {
+                let entry = acc.entry(source).or_insert((0, 0));
+                entry.0 += p;
+                entry.1 += n;
+                acc
+            },
+        );
+    Ok(json!({
+        "valid": true,
+        "version": dataset.version().as_str(),
+        "background": dataset.background().len(),
+        "positives": dataset.positives().len(),
+        "negatives": dataset.negatives().len(),
+        "sources": sources.iter().map(|(s, (p, n))| json!({"source": s, "positives": p, "negatives": n})).collect::<Vec<_>>(),
+        "next": "nothing was written; --import-dataset keeps it in the state directory, --learn trains on it",
+    }))
+}
+
+fn read_dataset(path: &Path) -> Result<Dataset, String> {
+    let text = read_capped(path, MAX_JSON_BYTES as u64, "dataset")?;
+    Dataset::from_json(&text).map_err(|e| e.to_string())
+}
+
+/// Keep a validated dataset as `<state>/datasets/<version>.json`, the place `--export-dataset`
+/// writes to. The name is the content's version, so importing the same dataset twice is the same
+/// file. Only the bytes of the operator's own file are copied after the learner accepted them.
+///
+/// # Errors
+/// As [`validate_dataset`], or a file that cannot be written.
+pub fn import_dataset(state: &Path, path: &Path) -> Result<Json, String> {
+    let text = read_capped(path, MAX_JSON_BYTES as u64, "dataset")?;
+    let dataset = Dataset::from_json(&text).map_err(|e| e.to_string())?;
+    let version = dataset.version().as_str().to_owned();
+    let dir = state.join("datasets");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let target = dir.join(format!("{version}.json"));
+    let existed = target.is_file();
+    if !existed {
+        write_atomic(&target, &text)?;
+    }
+    Ok(json!({
+        "version": version,
+        "path": target.display().to_string(),
+        "already_there": existed,
+        "positives": dataset.positives().len(),
+        "negatives": dataset.negatives().len(),
+    }))
+}
+
+/// A stored report as an operator reads it, and as an agent may be shown it: the id check, the
+/// clauses, aggregate metrics and what has been done with it (a proposal written). It carries no
+/// example, id or atom: a report keeps counts, so the held-out answers are not in it.
+///
+/// # Errors
+/// An id that is not 64 hex digits, or a report that is missing or fails its id check.
+pub fn status(state: &Path, id: &str) -> Result<Json, String> {
+    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("a report id is 64 lowercase hex digits".to_owned());
+    }
+    let report = read_one(&state.join(DIR), &format!("{id}.json"));
+    if report["valid"] != true {
+        return Err(format!(
+            "report {id} is not a valid stored report: {}",
+            report["why"].as_str().unwrap_or("not found")
+        ));
+    }
+    let summary = &report["summary"];
+    let proposals = state.join(PROPOSALS);
+    Ok(json!({
+        "report": id,
+        "valid": true,
+        "dataset": summary["dataset"],
+        "clauses": summary["hypothesis"],
+        "train": summary["train"],
+        "holdout": summary["holdout"],
+        "holdout_warning": summary["holdout_warning"],
+        "exhausted": summary["exhausted"],
+        "rejected": summary["rejected"],
+        "proposal_written": proposals.join(format!("{id}.md")).is_file(),
+        "next": "a reading of a stored report; nothing was written, promoted or added to the constitution",
+    }))
+}
+
+/// What `doctor` says about learning: reports and datasets in the state directory, proposals, and
+/// learned files in the constitution. Each line is `(level, text)` with level `ok`, `note` or
+/// `WARN`. Learning is optional, so none of this fails `doctor` or a server: a damaged report or
+/// dataset is named, never trusted, and the required checks go on without it.
+#[must_use]
+pub fn health(state: Option<&Path>, constitution: &Path) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let Some(state) = state else {
+        out.push((
+            "note",
+            "no state directory: no reports, datasets or proposals".to_owned(),
+        ));
+        return out;
+    };
+    let reports = list(state);
+    let invalid: Vec<&str> = reports
+        .iter()
+        .filter(|r| r["valid"] != true)
+        .filter_map(|r| r["file"].as_str())
+        .collect();
+    out.push((
+        if invalid.is_empty() { "ok" } else { "WARN" },
+        format!(
+            "reports: {} valid, {} invalid{}",
+            reports.len() - invalid.len(),
+            invalid.len(),
+            if invalid.is_empty() {
+                String::new()
+            } else {
+                format!(" ({}); they are never read as reports", invalid.join(", "))
+            }
+        ),
+    ));
+    let datasets = state.join("datasets");
+    let mut names: Vec<String> = std::fs::read_dir(&datasets)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".json"))
+        .collect();
+    names.sort();
+    names.truncate(LIST_LIMIT);
+    let bad: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            let path = datasets.join(name);
+            let version_ok = read_dataset(&path)
+                .map(|d| format!("{}.json", d.version().as_str()) == **name)
+                .unwrap_or(false);
+            !version_ok
+        })
+        .collect();
+    out.push((
+        if bad.is_empty() { "ok" } else { "WARN" },
+        format!(
+            "datasets: {} stored, {} not valid or not under their version{}",
+            names.len(),
+            bad.len(),
+            if bad.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({})",
+                    bad.iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        ),
+    ));
+    let proposals = std::fs::read_dir(state.join(PROPOSALS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".md"))
+        .count();
+    out.push(("note", format!("proposals written: {proposals}")));
+    let adopted = std::fs::read_dir(constitution)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("LEARNED_") && name.ends_with(".md")
+        })
+        .count();
+    out.push((
+        "note",
+        format!(
+            "learned files in the constitution: {adopted} (only the operator adds or removes them)"
+        ),
+    ));
+    let budget = agent_limits();
+    out.push((
+        "note",
+        format!(
+            "the agent's `learn` budget is fixed: {} candidates, {} solves, {} steps each; it reads no file and writes nothing",
+            budget.max_candidates, budget.max_evaluations, budget.solve.max_steps
+        ),
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -451,6 +672,16 @@ pub fn evaluate_stored(
     dataset: &Path,
 ) -> Result<Json, String> {
     let (canonical, texts) = stored_clauses(model, state, id)?;
+    measure(id, &canonical, &texts, dataset)
+}
+
+/// The measurement itself, for clauses already checked by the caller.
+pub(crate) fn measure(
+    id: &str,
+    canonical: &str,
+    texts: &[String],
+    dataset: &Path,
+) -> Result<Json, String> {
     if texts.is_empty() {
         return Err("the report learned no clause; there is nothing to evaluate".to_owned());
     }

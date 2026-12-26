@@ -8,6 +8,7 @@
 //! For now the engine loads the constitution itself with the same manifest verification as
 //! `veritas-knowledge`, rather than asking that server over MCP.
 
+pub mod candidate;
 pub mod capability;
 pub mod cli;
 mod codex_hook;
@@ -128,6 +129,21 @@ fn summary(violations: &[Violation]) -> String {
 /// [`EngineError::Block`] for a block that is invalid on its own,
 /// [`EngineError::Program`] for a problem that only shows across blocks or while solving.
 pub fn build_model(constitution: &Constitution, limits: Limits) -> Result<Model, EngineError> {
+    build_model_with(constitution, "", limits)
+}
+
+/// The model of the constitution with `extra` rule text appended, to ask whether a proposed block
+/// would load: stratifiable with the rest, matrices still valid, within the budget. Nothing is
+/// written and the constitution is not changed; this is a dry run of what the operator's edit
+/// followed by a regenerated manifest would build.
+///
+/// # Errors
+/// As [`build_model`], for the constitution and the extra text together.
+pub fn build_model_with(
+    constitution: &Constitution,
+    extra: &str,
+    limits: Limits,
+) -> Result<Model, EngineError> {
     let mut source = String::new();
     for block in constitution.blocks() {
         Program::parse(&block.source).map_err(|error| EngineError::Block {
@@ -138,6 +154,8 @@ pub fn build_model(constitution: &Constitution, limits: Limits) -> Result<Model,
         source.push_str(&block.source);
         source.push('\n');
     }
+    source.push_str(extra);
+    source.push('\n');
     let model = Program::parse(&source)?.solve(limits)?;
     let violations = validate(&model);
     if violations.is_empty() {
@@ -291,6 +309,8 @@ pub struct EngineServer {
     /// The session the harness named in `_meta`, for harnesses that give the process no id.
     learned: Arc<std::sync::Mutex<evidence::Learned>>,
     docs: Option<KnowledgeServer>,
+    /// How many agent `learn` searches run now; see [`LEARN_AT_ONCE`].
+    learning: Arc<std::sync::atomic::AtomicUsize>,
     codex_hook: Option<Arc<CodexHookConfig>>,
     // Read by the `#[tool_handler]` expansion.
     tool_router: ToolRouter<Self>,
@@ -448,6 +468,43 @@ fn json_result(value: &Json) -> Result<CallToolResult, McpError> {
     Ok(CallToolResult::success(vec![Content::text(text)]))
 }
 
+/// Most agent `learn` searches that run at once. A search is CPU work of up to seconds; run on the
+/// async workers, a burst of them delayed every other call by the whole burst (7 s for a `decide`
+/// behind 16 searches on 8 workers, measured in `tests/learn_load.rs`). One search runs on a
+/// blocking thread, and a call that finds it busy is refused at once instead of queued, so a
+/// decision never waits behind a search and a search never waits behind another.
+pub const LEARN_AT_ONCE: usize = 1;
+
+/// A place in the `learn` slots, given back when dropped (also when the search panics).
+struct LearnSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl LearnSlot {
+    fn take(counter: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        use std::sync::atomic::Ordering::AcqRel;
+        let mut now = counter.load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            if now >= LEARN_AT_ONCE {
+                return None;
+            }
+            match counter.compare_exchange(
+                now,
+                now + 1,
+                AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(Arc::clone(counter))),
+                Err(seen) => now = seen,
+            }
+        }
+    }
+}
+
+impl Drop for LearnSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// The tools only the Codex hook server offers; the normal server never does.
 const CODEX_HOOK_TOOLS: [&str; 2] = ["codex_pre_tool_use", "codex_stop"];
 
@@ -473,6 +530,7 @@ impl EngineServer {
             evidence: None,
             learned: Arc::default(),
             docs: None,
+            learning: Arc::default(),
             codex_hook: None,
             tool_router,
         })
@@ -860,6 +918,27 @@ impl EngineServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         self.learn_session(&context);
+        if matches!(
+            operation::Operation::try_from(&args),
+            Ok(operation::Operation::Learn { .. })
+        ) {
+            let Some(slot) = LearnSlot::take(&self.learning) else {
+                return Err(McpError::invalid_params(
+                    "another `learn` search is running; the server runs one at a time so that decisions are not delayed. Try again when it has finished",
+                    None,
+                ));
+            };
+            let server = self.clone();
+            let answer = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                server.run_knowledge(&args)
+            })
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("the search failed: {error}"), None)
+            })?;
+            return json_result(&answer?);
+        }
         json_result(&self.run_knowledge(&args)?)
     }
 

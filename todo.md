@@ -149,6 +149,10 @@ Every historical finding has a current disposition or an explicit reproduction b
 - Result at `4369c7801`: 16 of 17 as expected. LR-4.4 survived: no test reached the canonical-form
   check of `promote` with a hash-consistent forged report. Test added; detected at `daa226dc0`.
   HK-6.3 survives by design (equivalent mutant).
+- Unexplained: one full run of `cargo test --workspace` right after `daa226dc0` reported 1123 passed
+  and 1 failed; I had filtered the output and did not capture the test's name. Five later full runs
+  (one more on the same tree, four with the output kept) gave 1124 passed and 0 failed. Not
+  reproduced, cause unknown. If it recurs, keep the whole output and name the test here.
 - Open: encode the by-hand mutations of EV-7 (five), LR-5 (two) and LR-7 (five) to restore them to
   STRONG; the other 59 PARTIAL rows have not been re-read in this pass; mutations of rows outside
   the learner and the hook-path policy are not encoded.

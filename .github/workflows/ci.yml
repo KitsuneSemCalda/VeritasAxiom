@@ -20,6 +20,18 @@ jobs:
       - run: rustup show
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check the README demo
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/demo.sh | jq -se '
+            map([.command, .decision]) == [
+              ["git status", "allow"],
+              ["git push", "blocked_pending"],
+              ["git push --force", "ask_human"]
+            ] and
+            (.[1].owed_before_running | any(.check == "tests_passed")) and
+            all(.[]; .ran_nothing and .changed_nothing and .session_evidence_read == false)'
       # The oracle tests run the real sort, uniq, sed, rg and sqlite3. On Linux they are installed
       # and required: a missing one fails the test instead of passing without checking anything.
       - name: Install the programs the oracle tests run

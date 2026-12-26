@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <title>VeritasAxiom — decisions for three Git commands</title>
+  <rect width="1280" height="640" fill="#101c30"/>
+  <g transform="translate(70 55) scale(1.8)">
+    <path d="M10 15h10l12 25 12-25h10L35 53h-6Z" fill="#69e1c3"/>
+    <path d="M25 15h14l-7 14Z" fill="#f2f7ff"/>
+  </g>
+  <g font-family="sans-serif" fill="#f2f7ff">
+    <text x="188" y="145" font-size="86" font-weight="bold">VeritasAxiom</text>
+    <text x="91" y="225" font-size="44">Deterministic governance for AI coding agents</text>
+  </g>
+  <rect x="89" y="280" width="1102" height="284" rx="20" fill="#091221" stroke="#324562" stroke-width="2"/>
+  <g font-family="monospace" font-size="36">
+    <text x="142" y="358" fill="#dfebff">git status</text>
+    <path d="M588 346h52m-13-13 13 13-13 13" fill="none" stroke="#7893b7" stroke-width="3"/>
+    <text x="730" y="358" fill="#69e1c3">allow</text>
+    <text x="142" y="440" fill="#dfebff">git push</text>
+    <path d="M588 428h52m-13-13 13 13-13 13" fill="none" stroke="#7893b7" stroke-width="3"/>
+    <text x="730" y="440" fill="#ffcd77">blocked_pending</text>
+    <text x="142" y="522" fill="#dfebff">git push --force</text>
+    <path d="M588 510h52m-13-13 13 13-13 13" fill="none" stroke="#7893b7" stroke-width="3"/>
+    <text x="730" y="522" fill="#97bcff">ask_human</text>
+  </g>
+</svg>

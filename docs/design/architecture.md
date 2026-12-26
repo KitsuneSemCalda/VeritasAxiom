@@ -1,8 +1,8 @@
 # VeritasAxiom: architecture
 
-Status: written as a draft; every crate it describes is now implemented (release 0.1.2), and the
-sections below say where something is still only a proposal. The decisions are the original ones;
-this file was not rewritten to match the code. For what is measured, see `docs/maturity/`.
+This document preserves the original design decisions and later revisions. See the
+[changelog](../../CHANGELOG.md) for release boundaries, the [operator guide](../operator-guide.md)
+for setup and the [baseline](../maturity/baseline.md) for measurements.
 Source: Inkdrop notes `note:bsy_HP3d` (VeritasAxiom) and `note:HQpxLvAt` (Saas Dev Box).
 
 ## Goal
@@ -29,8 +29,8 @@ single registration for a library write that now sits in the same process as `de
 | `veritas-engine` | the engines, the constitution text and the library | `decide`, `route`, `infer`, `infer_explain`, `calc`, `knowledge`, `constitution_get`, `library_query`, `skill_get`, `library_write` |
 | `veritas-knowledge` | constitution (read-only) and knowledge library (writable, with attribution), alone | `constitution_get`, `library_query`, `library_write`, `skill_get` |
 
-Target clients: Claude Code, Codex, and any generic MCP client. Only stdio is implemented and only
-Claude Code has been exercised; streamable HTTP is not built.
+Target clients include Claude Code, Codex and generic MCP clients over stdio.
+See [client coverage](../maturity/enforcement-coverage.md) for the versions exercised.
 `--print-config` and `--apply` print and merge Claude Code's configuration. `--install` and
 `--uninstall` (`claude-code` or `codex`) write each agent's own files, and the subcommands `run`, `install`, `uninstall` and `doctor` (`cli.rs`) wrap them the way `ai-memory run` and `install-hooks` do, as `ai-memory install-hooks
 --apply` does for its own hooks (the behavior was studied, no code taken): Codex's hooks go in
@@ -54,6 +54,7 @@ not duplicated. The client must trust the installed hooks.
 | `veritas-proof` | independent proof checker: shares no code with the engine, checks a proof graph step by step against the rules |
 | `veritas-calc` | Pure calculations, layered: typed function library first (exact decimals, money with currency, dates and business days, aggregates, exact rationals and timebases, fixed-width integers with modular arithmetic and alignment), expression language on top later |
 | `veritas-classify` | lexical classifier: request text to skill and risk level, from `keyword/3` facts; evaluation harness |
+| `veritas-learn` | [Offline rule search](learn.md) over labeled datasets. Only the operator can adopt a candidate. |
 | `veritas-knowledge`, `veritas-engine` | the two MCP server binaries |
 
 ## Dependency rules

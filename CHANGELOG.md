@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Added
+- `veritas-learn` searches for candidate rules from labeled examples. The operator can
+  export labeled decisions, inspect reports and generate a proposal for manual review.
+  Agents can try a bounded, read-only search through `knowledge`.
+- The Codex Stop hook uses MCP to ask a person about outstanding checks.
+- The [local demo](scripts/demo.sh) explains three Git commands without running them.
+
+### Changed
+- The epistemic store now chains graph events and ledger steps together. **Back up the
+  store before upgrading.** On first open the writer seals older records automatically.
+  A truncated final line is discarded during recovery.
+- Proof reports distinguish independent checks from negations confirmed against the
+  engine's own model. The engine reads the working tree at most once per evidence check.
+
+### Fixed
+- A bare `cargo test` in a workspace member or a workspace with default members no
+  longer counts as evidence of a whole-workspace run.
+- The store can undo a partial append on Windows. Recovery also handles an incomplete
+  UTF-8 character at the end of the file.
+- The inference parser accepts the escapes emitted when displaying values.
+
 ## 0.1.5
 
 **Versioning.** The pre-1.0 policy under 0.1.1 numbers this as a patch, including the changed

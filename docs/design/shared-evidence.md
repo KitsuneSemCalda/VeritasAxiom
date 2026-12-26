@@ -59,8 +59,10 @@ A test run is evidence only while all of this holds (`evidence.rs`, `session_vie
    hook sees: a formatter, a `git pull`, a checkout, an editor. A commit that changes no file
    does not invalidate; build output (ignored files) does not either.
 
-When a tree cannot be hashed (not a git work tree, git missing, more than 20,000 files or 256 MiB)
-the record is kept on rules 1 to 3 and the answer says `"tree": "not compared"`.
+If the tree could not be hashed when the command finished (outside Git, Git missing,
+more than 20,000 files or over 256 MiB), only rules 1 to 3 apply and the answer says
+`"tree": "not compared"`. If the run *did* capture a fingerprint and the current tree
+cannot be compared, the engine sets the evidence aside.
 
 ## What the agent can and cannot do
 

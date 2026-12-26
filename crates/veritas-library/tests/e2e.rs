@@ -202,13 +202,20 @@ fn proposals_racing_for_one_name_leave_one_whole_file() {
         .into_iter()
         .map(|h| h.join().unwrap())
         .collect();
-    let wins = results.iter().filter(|r| r.is_ok()).count();
-    assert!(wins >= 1, "at least one write must succeed");
+    let winners: Vec<usize> = results
+        .iter()
+        .enumerate()
+        .filter_map(|(n, r)| r.is_ok().then_some(n))
+        .collect();
+    assert_eq!(winners.len(), 1, "exactly one proposal takes the name");
     assert!(
         results
             .iter()
             .all(|r| r.is_ok() || matches!(r, Err(LibraryError::Exists(_))))
     );
+    // The file is the winner's, entire: its frontmatter, then its body and nothing of the others.
     let text = std::fs::read_to_string(dir.path().join("pending/same.md")).unwrap();
-    assert!(text.contains("body "), "the file is whole: {text}");
+    assert!(text.starts_with("---\n"), "{text}");
+    assert!(text.ends_with(&format!("body {}", winners[0])), "{text}");
+    assert_eq!(text.matches("body ").count(), 1, "{text}");
 }

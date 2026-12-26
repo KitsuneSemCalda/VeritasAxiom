@@ -429,7 +429,7 @@ what = "a second server on the same ledger directory is not refused"
 file = "crates/veritas-engine/src/store.rs"
 old = "        lock.try_lock()\n            .map_err(|_| StoreError::InUse(dir.to_owned()))?;"
 new = "        let _ = lock.try_lock();"
-test = ["test", "-p", "veritas-engine", "--lib", "store::tests::"]
+test = ["test", "-p", "veritas-engine", "--test", "knowledge_e2e"]
 
 [[mutation]]
 id = "LR-10.1"
@@ -530,3 +530,48 @@ file = "crates/veritas-library/src/entry.rs"
 old = "        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())\n"
 new = ""
 test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "EV-2.4"
+boundary = "EV-2"
+what = "a server with no session id from the harness reads the evidence of a made-up session instead of saying nothing is shared"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "    let Some(session) = session else {\n        return unbound(\n            \"the harness gave this server no session id"
+new = "    let Some(session) = session.or(Some(\"anonymous\")) else {\n        return unbound(\n            \"the harness gave this server no session id"
+test = ["test", "-p", "veritas-engine", "--test", "shared_evidence"]
+
+[[mutation]]
+id = "EV-2.5"
+boundary = "EV-2"
+what = "a second, different session named in a call replaces the first instead of being a conflict"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "            Self::Session(_) | Self::Conflict => Self::Conflict,"
+new = "            Self::Session(_) => Self::Session(said),\n            Self::Conflict => Self::Conflict,"
+test = ["test", "-p", "veritas-engine"]
+
+[[mutation]]
+id = "EV-4.2"
+boundary = "EV-4"
+what = "an observation supports a claim that states something broader than what was observed"
+file = "crates/veritas-engine/src/knowledge.rs"
+old = "        let proposition = format!(\"observed(\\\"{check}\\\")\");\n        if store.graph.statement_of(claim) != Some(proposition.as_str()) {"
+new = "        let proposition = format!(\"observed(\\\"{check}\\\")\");\n        if false {"
+test = ["test", "-p", "veritas-engine", "--test", "shared_evidence"]
+
+[[mutation]]
+id = "PC-1.2"
+boundary = "PC-1"
+what = "a line whose hash does not match its content is accepted"
+file = "crates/veritas-engine/src/store.rs"
+old = "                    || s.hash != seal_hash(s.seq, &s.prev, &s.line)?\n"
+new = ""
+test = ["test", "-p", "veritas-engine"]
+
+[[mutation]]
+id = "PC-1.3"
+boundary = "PC-1"
+what = "a line that does not chain to the previous one is accepted"
+file = "crates/veritas-engine/src/store.rs"
+old = "                    || s.prev != self.tip\n"
+new = ""
+test = ["test", "-p", "veritas-engine"]

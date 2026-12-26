@@ -452,3 +452,50 @@ fn cost_of_a_restart_and_of_one_change_by_file_size() {
         println!("{n:>6} entities {bytes:>9} bytes: one change {change:?}, restart {restart:?}");
     }
 }
+
+/// A line is sealed with the hash of the line before it. A line cut out of another file at the
+/// same place has a hash that is right for its own history, so only the link to the previous
+/// line shows it does not belong here.
+#[test]
+fn a_line_taken_from_another_history_is_refused_at_every_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let ours = built(dir.path());
+    let other_dir = tempfile::tempdir().unwrap();
+    let theirs = {
+        let mut s = Store::open(&model(), "v1".parse().unwrap(), other_dir.path()).unwrap();
+        for (e, k) in [("p", "claim"), ("q", "claim"), ("r", "claim")] {
+            declare(&mut s, e, k);
+        }
+        s.justify(Justification {
+            id: "j9".parse().unwrap(),
+            conclusion: "r".parse().unwrap(),
+            premises: vec!["p".parse().unwrap()],
+            rule: "r".into(),
+            engine: false,
+        })
+        .unwrap();
+        s.conflict(Conflict {
+            id: "x9".parse().unwrap(),
+            a: "p".parse().unwrap(),
+            b: "q".parse().unwrap(),
+        })
+        .unwrap();
+        std::fs::read_to_string(other_dir.path().join("epistemic.jsonl")).unwrap()
+    };
+    let (mine, others): (Vec<&str>, Vec<&str>) = (ours.lines().collect(), theirs.lines().collect());
+    assert_eq!(mine.len(), others.len());
+    assert_ne!(mine, others);
+    let viewer = |dir: &Path| Store::open_read_only(&model(), "v1".parse().unwrap(), dir);
+    for i in 0..mine.len() {
+        let mut spliced = mine.clone();
+        spliced[i] = others[i];
+        put(dir.path(), &(spliced.join("\n") + "\n"));
+        assert!(reopen(dir.path()).is_err(), "line {i} from another history");
+        assert!(
+            viewer(dir.path()).is_err(),
+            "viewer, line {i} from another history"
+        );
+    }
+    put(dir.path(), &ours);
+    assert!(reopen(dir.path()).is_ok());
+}

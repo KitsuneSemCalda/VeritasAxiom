@@ -1056,3 +1056,24 @@ fn the_tree_state_reaches_a_constitution_that_declares_it() {
     assert!(model.knows("observed_tree"));
     assert!(decide_with_tree(&model).is_ok());
 }
+
+/// A decision whose proof the independent checker refuses is an error with no outcome in it, not
+/// the outcome the rules reached: the same call with an accepting checker gives that outcome.
+#[test]
+fn a_decision_whose_proof_the_checker_refuses_names_no_outcome() {
+    let constitution = reference_constitution();
+    let model = build_model(&constitution, Limits::default()).unwrap();
+    let classifier = veritas_classify::Classifier::from_model(&model).unwrap();
+    let input = || crate::decide::DecideInput {
+        actions: ["deploy".to_owned()].into(),
+        ..Default::default()
+    };
+    let refuse = |_: &Model, _: &veritas_infer::ProofGraph| Err("no".to_owned());
+    let refused = crate::decide::decide_checked(&model, &classifier, input(), refuse);
+    let Err(crate::decide::DecideError::Internal(why)) = refused else {
+        panic!("a refused proof still gave {refused:?}");
+    };
+    assert!(why.contains("proof rejected: no"), "{why}");
+    let plain = crate::decide::decide(&model, &classifier, input()).unwrap();
+    assert_ne!(plain["decision"], Json::Null);
+}

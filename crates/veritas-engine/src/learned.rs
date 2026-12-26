@@ -334,8 +334,15 @@ pub fn promote(model: &Model, state: &Path, id: &str) -> Result<Proposal, String
     if clauses.is_empty() {
         return Err("the report learned no clause; there is nothing to propose".to_owned());
     }
+    // The last field of the `search` line: true when a limit stopped the search. An unreadable
+    // line counts as exhausted, so the proposal never claims a completeness the report lacks.
+    let exhausted = canonical
+        .lines()
+        .find(|l| l.starts_with("search\t"))
+        .and_then(|l| l.split('\t').nth(4))
+        .is_none_or(|v| v != "false");
     let file = format!("LEARNED_{}.md", &id[..12]);
-    let markdown = render(id, &clauses);
+    let markdown = render(id, &clauses, exhausted);
     let out = state.join(PROPOSALS);
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let written = Proposal {
@@ -355,7 +362,7 @@ fn write_atomic(target: &Path, text: &str) -> Result<(), String> {
 
 /// The markdown. The fence is longer than any run of backticks in a clause, so a string constant
 /// cannot close the block early and put text outside it.
-fn render(id: &str, clauses: &[String]) -> String {
+fn render(id: &str, clauses: &[String], exhausted: bool) -> String {
     let longest = clauses
         .iter()
         .map(|c| c.split(|ch| ch != '`').map(str::len).max().unwrap_or(0))
@@ -372,6 +379,11 @@ fn render(id: &str, clauses: &[String]) -> String {
     }
     out.push_str(&fence);
     out.push('\n');
+    if exhausted {
+        out.push_str(
+            "\nThe search ran out of budget: some candidate rules were never judged, so a rule that\nmight be better, or that would make one of these redundant, may be missing.\n",
+        );
+    }
     out
 }
 

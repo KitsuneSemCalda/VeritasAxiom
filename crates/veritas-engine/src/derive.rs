@@ -309,12 +309,17 @@ pub(crate) fn derive(
         let Some(proof) = base.explain(&ground).map_err(|e| e.to_string())? else {
             continue;
         };
-        if let Err(why) = check(&base, &proof) {
-            refused.push(
-                json!({"fact": ground, "why": format!("the checker refused the proof: {why}")}),
-            );
-            continue;
-        }
+        let report = match check(&base, &proof) {
+            Ok(report) => report,
+            Err(why) => {
+                refused.push(
+                    json!({"fact": ground, "why": format!("the checker refused the proof: {why}")}),
+                );
+                continue;
+            }
+        };
+        // Absences the checker cannot see, confirmed only against the model that made the proof.
+        let negations_assumed = report["negations_confirmed_against_model"].clone();
         let (premises, rules) = used(&base, &proof);
         if premises.is_empty() {
             kept.push(json!({"fact": ground, "premises": [], "kept": false,
@@ -414,6 +419,7 @@ pub(crate) fn derive(
             // bound: this list is what was found, not every way to the fact.
             "alternatives_exhaustive": false, "alternatives_search_cut": search_cut,
             "rules": rules, "proof_checked": true,
+            "negations_assumed": negations_assumed,
         }));
     }
     Ok(json!({
@@ -425,4 +431,43 @@ pub(crate) fn derive(
         "persisted": store.is_persisted(),
         "constitution": version.short(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use veritas_infer::{Limits, Program};
+
+    use super::*;
+
+    fn model() -> Model {
+        Program::parse("input(seen, 1). fact(a). fact(b). reached(X) :- fact(X).")
+            .unwrap()
+            .solve(Limits::default())
+            .unwrap()
+    }
+
+    /// A conclusion whose proof the independent checker refuses is listed as refused and nothing
+    /// is derived or kept from it, however the model derived it.
+    #[test]
+    fn a_proof_the_checker_refuses_authorizes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model();
+        let mut store = Store::open(&model, "v1".parse().unwrap(), dir.path()).unwrap();
+        let refuse = |_: &Model, _: &ProofGraph| Err("test checker says no".to_owned());
+        let out = derive(&model, &mut store, "reached(X)", refuse).unwrap();
+        assert_eq!(out["derived"], json!([]), "{out}");
+        assert_eq!(out["refused"].as_array().unwrap().len(), 2, "{out}");
+        assert!(
+            out["refused"][0]["why"]
+                .as_str()
+                .unwrap()
+                .contains("test checker says no")
+        );
+        // With a checker that accepts, the same query is derived: the refusal came from the checker.
+        let accept =
+            |_: &Model, _: &ProofGraph| Ok(json!({"negations_confirmed_against_model": []}));
+        let out = derive(&model, &mut store, "reached(X)", accept).unwrap();
+        assert_eq!(out["derived"].as_array().unwrap().len(), 2, "{out}");
+        assert_eq!(out["refused"], json!([]));
+    }
 }

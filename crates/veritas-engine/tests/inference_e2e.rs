@@ -514,6 +514,29 @@ fn a_conclusion_that_rested_on_an_absence_is_lost_when_the_absent_thing_appears(
     );
 }
 
+/// The checker cannot see whether a negated premise is really absent: the engine confirms it
+/// against the model that produced the proof. A kept conclusion says which absences it rests on,
+/// so nobody reads `proof_checked` as independent evidence that those things do not hold.
+#[test]
+fn a_kept_conclusion_lists_the_absences_only_its_own_model_confirmed() {
+    let site = site_with_negation();
+    let mut server = site.server();
+    premise(&mut server, "p-cand", "neg_item(a)");
+    let negated = derive(&mut server, "neg_clear(X)");
+    assert_eq!(
+        negated["derived"][0]["negations_assumed"],
+        json!(["neg_blocked(a)"])
+    );
+    assert_eq!(negated["derived"][0]["proof_checked"], true);
+
+    // A conclusion whose proof has no negated premise assumes nothing.
+    chain(&mut server);
+    let positive = derive(&mut server, "affected(X)");
+    for kept in positive["derived"].as_array().unwrap() {
+        assert_eq!(kept["negations_assumed"], json!([]), "{kept}");
+    }
+}
+
 fn support_of(server: &mut Server, entity: &str) -> String {
     call(server, json!({"op": "state", "entity": entity}))["support"]
         .as_str()

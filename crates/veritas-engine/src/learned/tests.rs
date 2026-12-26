@@ -326,7 +326,7 @@ fn a_report_with_no_clause_proposes_nothing() {
 #[test]
 fn a_clause_cannot_close_the_fence_and_put_text_outside_the_block() {
     let clauses = vec!["p(X) :- q(X, \"```\\n# injected\").".to_owned()];
-    let text = render(&"a".repeat(64), &clauses);
+    let text = render(&"a".repeat(64), &clauses, false);
     let fence = text.lines().last().unwrap();
     assert!(fence.len() > 3 && fence.chars().all(|c| c == '`'), "{text}");
     // Every line that is only backticks is the opening or the closing fence, nothing else.

@@ -59,6 +59,13 @@ fn only_a_command_with_no_narrowing_words_runs_the_whole_suite() {
         vec!["some_test_name"],
         vec!["--", "--ignored"],
         vec!["tests/test_one.py"],
+        // A toolchain other than the pinned one, and a narrowed feature set, are not the suite the
+        // constitution asks to see pass.
+        vec!["+nightly", "--workspace"],
+        vec!["+1.95.0", "--workspace"],
+        vec!["--workspace", "--features", "x"],
+        vec!["--workspace", "--no-default-features"],
+        vec!["--workspace", "--target", "x86_64-pc-windows-gnu"],
     ] {
         assert!(!runs_whole_suite(&narrowed), "{narrowed:?}");
     }

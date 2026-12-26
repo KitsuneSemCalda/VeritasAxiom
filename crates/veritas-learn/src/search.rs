@@ -206,6 +206,12 @@ fn prune(
     let whole = evaluate(train, &texts(hypothesis), limits.solve)?;
     let mut at = 0;
     while at < hypothesis.len() && hypothesis.len() > 1 {
+        if stats.evaluated >= limits.max_evaluations {
+            // Pruning only removes a redundant clause: stopping leaves a correct hypothesis that
+            // may be longer than needed, and the report says the search was cut short.
+            stats.exhausted = true;
+            break;
+        }
         let mut rest = texts(hypothesis);
         rest.remove(at);
         stats.evaluated += 1;

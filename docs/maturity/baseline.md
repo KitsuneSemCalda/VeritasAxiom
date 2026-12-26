@@ -18,8 +18,8 @@ instead of rewritten:
   chains) have been run.
 - Join planning in `veritas-infer` and connected clause ordering in the learner are in (see
   *Join order*); coverage uses `Model::holds`.
-- The 21 surviving `veritas-infer` mutants, the Codex exit status and the unmeasured crates in
-  "Open" were not rechecked in this pass.
+- The Codex exit status and the unmeasured crates in "Open" were not rechecked in this pass. The
+  surviving `veritas-infer` mutants were rerun on 2026-12-25 (see *Test quality*).
 
 ## Baseline of the ten crates (2026-12-24, revision `a48a6ec3d`)
 
@@ -101,12 +101,52 @@ library crate added 4661 lines. Mutation testing asks whether they detect a chan
 - `veritas-proof` (the independent checker): 52 mutants, 47 caught, 3 unviable, **2 survived**
   (constant and wildcard matching in `unify`). Two tests were added; a rerun of the 7 `unify`
   mutants gives 7 caught.
+  Full rerun on 2026-12-25 (working tree on `f61affca5`, cargo-mutants 27.1.0, 52 of 52 tested, exit 0):
+  48 caught, 4 unviable, **0 survived**, 0 timeouts. It says nothing about graphs the checker is never
+  given (see the open item on omitted negative dependencies in `todo.md`).
 - `veritas-infer`: 222 mutants, 156 caught, **21 survived**, 21 unviable, 24 timed out (11 minutes).
   8 survivors are in `Program::join`, the memory bound added in `04d1aecd7` (the `max_steps / 8`
   comparison and the `&&` and `!` around it); 13 are elsewhere in `lib.rs` (lines 904, 951) and in
   `parse.rs` (lines 25, 75-85). The engine's tests therefore leave real behavior of the engine and
   its parser unchecked. A timeout is counted by the tool as a detection, not as proof of one.
 - Other crates: not run.
+
+### Rerun of the `veritas-infer` mutants (2026-12-25, `f61affca5` plus working-tree tests, Rust 1.95.0)
+
+`scripts/mutants.sh -p veritas-infer` (cargo-mutants 27.1.0, 2 jobs, 60 s timeout, 4 GB cap). The
+crate now has 277 mutants (222 in the first run). The first run stopped after 219 of them without
+an error in its log, so the 58 untested ones, all in `parse.rs`, were run again with `--file`.
+Results are by file; nothing was rerun on `lib.rs` after the new tests below.
+
+| File | Mutants | Caught | Missed | Timeout | Unviable |
+|---|---|---|---|---|---|
+| `lib.rs` (first run, before the new tests) | 150 | 120 | 6 | 4 | 20 |
+| `parse.rs` (second run, with all new tests but `every_anonymous_variable_is_distinct`) | 127 | 109 | 1 | 8 | 8 |
+
+`parse.rs` also has one mutant (`59:32`, `+` to `-`) that the tool labels `Failure` although its
+test run failed (exit 101, 22 tests): counted as detected, the label is unexplained.
+
+Disposition of the 7 survivors:
+
+| Mutant | Disposition |
+|---|---|
+| `lib.rs:224` `\|\|` to `&&` in `usable` | Real: a literal without arguments was planned as unusable. Killed by `a_literal_without_arguments_is_joined_as_soon_as_it_can_be_looked_up` (seen to fail with the mutation by hand). |
+| `lib.rs:1143` guard in `render_rule` | Real: `_` printed as its internal name. Killed by `a_rule_with_an_anonymous_variable_renders_it_as_an_underscore` (seen to fail by hand). |
+| `parse.rs:208` `+=` to `*=` in `Parser::term` | **Real defect class**: every `_` would get the same name, so `q(_, _)` would require equal arguments. Killed by `every_anonymous_variable_is_distinct` (seen to fail by hand). |
+| `lib.rs:668` `!=` to `==` in `Program::join` | Judged equivalent, not proven: the first literal never moves, so the mutant only makes `reordered` always true. On an unreordered plan that picks the least premises instead of the first found, and both are the same because the tables are sorted. `plan.rs` compares planned and written proofs and did not distinguish them. |
+| `lib.rs:782` `<` to `<=` in `Program::join` | Judged equivalent, not proven: equal premises give the same binding, so the same rule and absences. |
+| `lib.rs:1096` `>` to `>=` and `==` in `stratify` | Equivalent in verdict (the same programs are accepted and refused). Only the predicate the error names changes: `p` against `q` for `p :- not q. q :- not p.`, both on the cycle. Not pinned, since the choice is incidental. |
+
+The earlier survivors in `parse.rs` (lines 59, 97, 98) are caught by `a_colon_without_a_dash_is_a_syntax_error`
+and `a_newline_inside_a_string_counts_as_a_line`. Of the eight `Program::join` survivors of the
+2026-12-22 run, six are caught by assertions (`the_partial_binding_bound_is_exact_at_its_edge` and the
+step edge tests), one times out (`709`, the step counter) and the last two are the equivalents above;
+the old line numbers moved, so this mapping is by function and mutation, not by line.
+
+Timeouts (4 in `lib.rs`, 8 in `parse.rs`) are mutants that loop (`i += 1` to `i *= 1` in the lexer,
+the step counter in `join`, the fixpoint test in `stratify`). The tool counts a timeout as a
+detection; that does not show that an assertion failed, so they are kept apart here. Workspace
+after these tests (`cargo test --workspace --no-fail-fast`, 1.95.0): 1,092 passed, 0 failed, 1 ignored.
 
 ## Inference performance (`cargo run --release -p veritas-infer --example bench`)
 
@@ -373,7 +413,7 @@ deterministic test `looking_up_by_first_argument_gives_the_answers_a_full_scan_g
 3. Codex compatibility (coverage by version: `enforcement-coverage.md`): payloads were captured on 0.175.0; test exit status remains unavailable
    to `PostToolUse`, and the approval adapter still needs coverage beyond the measured client and
    platform. See `codex-check.md`.
-4. The 21 surviving mutants in `veritas-infer` (the join bound and the parser).
+4. ~~The 21 surviving mutants in `veritas-infer`~~ rerun on 2026-12-25: 3 real ones killed, 4 judged equivalent (see *Test quality*).
 5. Mutation runs for `veritas-calc`, `veritas-classify`, `veritas-library`, `veritas-engine`.
 
 ## Epistemic file cost (2026-12-24, 7552c6d82+)

@@ -643,7 +643,8 @@ impl EngineServer {
         description = "Query the rules of the verified constitution. `query` is one atom such as \
         `risk(X)`; returns every binding of its variables as {variable: value}, with symbols \
         bare and strings quoted. At most 200 answers; `truncated` says whether more existed. \
-        Deterministic: the same query always returns the same answers."
+        Deterministic: the same query always returns the same answers. An unknown predicate or a \
+        wrong arity is an error, not an empty answer."
     )]
     async fn infer(
         &self,
@@ -652,6 +653,8 @@ impl EngineServer {
         // Anonymous variables are not part of an answer, and tuples that differ only in them
         // would otherwise repeat the same answer and inflate `count`.
         let model = model_for(&self.model, &args.facts)?;
+        // An unknown name or a wrong arity is a refusal: an empty answer would read as "false".
+        model.check_atom(&args.query).map_err(|e| bad_input(&e))?;
         let all: Vec<std::collections::BTreeMap<String, veritas_infer::Value>> = model
             .query(&args.query)
             .map_err(|e| bad_input(&e))?
@@ -695,13 +698,14 @@ impl EngineServer {
         ),
         description = "Explain why a ground fact such as `risk(critical)` holds: the rule that \
         derived it and the proofs of its premises. Returns `holds: false` when it does not follow \
-        from the constitution."
+        from the constitution; an unknown predicate or a wrong arity is an error, not `false`."
     )]
     async fn infer_explain(
         &self,
         Parameters(args): Parameters<ExplainArgs>,
     ) -> Result<CallToolResult, McpError> {
         let model = model_for(&self.model, &args.facts)?;
+        model.check_atom(&args.fact).map_err(|e| bad_input(&e))?;
         match model.explain(&args.fact).map_err(|e| bad_input(&e))? {
             Some(graph) => {
                 // A proof the independent checker refuses is never returned.

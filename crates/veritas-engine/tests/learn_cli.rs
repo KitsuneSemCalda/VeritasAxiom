@@ -327,3 +327,43 @@ fn decisions_are_listed_labeled_exported_and_learned_from_with_the_real_binary()
     );
     assert_eq!(before, after);
 }
+
+/// Learn with the grandparent data and a cap on evaluations, promote the report, and return the
+/// proposal text and whether the report said the search was exhausted.
+fn proposal_after_learning_with(max_evaluations: u64) -> (String, bool) {
+    let rig = Rig::new();
+    let mut b = bias("grandparent", 2);
+    b["max_evaluations"] = json!(max_evaluations);
+    let (data, b) = (rig.file("data.json", &dataset()), rig.file("bias.json", &b));
+    let out = rig.run(&[
+        "--learn",
+        data.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["clauses"].as_array().unwrap().len(), 1, "{report}");
+    let id = report["id"].as_str().unwrap().to_owned();
+    let out = rig.run(&["--promote-learned", &id]);
+    assert!(out.status.success());
+    let text =
+        std::fs::read_to_string(rig.state().join("proposals").join(format!("{id}.md"))).unwrap();
+    (text, report["exhausted"] == true)
+}
+
+#[test]
+fn a_proposal_from_a_search_that_ran_out_of_budget_says_so() {
+    let (text, exhausted) = proposal_after_learning_with(18);
+    assert!(exhausted, "the cap was meant to stop the search");
+    assert!(
+        text.contains("ran out of budget"),
+        "the reader of the proposal is not told some candidates were never judged:\n{text}"
+    );
+}
+
+#[test]
+fn a_proposal_from_a_complete_search_does_not_claim_it_ran_out() {
+    let (text, exhausted) = proposal_after_learning_with(2_000);
+    assert!(!exhausted);
+    assert!(!text.contains("ran out of budget"), "{text}");
+}

@@ -1060,3 +1060,153 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn the_evaluation_cap_holds_at_every_value_including_the_pruning_stage() {
+    for cap in 0..60 {
+        let limits = SearchLimits {
+            max_evaluations: cap,
+            ..SearchLimits::default()
+        };
+        let Ok(report) = learn(&chain_ancestors(8), &ancestor_bias(), &limits) else {
+            continue;
+        };
+        // The search and the pruning stop at the cap; the final rescoring (one solve per kept
+        // clause) is counted and not cut.
+        let allowed = cap + report.hypothesis.len();
+        assert!(
+            report.search.evaluated <= allowed,
+            "cap {cap}: {} solves were counted, {allowed} allowed",
+            report.search.evaluated
+        );
+    }
+}
+
+/// Without recursion `max_false_positives` is a limit per clause (see `Bias`), so two clauses that
+/// are each within it may together exceed it. The report must then show the real total.
+#[test]
+fn without_recursion_the_false_positive_limit_is_per_clause_and_the_report_shows_the_total() {
+    // `t(X) :- u(X)` derives one negative (n1), `t(X) :- v(X)` another (n2).
+    let data = Dataset::new(
+        ["u(a)", "u(n1)", "v(b)", "v(n2)"].map(fact).to_vec(),
+        vec![example("p1", "t(a)"), example("p2", "t(b)")],
+        vec![example("n1", "t(n1)"), example("n2", "t(n2)")],
+    )
+    .unwrap();
+    let mut bias = no_holdout(Bias::new(("t", 1), &[("u", 1), ("v", 1)]));
+    bias.min_support = 1;
+    bias.max_false_positives = 1;
+    let report = learn(&data, &bias, &SearchLimits::default()).unwrap();
+    assert_eq!(report.hypothesis.len(), 2, "{report:#?}");
+    assert!(report.hypothesis.iter().all(|l| l.negatives <= 1));
+    assert_eq!(
+        report.train.false_positives, 2,
+        "the total is measured, not assumed"
+    );
+    assert_eq!(report.train.true_positives, 2);
+    // Turning recursion on does not recheck the plain clauses against the total either: only a
+    // recursive clause is held to it, and this data gives recursion nothing to add.
+    bias.recursion = true;
+    let report = learn(&data, &bias, &SearchLimits::default()).unwrap();
+    assert_eq!(report.hypothesis.len(), 2, "{report:#?}");
+    assert!(report.hypothesis.iter().all(|l| !l.recursive));
+    assert_eq!(report.train.false_positives, 2);
+}
+
+#[test]
+fn zero_budgets_end_in_a_typed_answer_never_a_panic_or_a_rule() {
+    let data = family_dataset(&[]);
+    for limits in [
+        SearchLimits {
+            max_candidates: 0,
+            ..SearchLimits::default()
+        },
+        SearchLimits {
+            max_evaluations: 0,
+            ..SearchLimits::default()
+        },
+        SearchLimits {
+            solve: Limits { max_steps: 0 },
+            ..SearchLimits::default()
+        },
+    ] {
+        match learn(&data, &grandparent_bias(), &limits) {
+            Ok(report) => {
+                assert!(report.hypothesis.is_empty(), "{limits:?}: {report:#?}");
+                assert!(report.search.exhausted, "{limits:?}: not marked exhausted");
+            }
+            Err(LearnError::Infer(_) | LearnError::TooLarge { .. }) => {}
+            Err(other) => panic!("{limits:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_atom_nobody_labeled_is_unknown_and_never_counts_against_a_rule() {
+    // `t(X) :- u(X)` also derives t(c) and t(d), which no example mentions: they are unknown, not
+    // negatives, so the rule has no false positive and is kept at a limit of zero.
+    let data = Dataset::new(
+        ["u(a)", "u(b)", "u(c)", "u(d)"].map(fact).to_vec(),
+        vec![example("p1", "t(a)"), example("p2", "t(b)")],
+        vec![example("n1", "t(z)")],
+    )
+    .unwrap();
+    let mut bias = no_holdout(Bias::new(("t", 1), &[("u", 1)]));
+    bias.min_support = 1;
+    let report = learn(&data, &bias, &SearchLimits::default()).unwrap();
+    assert_eq!(report.hypothesis.len(), 1, "{report:#?}");
+    assert_eq!(report.train.false_positives, 0, "{report:#?}");
+    assert_eq!(report.train.true_positives, 2);
+    assert_eq!(report.train.true_negatives, 1);
+}
+
+#[test]
+fn the_report_does_not_depend_on_the_order_the_dataset_was_given_in() {
+    // Twelve labeled examples so that the holdout is not empty, and recursion on so that the
+    // second stage runs too.
+    let parents: Vec<(String, String)> = (0..8)
+        .map(|i| (format!("n{i}"), format!("n{}", i + 1)))
+        .collect();
+    let background = |reverse: bool| {
+        let mut list: Vec<Fact> = parents
+            .iter()
+            .map(|(a, b)| fact(&format!("parent({a}, {b})")))
+            .collect();
+        if reverse {
+            list.reverse();
+        }
+        list
+    };
+    let labeled = |reverse: bool| {
+        let mut positives: Vec<Example> = (0..6)
+            .map(|i| example(&format!("p{i}"), &format!("ancestor(n{i}, n{})", i + 2)))
+            .collect();
+        let mut negatives: Vec<Example> = (0..6)
+            .map(|i| example(&format!("q{i}"), &format!("ancestor(n{}, n{i})", i + 3)))
+            .collect();
+        if reverse {
+            positives.reverse();
+            negatives.reverse();
+        }
+        (positives, negatives)
+    };
+    let (p1, n1) = labeled(false);
+    let (p2, n2) = labeled(true);
+    let one = Dataset::new(background(false), p1, n1).unwrap();
+    let other = Dataset::new(background(true), p2, n2).unwrap();
+    let mut bias = Bias::new(("ancestor", 2), &[("parent", 2)]);
+    bias.recursion = true;
+    bias.holdout_one_in = 3;
+    let a = learn(&one, &bias, &SearchLimits::default()).unwrap();
+    let b = learn(&other, &bias, &SearchLimits::default()).unwrap();
+    assert_eq!(a.canonical(), b.canonical());
+    assert_eq!(a.id(), b.id());
+    assert!(
+        a.holdout.true_positives
+            + a.holdout.false_positives
+            + a.holdout.true_negatives
+            + a.holdout.false_negatives
+            > 0,
+        "the holdout was empty: {a:#?}"
+    );
+}

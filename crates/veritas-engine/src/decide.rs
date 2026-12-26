@@ -94,6 +94,17 @@ pub fn decide(
     classifier: &Classifier,
     input: DecideInput<'_>,
 ) -> Result<Json, DecideError> {
+    decide_checked(model, classifier, input, check_proof)
+}
+
+/// [`decide`] with the proof checker as a parameter, so a test can make it refuse. Nothing but
+/// [`decide`] and tests calls it.
+pub(crate) fn decide_checked(
+    model: &Model,
+    classifier: &Classifier,
+    input: DecideInput<'_>,
+    check: impl Fn(&Model, &veritas_infer::ProofGraph) -> Result<Json, String>,
+) -> Result<Json, DecideError> {
     if input.text.is_none() && input.actions.is_empty() {
         return Err(invalid("give `text`, `actions` or both"));
     }
@@ -230,8 +241,7 @@ pub fn decide(
         .explain(&format!("overall({decision})"))
         .map_err(|e| internal(e.to_string()))?
         .ok_or_else(|| internal(format!("no proof for overall({decision})")))?;
-    let verified =
-        check_proof(&model, &graph).map_err(|e| internal(format!("proof rejected: {e}")))?;
+    let verified = check(&model, &graph).map_err(|e| internal(format!("proof rejected: {e}")))?;
 
     let per_action: Vec<Json> = actions
         .iter()

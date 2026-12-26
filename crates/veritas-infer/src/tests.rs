@@ -317,6 +317,58 @@ fn a_tiny_budget_stops_evaluation_instead_of_running_on() {
     assert_eq!(model.query("path(n0, X)").unwrap().len(), 40);
 }
 
+/// A lone colon is not `:-`. Reading it as one would also swallow the character after it.
+#[test]
+fn a_colon_without_a_dash_is_a_syntax_error() {
+    for source in [
+        "a(1). b(X) : a(X).",
+        "a(1). b(X) :a(X).",
+        "a(1). b(X) : - a(X).",
+    ] {
+        match Program::parse(source) {
+            Err(InferError::Syntax { line: 1, .. }) => {}
+            other => panic!("{source:?}: {other:?}"),
+        }
+    }
+}
+
+/// A string may contain a newline, and the lines after it are numbered from there on.
+#[test]
+fn a_newline_inside_a_string_counts_as_a_line() {
+    for (source, line) in [
+        ("p(\"a\nb\").\nq(b", 3),
+        ("p(\"a\n\n\nb\").\nq(b", 5),
+        ("p(\"ab\").\nq(b", 2),
+    ] {
+        match Program::parse(source) {
+            Err(InferError::Syntax { line: got, .. }) => assert_eq!(got, line, "{source:?}"),
+            other => panic!("{source:?}: {other:?}"),
+        }
+    }
+}
+
+/// Each `_` is a variable of its own: `q(_, _)` does not ask for two equal arguments.
+#[test]
+fn every_anonymous_variable_is_distinct() {
+    let model =
+        model("q(1, 2). r(3). s(1, 2, 3). a :- q(_, _). b :- q(_, _), r(_). c :- s(_, _, _).");
+    for fact in ["a", "b", "c"] {
+        assert!(model.holds(fact).unwrap(), "{fact}");
+    }
+    // `q(X, X)` still means equal arguments, so the two cases differ.
+    let equal = self::model("q(1, 2). a :- q(X, X).");
+    assert!(!equal.holds("a").unwrap());
+}
+
+/// A variable written `_` has an internal name; the text of a rule shows the `_` that was written.
+#[test]
+fn a_rule_with_an_anonymous_variable_renders_it_as_an_underscore() {
+    let model = model("q(1, 2). p(X) :- q(X, _).");
+    let text = model.rule_text(1).unwrap();
+    assert_eq!(text, "p(X) :- q(X, _).");
+    assert!(!text.contains("_#"), "{text}");
+}
+
 #[test]
 fn syntax_errors_name_the_line() {
     for (source, line) in [
@@ -502,4 +554,27 @@ fn a_small_budget_still_lets_a_small_join_finish() {
     let program = Program::parse(&source).unwrap();
     let model = program.solve(Limits { max_steps: 2_000 }).unwrap();
     assert_eq!(model.query("r(X, Y)").unwrap().len(), 400);
+}
+
+#[test]
+fn check_atom_tells_an_unknown_name_and_a_wrong_arity_from_an_empty_answer() {
+    let m = model("p(a). q(X) :- p(X).");
+    assert!(m.query("p(zzz)").unwrap().is_empty());
+    assert_eq!(m.check_atom("p(zzz)"), Ok(()));
+    assert_eq!(m.check_atom("q(X)"), Ok(()));
+    for (atom, word) in [("nope(X)", "unknown"), ("p(X, Y)", "takes 1")] {
+        let result = m.check_atom(atom);
+        let Err(InferError::Input { message }) = result else {
+            panic!("{atom}: {result:?}");
+        };
+        assert!(message.contains(word), "{atom}: {message}");
+    }
+    assert!(matches!(
+        m.check_atom("p(a) q"),
+        Err(InferError::Syntax { .. })
+    ));
+    assert!(matches!(
+        m.check_atom("q()"),
+        Err(InferError::Syntax { .. })
+    ));
 }

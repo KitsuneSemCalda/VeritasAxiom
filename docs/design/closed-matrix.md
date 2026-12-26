@@ -165,6 +165,47 @@ increments 4 to 6. `basis` and `kind` are declared and typed but no rule restric
 kind may take; that needs the transition record of increment 4, where there is something to check
 it against.
 
+Starting states (added 2026-12-25): `initial_state/2` was read but never validated, so a constitution
+that omitted the start of an axis, or gave two, loaded: with none, `Ledger::state` answered nothing for
+an unstepped entity (several callers read that as an empty string), and with two it took the last in
+sort order. `matrix.rs` `initial_states` now refuses both, and a start outside the axis domain, at load
+and in `--check` (`tests/initial_state.rs`). The check runs only when the constitution declares an
+epistemic part (a `*_step` or an `initial_state`), so the small fixtures of `matrix/tests.rs` are
+unaffected. It is in the engine because the constitution is the operator's to change; the equivalent
+`key1`/`total` declarations in `EPISTEMIC.md` would be a policy edit and are left to the operator.
+
+Deletion survey (2026-12-25, `f61affca5` plus the changes of that day). Each of the 858 fact and
+rule lines in the `veritas` blocks of `constitution/` was removed alone from a copy and the copy was
+put through the startup check (`build_model`, `validate`, `check_cells`). Before the two checks
+above, 732 loaded; after them 731 do (the `missing_check` rule of `VERIFICATION.md` is now refused,
+the `initial_state` lines already were). The check is structural: it cannot tell a vocabulary
+entry from a restriction. The 731 are mostly data (`keyword` 337, `command_class` 149, `flag_class`
+27, `tool_class` 27, secret names and extensions 15). The rest are rules and declarations whose
+removal weakens or disables a policy, and which only the operator's manifest stops, since the
+tests that pin them run against the repository's constitution and not against the operator's copy.
+Examples that load: `step_needs_trusted_origin(verification, supported, verified)`,
+`absolute_block(modify_constitution)`, `owner_approval_required(release)`,
+`check_stage(push, tests_passed, before_execution)`, `required_check(edit_source, tests_passed)`,
+and single steps of `verification_step`, `standing_step` and `freshness_step` (which leave later
+states unreachable). Sixteen of them were then removed one at a time from a copy of the whole
+repository and the full suite was run on each (`cargo test --workspace --no-fail-fast`, the copy
+passing unmodified first): every one broke at least one test. Failed tests per line:
+`step_needs_trusted_origin(verification, supported, verified)` 10, `step_needs_evidence(verification,
+unverified, supported)` 1, `verification_step(unknown, unverified)` 55, `standing_step(open, refuted)`
+4, `premise_admissible(supported)` 17, `owner_approval_required(release)` 2, the `ask_owner` candidate
+rule 6, the `deny` candidate rule 10, `absolute_block(modify_constitution)` 7, `action_alias(commit,
+edit_source)` 4, the `outranked_outcome` rule 28, `required_check(edit_source, tests_passed)` 11,
+`check_stage(push, tests_passed, before_execution)` 26, `completion_blocked` 2, the `deny` case of
+`completion_open` 1, `action_risk(read_files, low)` 19. The thinnest are one test each
+(`a_step_that_rests_on_evidence_names_it`, `no_claim_unlocks_an_action_that_needs_a_person`). This is
+a sample of 16 out of 731 lines, chosen as the policy ones, not a measurement of the rest; the
+tests run against the repository's constitution, so they say nothing about an operator's own copy.
+Not a defect of
+the validator: a deletion that is valid Datalog and keeps every declared constraint is a policy
+edit, and policy is the operator's. What a startup check can add is cheap invariants that hold
+for any constitution, as the two above do; reachability of every epistemic state from its starting
+state is one more, not built because an unreachable state fails closed.
+
 ## Increment 4: transitions and evidence integrity
 
 **Evidence by origin.** Three predicates now say where support came from: `has_evidence` (the

@@ -832,6 +832,31 @@ impl Model {
         self.program.knows(pred)
     }
 
+    /// Whether `atom` names a predicate the program has, with the number of arguments the program
+    /// uses for it. [`Model::query`] and [`Model::explain`] answer an unknown name or a wrong
+    /// arity with no result, the same as a real empty answer; call this first where that
+    /// difference matters.
+    ///
+    /// # Errors
+    /// [`InferError::Syntax`] when `atom` is not a single atom; [`InferError::Input`] for an
+    /// unknown predicate or a different arity.
+    pub fn check_atom(&self, atom: &str) -> Result<(), InferError> {
+        let atom = parse_query_atom(atom)?;
+        match self.program.arity.get(&atom.pred) {
+            None => Err(InferError::Input {
+                message: format!("unknown predicate `{}`", atom.pred),
+            }),
+            Some(&n) if n != atom.args.len() => Err(InferError::Input {
+                message: format!(
+                    "predicate `{}` takes {n} arguments, the atom has {}",
+                    atom.pred,
+                    atom.args.len()
+                ),
+            }),
+            Some(_) => Ok(()),
+        }
+    }
+
     /// Whether the ground atom `fact`, such as `ancestor(alice, carol)`, is in the model.
     ///
     /// The answer of [`Model::query`] for a ground atom, found by looking the tuple up instead of

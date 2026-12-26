@@ -47,6 +47,28 @@ fn a_body_that_joins_unrelated_literals_first_does_not_build_their_product() {
     );
 }
 
+/// `z` has no arguments and nothing derives it. A literal with no variables can be looked up, so the
+/// planner joins it right after the first literal and the empty table ends every binding there. If
+/// it were treated as unusable, the planner would join `c` and `b` first and build their bindings.
+#[test]
+fn a_literal_without_arguments_is_joined_as_soon_as_it_can_be_looked_up() {
+    let mut source = String::from("z :- gone.\n");
+    for i in 0..300 {
+        source.push_str(&format!("a({i}). b({i}). c({i}, {i}).\n"));
+    }
+    source.push_str("r(X, Y) :- a(X), b(Y), z, c(X, Y).\n");
+    let program = Program::parse(&source).unwrap();
+    let planned = program
+        .solve(limits(500))
+        .expect("the empty literal ends each binding at once");
+    assert!(planned.query("r(X, Y)").unwrap().is_empty());
+    // Written order joins b(Y) with every a(X) before it reaches z.
+    assert!(matches!(
+        program.solve_unplanned(limits(500), &[]),
+        Err(InferError::BudgetExceeded { .. })
+    ));
+}
+
 #[test]
 fn premises_are_reported_in_the_order_the_rule_is_written() {
     let program = Program::parse("a(1). b(2). c(1, 2). r(X, Y) :- a(X), b(Y), c(X, Y).").unwrap();

@@ -530,7 +530,9 @@ fn infer_over_the_protocol_agrees_with_the_model_on_every_query() {
     runner(300)
         .run(&query, |query| {
             let outcome = server.borrow_mut().tool("infer", json!({"query": query}));
-            match model.query(&query) {
+            // The server refuses what does not parse and what names no known predicate or arity.
+            let known = model.check_atom(&query).and_then(|()| model.query(&query));
+            match known {
                 Err(_) => prop_assert!(
                     matches!(outcome, Outcome::Rpc(_)),
                     "{query:?} -> {outcome:?}"
@@ -1257,4 +1259,26 @@ fn one_server_serves_the_constitution_text_and_the_quarantined_library() {
         &[fx.args(), vec!["--author".into(), "x".into()]].concat(),
     );
     assert_eq!(exit, Some(2), "{err}");
+}
+
+#[test]
+fn a_query_about_a_name_or_arity_the_rules_do_not_have_is_an_error_not_false() {
+    let fx = Fixture::new(&[("P.md", "```veritas\np(a).\nq(X) :- p(X).\n```\n")]);
+    let mut server = Server::start(EXE, &fx.args());
+    // A known predicate with no matching fact is a real, empty answer.
+    let empty = server.tool("infer", json!({"query": "p(zzz)"}));
+    assert_eq!(empty.json()["holds"], false, "{empty:?}");
+    for (tool, key, text) in [
+        ("infer", "query", "no_such(X)"),
+        ("infer", "query", "p(X, Y)"),
+        ("infer_explain", "fact", "no_such(a)"),
+        ("infer_explain", "fact", "q(a, b)"),
+    ] {
+        let out = server.tool(tool, json!({ key: text }));
+        assert!(
+            matches!(out, common::Outcome::Rpc(_)),
+            "{tool} {text} was answered instead of refused: {out:?}"
+        );
+    }
+    assert!(server.alive(), "{}", server.stderr());
 }

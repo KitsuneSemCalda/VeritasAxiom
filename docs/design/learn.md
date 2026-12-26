@@ -149,6 +149,35 @@ step budget like everything else; a candidate that does not finish is skipped an
 `exhausted`. Not done: pairs of base and recursive clauses searched jointly (the second option
 offered), so a base clause that only a recursive one makes useful is not found.
 
+**What the limits mean (checked 2026-12-25).**
+
+- `max_false_positives` is a limit per clause in step 2. The greedy choice in step 3 does not
+  recheck the union, so plain clauses that are each within it may together exceed it (two clauses
+  with one negative each, limit one, give two). With recursion, step 3 above holds only a recursive
+  clause to the total. The report's `train.false_positives` is the measured total; a reader who
+  needs the bound must read that field, not the bias. Test:
+  `without_recursion_the_false_positive_limit_is_per_clause_and_the_report_shows_the_total`.
+- Greedy covering is not optimal: it picks the clause adding most positives now, so a smaller set
+  of clauses that covers the same positives may exist. The tie breaks (fewer body literals, then
+  text order) make the result reproducible, not minimal.
+- Base first means a clause that is useful only together with a recursive one is never offered to
+  step 3, because plain candidates are judged alone.
+- `max_evaluations` stops the plain search, the recursive search and the pruning of step 4; the
+  final recount (one solve per kept clause) is counted but not cut, and the solves that open each
+  stage and measure train and holdout are not counted. Test:
+  `the_evaluation_cap_holds_at_every_value_including_the_pruning_stage`.
+- Inference steps are limited per solve (`solve.max_steps`) and never summed. An upper bound on the
+  whole search is `(max_evaluations + kept clauses + 4) * max_steps` steps: the capped candidate
+  solves, the final recount of each kept clause, and four whole-hypothesis solves (the start of the
+  recursive stage, the start of pruning, the train and the holdout measurement). With the defaults
+  (5,000 and 100,000) that is about 5 * 10^8 steps. The report does not carry the steps used. The
+  operator chose on 2026-12-25 to document this bound and not to count or cap the total.
+- `max_false_positives` stays a per-clause limit by the operator's choice of 2026-12-25; a report
+  with `exhausted` still yields a proposal that says so, and is not refused.
+- No comparison with established ILP systems (Progol, Aleph, Popper and similar) has been made;
+  nothing here argues the strategy is better than they are, only that it is deterministic, offline
+  and bounded.
+
 **Holdout split.** Deterministic: an example goes to holdout when the SHA-256 of its `id` and a
 split label, taken modulo `k`, is zero. No randomness, stable under reordering, and an example cannot
 be moved by changing its position. The learner never sees holdout examples while searching.

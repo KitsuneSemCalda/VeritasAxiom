@@ -239,6 +239,14 @@ the three commands above with the pinned toolchain, for example
 `mise x rust@1.95.0 -- cargo clippy --workspace --all-targets -- -D warnings`. Workspace lints: `unsafe_code =
 "forbid"`, `missing_docs = "warn"`, clippy `all`.
 
+### Mutation testing
+
+Run mutation tests with `scripts/mutants.sh` (for example `scripts/mutants.sh -p veritas-infer`),
+never with `cargo mutants` directly. Some mutants allocate without end (`i += 1` to `i *= 1` in the
+`push` branch of the lexer reached 2.5 GB in 8 seconds), `--timeout` does not stop them in time, and
+the out-of-memory kill has closed the whole terminal. The script caps memory with a systemd scope
+(Linux), lets the run go on after the kernel kills one test, and keeps build copies off `/tmp`.
+
 ## Rules
 
 - Small, scoped changes. No speculative abstractions or public surface without a caller.

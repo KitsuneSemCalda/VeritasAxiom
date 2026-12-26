@@ -156,6 +156,25 @@ Every historical finding has a current disposition or an explicit reproduction b
   Test each mismatch independently. Keep required checks pending on unavailable fingerprints,
   unreadable or oversized trees and missing authoritative success signals. Command output
   alone cannot establish success. Keep sensitive context out of the activity log.
+  Progress (2026-12-25), mismatch by mismatch against what is covered: session, project and missing
+  identity (`evidence_does_not_cross_projects_sessions_or_a_missing_identity`), tree and unseen edits
+  (`an_edit_the_hooks_never_saw_makes_the_run_stale`), constitution version, directory, partial scope
+  and age (`another_directory_another_constitution_a_partial_run_and_age_each_set_it_aside`), failure
+  and missing success signal (the two `a_test_run_that_failed...`/`a_response_that_carries_no_status...`
+  tests), unavailable fingerprint (`what_the_scan_cannot_be_sure_of_is_partial`). Added: a toolchain
+  selector (`+nightly`, even the pinned `+1.95.0`), `--features`, `--no-default-features` and
+  `--target` count as a partial run (`only_a_command_with_no_narrowing_words_runs_the_whole_suite`;
+  it passed without a code change, so it records behavior). The pinned toolchain through `+1.95.0` is
+  treated as partial too: fail closed, at the cost of a run the operator may consider whole. Not
+  tested: each mismatch independently at the hook-to-MCP level and an interpreter other than cargo
+  for other languages' suites. The activity log keeps a command's kind and not its words:
+  `what_the_activity_log_keeps_of_a_command_is_its_kind_not_its_words` (SC-14) plants six markers
+  (argument, environment prefix, header, commit message, edit content, tool output) and finds none
+  under the state directory; it fails if the whole command is recorded. It covers the evidence
+  file. The decision record already had the same kind of test (`tests/decisions.rs`, one secret in a
+  command, a header, a path, an edit and a `decide` text). The ledger holds what an agent states
+  through `knowledge` by design, so a secret there is the agent's own choice, not a hook leak; it was
+  not scanned.
 
 - [x] **1. Keep package tests from satisfying a workspace check.**
   Done in `12c15063a` plus `default_members_make_a_bare_run_at_the_root_partial`
@@ -198,6 +217,21 @@ Every historical finding has a current disposition or an explicit reproduction b
   operator-authorized inputs from the exact output. Substitute untrusted inputs to the same
   function and check that each policy requiring authentic inputs rejects them. Document any
   policy gap for operator review.
+  Progress (2026-12-25, read-only trace plus two `decide` calls): the only check a measurement
+  satisfies is `business_day` (`check_accepts(business_day, computed)`), required by `release` and
+  `deploy`. The function is bound (`measurement_function`), but its arguments, the date and the
+  holiday list, are the agent's: `date.is_business_day 2026-12-25` with no holidays returned `true`
+  (Christmas), and `2026-12-23` too, and both took `business_day` off the missing list. So "computed"
+  here means the server did the arithmetic, not that the date is today's or the holidays real.
+  Documented (`architecture.md`: "what it cannot know: whether the date, the holidays ... are true");
+  the proof marks the fact `computed_by_server` and the reply carries the caveat. It opens nothing:
+  `release` and `deploy` stay `ask_owner` (`owner_approval_required`), which `check_cells` pins for
+  every action against the strongest evidence, `measured(_, true)` included. Policy gap for the
+  operator: `business_day` has no authentic source of "today" or of the calendar (`veritas-calc` has
+  no clock by design), so the check holds only as a reminder; an operator who wants it to bind would
+  need a server-side date and holiday input outside `calc`. Not done: other dependents of `measured`
+  (none found in the constitution), the `knowledge` tool's `calculate`, and a test that `business_day`
+  cleared by a measurement leaves `release` at `ask_owner` named for this case.
 - [ ] Recheck [research](constitution/RESEARCH.md) against the exact question and specification.
   Distinguish declarations, independent retrieval, human review and corroboration. Test two
   identifiers for one underlying source, conflicting sources, stale sources and a changed
@@ -214,11 +248,55 @@ Every historical finding has a current disposition or an explicit reproduction b
   Test empty results, unknown predicate, wrong arity, invalid input, exhausted budget, internal
   failure and indeterminate answers separately. Make optional lookups explicit. Preserve causes
   with domain errors and the existing `thiserror` where useful. Fail closed on critical errors.
+  Progress (2026-12-25, read-only trace of the decision paths: `hook.rs`, `decide.rs`, `evidence.rs`;
+  not of `main.rs`, `install.rs` or the CLI, which have most of the hundreds of occurrences):
+  - Refuted: `hook.rs` Stop returns `None` (no reminder) when `decide` errors, there is no state or
+    no session id. It is the documented design (`enforcement-coverage.md`: "Stop fails open", a
+    blocking Stop could trap the session); the gates are in PreToolUse. No test makes `decide` fail
+    inside Stop.
+  - Refuted: `decide.rs::column` turns a malformed query into an empty list, but action names are
+    checked first (`an action must be a lowercase name of letters, digits and _`, tried with
+    `push) x(`, `a"b`, `push, T` through MCP `decide`); the other names come from the constitution.
+  - Refuted while the state directory is protected: `evidence.rs::read_records` skips bad lines and
+    reads at most `MAX_RECORDS`, so a file past the cap would hide its newest records. Writes compact
+    at the cap (`a_session_past_the_cap_is_compacted_...`, property `compaction_preserves_...`), so
+    only a forged file gets there. Not tested with an edit after record 2,000.
+  - Confirmed, not a fail-open: `hook.rs` `let _ = decisions::record` and `promotion::record` drop
+    write failures; nothing the hook answers depends on them, but the failure is invisible.
+  - Confirmed and fixed: `knowledge.rs` reads ledger states with `unwrap_or_default` (lines 188, 463,
+    700). The `""` is harmless when a state exists, but `Ledger::state` returns `None` for an axis with
+    no `initial_state`, and `matrix.rs` never validated `initial_state`: a constitution without it, or
+    with two, loaded (the second picked the last in sort order). Now refused at load and by `--check`
+    (`tests/initial_state.rs`, CI-6). The `climb` and `entity_view` uses fail closed through the ledger's
+    own transition check and a malformed `epistemic_state(...)` query that yields no label.
+  - Open: the CLI, install and observatory paths, `Result<_, String>` across `learned.rs`/`install.rs`,
+    and an exhausted-budget error that reaches the wire as `invalid_params`.
 
 ### Deduction and independent proof checks
 
+  Progress (2026-12-25, wire answers): `infer` and `infer_explain` answered an unknown predicate
+  and a wrong arity with `holds: false`, indistinguishable from a real empty answer, although
+  `Model::query` documents that the caller must use `knows`. Both now refuse with `invalid_params`
+  (`Model::check_atom`, `veritas-infer`; engine `e2e.rs::a_query_about_a_name_or_arity_the_rules_do_not_have_is_an_error_not_false`;
+  the protocol-versus-library property test had the old contract as its oracle and was changed).
+  A known predicate with no match still answers `holds: false`. Not done: the same distinction in
+  `decide`'s own queries (they use fixed predicates), `knowledge`. Judged, not changed: a budget stop while evaluating
+  an agent's task facts (`model_for`) reaches the wire as `invalid_params` with the budget text. It is
+  an error, never `holds: false`, so it cannot be read as a falsehood; whether it should carry another
+  code is a taxonomy choice, and no test can show a caller who would act differently.
 - [ ] Trace rule loading through [matrix validation](crates/veritas-engine/src/matrix.rs),
   inference, [decision composition](crates/veritas-engine/src/decide.rs) and proof checking.
+  Progress (2026-12-25): deletion survey of the reference constitution on copies (858 lines, one
+  removed at a time, through `build_model` + `validate` + `check_cells`): 732 loaded. Two real holes
+  closed with tests that failed first (`tests/startup_check.rs`): a missing or duplicate
+  `initial_state` (CI-6) and a constitution whose `missing_check` rule is gone, so no owed check can
+  be missing (CI-7). 731 still load: mostly vocabulary, plus policy lines only the manifest guards
+  (listed in `closed-matrix.md`, "Deletion survey"). Sixteen of those policy lines were removed one
+  at a time from a copy of the repository with the full suite run on each: every one breaks at least
+  one test (thinnest: one test each for `step_needs_evidence(verification, unverified, supported)` and
+  the `deny` case of `completion_open`); the other policy lines were not sampled. Open: reachability
+  of epistemic states; duplicated or conflicting cells beyond what
+  `key1`/`key2` declare; undeclared domains are not yet listed.
   Distinguish static validation at load from decision-cell checks at server startup and
   `--check`. For each [closed matrix](docs/design/closed-matrix.md), name the domains and
   combinations actually covered. Test missing and conflicting cells, non-unique outcomes,
@@ -227,6 +305,11 @@ Every historical finding has a current disposition or an explicit reproduction b
   invalid constitutions. Keep integrity, authentication, resource ceilings and fail-closed
   mechanisms outside learned control. Test that rejected proofs or invalid states cannot
   authorize a request.
+  Progress (2026-12-25): `derive` takes its checker as a parameter, and no test used a checker that
+  refuses; `derive.rs::tests::a_proof_the_checker_refuses_authorizes_nothing` does (SC-12). `decide`
+  turns a refused proof into an internal error with no decision, now forced through
+  `decide_checked` (checker as a parameter; `decide` passes the real one): SC-13. Open: invalid
+  constitutions.
 - [ ] Differentially test semi-naive Datalog against `solve_naive` for deltas, recursive joins,
   overlapping derivations, stratified negation, binding, arity and fixpoint termination. Check
   value, atom and rule round trips through parser and serializer. Compare complete answers
@@ -261,7 +344,15 @@ Every historical finding has a current disposition or an explicit reproduction b
   the learner's caps were not examined; a budget error is `invalid_params` on the wire like bad
   input (contract left alone); no test exhausts the budget inside `derive`'s leave-one-out solves.
 
-- [ ] **6. Recheck surviving inference mutations.**
+- [x] **6. Recheck surviving inference mutations.**
+  Done on 2026-12-25 (`docs/maturity/baseline.md`, "Rerun of the `veritas-infer` mutants"): 277
+  mutants, 229 caught, 12 timeouts (kept apart), 28 unviable, 7 survivors. Three were real and are
+  killed by new tests, each seen to fail with its mutation by hand: `usable` (nullary literal),
+  `render_rule` (`_`) and `Parser::term` (every `_` got one name, so `q(_, _)` demanded equal
+  arguments). Four are judged equivalent (`join` 668 and 782, argued not proven; `stratify` 1096
+  differs only in which cycle member the error names). Rerun the join bound mutants: caught.
+  Limits: the first run stopped at 219 of 277 with no error, so `parse.rs` was rerun alone and
+  `lib.rs` was not rerun after the new tests; `Failure` label on one mutant unexplained.
   Rerun the [historical mutation cases](docs/maturity/baseline.md) for
   `Program::join` and the parser on the current revision. Add focused tests
   for observable differences, especially at the intermediate binding limit.
@@ -275,10 +366,18 @@ Every historical finding has a current disposition or an explicit reproduction b
   (49 graph mutants: root, predicate, arguments, basis, hash, rule index, each premise, each absent
   literal, an inserted contradicting node, padding) and each rule it uses (drop, head, negation flip,
   literal); all refused. Only the evidence `source` label may change (documented, tested). Seen to
-  fail with the hash check and the contradicted-negation check disabled. Open: negative dependencies
-  omitted from a graph (the checker cannot know; returned in `negations_assumed`), larger graphs.
+  fail with the hash check and the contradicted-negation check disabled. Full cargo-mutants rerun
+  2026-12-25: 52 mutants, 48 caught, 4 unviable, 0 survived (baseline.md, "Test quality"). Open: negative
+  dependencies omitted from a graph (the checker cannot know; returned in `negations_assumed`), larger graphs.
 - [ ] Trace `negations_assumed` through [engine reports](crates/veritas-engine/src/lib.rs),
-  decisions, the ledger and UI. Label proofs conditional when absence is confirmed only
+  decisions, the ledger and UI.
+  Progress (2026-12-25): traced. `decide` and `infer_explain` return it with an independence caveat
+  (`check_proof`). `derive` dropped it: a kept conclusion said `proof_checked: true` and nothing about
+  absence; it now lists `negations_assumed` (`a_kept_conclusion_lists_the_absences_only_its_own_model_confirmed`,
+  failed before; SC-10). `derive` never promotes past `supported`, so nothing is promoted on that basis.
+  Open: the decision record (`decisions.rs`) keeps no proof or assumption at all, the ledger entity does
+  not store the list (only the reply carries it), the Observatory does not show it, and there is no
+  independent bounded check of lower-stratum completeness. Label proofs conditional when absence is confirmed only
   against the producer's model. Assess bounded independent evidence of lower-stratum
   completeness. If unavailable or over budget, expose the assumption and withhold any
   promotion requiring independent verification. Avoid circular verification.
@@ -362,19 +461,53 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   recursion. Compare established ILP alternatives before expanding the language. Prefer the
   simplest interpretable hypothesis that generalizes. Keep search offline, pure and independent
   of any LLM, service or probabilistic backend.
+  Progress (2026-12-25): `learn.md` now states what the limits mean, the greedy and base-first
+  limits, and the cap's reach ("What the limits mean"). Not done: the comparison with established
+  ILP systems, which needs reading their papers and is not something to write from memory.
 - [ ] Validate examples and authorized predicates, arities, variable safety, body size,
   stratification, recursion patterns, candidate and evaluation counts, solve steps and memory.
   Check aggregate limits across candidates. Test hostile inputs, zero budgets and boundary
   sizes. Reject violations of C regardless of score. Exclude unknowns from negative labels.
+  Progress (2026-12-25): zero budgets (`max_candidates`, `max_evaluations`, `max_steps` each 0) are
+  pinned by `zero_budgets_end_in_a_typed_answer_never_a_panic_or_a_rule`: a typed error, or an empty
+  hypothesis marked `exhausted`. It passed without a code change, so it records behavior, it does not
+  fix any. Unknowns: `an_atom_nobody_labeled_is_unknown_and_never_counts_against_a_rule` pins that a
+  derived atom with no label is not a false positive (it passed without a code change); an atom both
+  positive and negative is already refused (`Contradiction`). Open: the other limits at their edges,
+  hostile inputs, memory.
 - [ ] Account separately for per-operation and global budgets. Count generation, base and
   recursive evaluations, pruning, rescoring, and final train and holdout evaluations. Include
   inference steps in every solve, even skipped candidates. Bound input sizes and peak memory.
   Force exhaustion at each stage and compare reported totals with independent test counters.
   Require a clear incomplete status or typed error and prevent promotion of inconclusive work.
+  Progress (2026-12-25): the report already carries `exhausted` (a limit stopped the search; the
+  skipped candidates were never judged) and `--promote-learned` ignored it, so a proposal read like
+  a complete search. A proposal made from an exhausted report now says "The search ran out of
+  budget" (`security-boundaries.md` LR-8, two tests with the real binary: limit 18 learns one rule
+  and is exhausted, limit 2000 is not). It does not refuse: the rules in it were judged. Open: the
+  per-stage accounting and independent counters the item asks for, and whether an exhausted report
+  should be refused outright for promotion: the operator decided on 2026-12-25 to keep the notice
+  only.
+  Second finding, same day: `prune` counted its solves in `evaluated` without checking
+  `max_evaluations`, so the cap was passed (cap 45 reported 50). It now stops at the cap and marks
+  the report exhausted (pruning only drops redundancy). A sweep test over caps 0..60 on a recursive
+  dataset fails without that check. The final rescoring (one solve per kept clause) stays counted but
+  uncut, since the report's per-clause numbers come from it, and the whole-hypothesis solves that
+  open each stage and measure train and holdout are not counted at all (documented on
+  `SearchLimits::max_evaluations`). Decided by the operator (2026-12-25): document the bound, do
+  not count or cap total steps; the bound is in `learn.md`. Still open: independent counters per
+  stage, and the other limits at their edges.
 - [ ] Check minimum support, redundancy, negation and dependencies between clauses. Combine
   clauses that each meet the false-positive limit but together exceed it. Verify the declared
   scope of every limit and report violations for the whole hypothesis. Require a reproducible
   failure on a relevant case before adding a more complex search strategy.
+  Progress (2026-12-25): the false-positive limit is per clause without recursion, and with
+  recursion it holds only for a recursive clause being added; plain clauses are not rechecked against
+  the total. `Bias::max_false_positives` said the whole hypothesis; its doc now says what the code
+  does, and `without_recursion_the_false_positive_limit_is_per_clause_and_the_report_shows_the_total`
+  pins it (two clauses, each with one negative, limit one: two negatives in the report). Whether the
+  plain clauses should be held to the total: the operator decided on 2026-12-25 to keep the limit per
+  clause.
 - [ ] Evaluate with `veritas-infer`. Use the engine to check applicable derivations with
   `veritas-proof` and exact reference values with `veritas-calc`. Test contradictory labels,
   incomplete coverage and explicit noise allowances. Report every unresolved conflict and
@@ -385,6 +518,12 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   bounded rejection reasons with counts. Keep runtime measurements separate. Report
   train, validation and independent test coverage,
   false positives, precision, recall, rule count, complexity, indeterminate rate and cost.
+  Progress (2026-12-25): `the_report_does_not_depend_on_the_order_the_dataset_was_given_in` (reversed
+  background, positives and negatives; recursion on; a non-empty holdout) gives the same canonical
+  text and id. It passed without a code change. Repeated runs were already pinned
+  (`the_same_inputs_give_an_identical_report_and_id`). Not done: the other fields the item lists
+  (hashes of dataset and background, versions, usage, precision, recall, cost) and the separation of
+  runtime measurements.
 
 - [ ] **4. Recheck coverage cost and bounds across the whole search.**
   Repeat `cargo run --release -p veritas-learn --example bench_learn` with seven runs per case.

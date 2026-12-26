@@ -58,8 +58,11 @@ pub struct Bias {
     /// such candidates out loses nothing on the examples and avoids their cartesian products. Turn
     /// it off only to search the whole space.
     pub linked: bool,
-    /// Most negative examples one accepted clause may derive; with recursion, the most the whole
-    /// hypothesis may derive. Default 0.
+    /// Most negative examples one accepted clause may derive. With recursion, a recursive clause
+    /// is also added only if the whole hypothesis then derives no more than this; the plain
+    /// clauses chosen before it are not rechecked against the total, so a hypothesis of several
+    /// plain clauses may exceed it (the report's `train.false_positives` is the measured total).
+    /// Default 0.
     pub max_false_positives: usize,
     /// Fewest positive examples one accepted clause must derive; a rule that fits one example is
     /// memorization. For a recursive clause, the fewest it must add to what the hypothesis already
@@ -195,7 +198,10 @@ fn name_ok(name: &str) -> bool {
 pub struct SearchLimits {
     /// Candidate clauses generated, at most [`CANDIDATES_CEILING`].
     pub max_candidates: usize,
-    /// Candidates solved, at most [`EVALUATIONS_CEILING`].
+    /// Candidates solved, at most [`EVALUATIONS_CEILING`]. The search and the pruning stop at it.
+    /// The final rescoring, one solve per kept clause, is counted in `evaluated` but is not cut by
+    /// it (its numbers are the report's), and the whole-hypothesis solves that start the stages
+    /// and measure train and holdout are not counted.
     pub max_evaluations: usize,
     /// The step budget of each solve.
     pub solve: Limits,

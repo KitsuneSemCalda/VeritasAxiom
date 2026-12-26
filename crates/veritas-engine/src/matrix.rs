@@ -129,7 +129,60 @@ pub fn validate(model: &Model) -> Vec<Violation> {
     acyclics(model, &mut found);
     partitions(model, &schema, &mut found);
     forbidden(model, &mut found);
+    initial_states(model, &schema, &mut found);
     found
+}
+
+/// The axes the ledger moves an entity along. Each needs one declared place to start.
+const EPISTEMIC_AXES: [&str; 3] = ["verification", "standing", "freshness"];
+
+/// Where an entity starts on each epistemic axis: exactly one value per axis, from that axis's
+/// domain. Without it `Ledger::state` has no answer for an entity nobody has stepped, and with two
+/// it takes whichever sorts last. Checked only when the constitution has an epistemic part at all.
+fn initial_states(model: &Model, schema: &Schema, found: &mut Vec<Violation>) {
+    let declares_transitions = ["verification_step", "standing_step", "freshness_step"]
+        .iter()
+        .any(|pred| model.knows(pred));
+    let starts = rows(model, "initial_state", 2);
+    if !declares_transitions && starts.is_empty() {
+        return;
+    }
+    for axis in EPISTEMIC_AXES {
+        let values: Vec<&String> = starts
+            .iter()
+            .filter(|row| row[0] == axis)
+            .map(|row| &row[1])
+            .collect();
+        match values.as_slice() {
+            [] => found.push(violation(
+                "initial",
+                format!("`{axis}` has no `initial_state({axis}, ...)`"),
+            )),
+            [only] => {
+                if schema
+                    .domains
+                    .get(axis)
+                    .is_some_and(|domain| !domain.contains(*only))
+                {
+                    found.push(violation(
+                        "initial",
+                        format!("`initial_state({axis}, {only})` is not in `domain({axis}, ...)`"),
+                    ));
+                }
+            }
+            many => found.push(violation(
+                "initial",
+                format!(
+                    "`{axis}` has {} starting states ({}); it needs exactly one",
+                    many.len(),
+                    many.iter()
+                        .map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )),
+        }
+    }
 }
 
 fn typed(model: &Model, schema: &Schema, found: &mut Vec<Violation>) {
@@ -685,6 +738,27 @@ pub fn check_cells(model: &Model) -> Result<CellReport, Vec<Violation>> {
                 format!("{action} owes more than {MAX_CHECKS_PER_ACTION} checks"),
             ));
             continue;
+        }
+        // With no evidence at all, every check the action owes is missing. A constitution where
+        // one is not owes it in name only. Not counted in `cells`: it is one more solve of the
+        // empty subset, which the loop below also does.
+        if !checks.is_empty() {
+            match solve(action, &[]) {
+                Ok(solved) => {
+                    let missing = rows(&solved, "missing_check", 2);
+                    for check in &checks {
+                        if !missing.contains(&vec![action.clone(), check.clone()]) {
+                            found.push(violation(
+                                "cells",
+                                format!(
+                                    "{action} owes `{check}` but, with no evidence, it is not missing"
+                                ),
+                            ));
+                        }
+                    }
+                }
+                Err(v) => found.push(v),
+            }
         }
         let mut by_subset: Vec<(Vec<String>, String)> = Vec::new();
         for subset in subsets(&checks) {

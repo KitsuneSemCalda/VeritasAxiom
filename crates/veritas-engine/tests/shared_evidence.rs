@@ -1334,3 +1334,56 @@ fn a_session_in_the_tool_arguments_is_still_not_read() {
     let body = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
     assert!(!body.contains("\"shared\":true"), "{reply}");
 }
+
+/// Every byte under the state directory, concatenated.
+fn everything_under(dir: &Path) -> String {
+    let mut text = String::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            text.push_str(&everything_under(&path));
+        } else {
+            text.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+        }
+    }
+    text
+}
+
+#[test]
+fn what_the_activity_log_keeps_of_a_command_is_its_kind_not_its_words() {
+    let site = site();
+    let (_keep, project) = project();
+    // A run recorded as evidence, an edit, and commands the hook classified but did not keep as
+    // evidence, each carrying something that must not be written down.
+    for command in [
+        "cargo test --workspace -- --token=SECRET_ARG_1",
+        "cargo test --workspace --no-fail-fast",
+        "API_KEY=SECRET_ENV_2 cargo test",
+        "curl -H 'Authorization: Bearer SECRET_HEADER_3' https://example.invalid",
+        "git commit -m 'SECRET_MESSAGE_4'",
+    ] {
+        site.ran("s1", &project, command);
+    }
+    site.hook(
+        "post-tool-use",
+        &json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": project,
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "lib.rs", "new_string": "SECRET_EDIT_5"},
+                "tool_response": {"output": "SECRET_OUTPUT_6"}}),
+    );
+    let log = everything_under(&site.state);
+    assert!(log.contains("\"k\""), "nothing was recorded at all:\n{log}");
+    for secret in [
+        "SECRET_ARG_1",
+        "SECRET_ENV_2",
+        "SECRET_HEADER_3",
+        "SECRET_MESSAGE_4",
+        "SECRET_EDIT_5",
+        "SECRET_OUTPUT_6",
+    ] {
+        assert!(
+            !log.contains(secret),
+            "{secret} reached the activity log:\n{log}"
+        );
+    }
+}

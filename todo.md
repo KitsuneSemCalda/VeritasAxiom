@@ -738,7 +738,7 @@ existing MCP server and require explicit capability configuration for agent acce
   asserted to have exhausted its budget; no parallel or distributed workers were built, and the
   measurement gives no reason to.
 
-- [ ] **8. Complete the [engine integration](docs/design/learn.md#integration-with-veritas-engine-p4).**
+- [x] **8. Complete the [engine integration](docs/design/learn.md#integration-with-veritas-engine-p4).**
   - [x] Verify the direct dependency and `--learn <dataset.json> --bias <bias.json>` through
     the real binary. Check `learned/<report id>.json`, the read-only Observatory listing and
     rejection of altered reports and targets reserved by the constitution.

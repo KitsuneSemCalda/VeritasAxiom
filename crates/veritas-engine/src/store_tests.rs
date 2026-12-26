@@ -453,40 +453,47 @@ fn cost_of_a_restart_and_of_one_change_by_file_size() {
     }
 }
 
-/// A line is sealed with the hash of the line before it. A line cut out of another file at the
-/// same place has a hash that is right for its own history, so only the link to the previous
-/// line shows it does not belong here.
+/// A line is sealed with the hash of the line before it. A line cut out of another history has a
+/// hash that is right for that history, and when it means something here too (the same entities,
+/// another rule text) nothing but the link to the previous line shows it does not belong. The
+/// line after the splice is the one that is refused, so the last line cannot be tested this way.
 #[test]
-fn a_line_taken_from_another_history_is_refused_at_every_place() {
+fn a_line_taken_from_another_history_is_refused_at_the_line_that_follows_it() {
     let dir = tempfile::tempdir().unwrap();
     let ours = built(dir.path());
     let other_dir = tempfile::tempdir().unwrap();
     let theirs = {
         let mut s = Store::open(&model(), "v1".parse().unwrap(), other_dir.path()).unwrap();
-        for (e, k) in [("p", "claim"), ("q", "claim"), ("r", "claim")] {
+        for (e, k) in [("a", "claim"), ("b", "claim"), ("c", "claim")] {
             declare(&mut s, e, k);
         }
         s.justify(Justification {
-            id: "j9".parse().unwrap(),
-            conclusion: "r".parse().unwrap(),
-            premises: vec!["p".parse().unwrap()],
-            rule: "r".into(),
+            id: "j1".parse().unwrap(),
+            conclusion: "c".parse().unwrap(),
+            premises: vec!["a".parse().unwrap()],
+            rule: "another-rule".into(),
             engine: false,
         })
         .unwrap();
         s.conflict(Conflict {
-            id: "x9".parse().unwrap(),
-            a: "p".parse().unwrap(),
-            b: "q".parse().unwrap(),
+            id: "x1".parse().unwrap(),
+            a: "a".parse().unwrap(),
+            b: "b".parse().unwrap(),
         })
         .unwrap();
         std::fs::read_to_string(other_dir.path().join("epistemic.jsonl")).unwrap()
     };
     let (mine, others): (Vec<&str>, Vec<&str>) = (ours.lines().collect(), theirs.lines().collect());
     assert_eq!(mine.len(), others.len());
-    assert_ne!(mine, others);
     let viewer = |dir: &Path| Store::open_read_only(&model(), "v1".parse().unwrap(), dir);
-    for i in 0..mine.len() {
+    // Each file alone is whole.
+    put(dir.path(), &theirs);
+    assert!(reopen(dir.path()).is_ok());
+    let mut spliced_lines = 0;
+    for i in 0..mine.len() - 1 {
+        if mine[i] == others[i] {
+            continue;
+        }
         let mut spliced = mine.clone();
         spliced[i] = others[i];
         put(dir.path(), &(spliced.join("\n") + "\n"));
@@ -495,7 +502,12 @@ fn a_line_taken_from_another_history_is_refused_at_every_place() {
             viewer(dir.path()).is_err(),
             "viewer, line {i} from another history"
         );
+        spliced_lines += 1;
     }
+    assert!(
+        spliced_lines >= 1,
+        "the two histories must differ before the end"
+    );
     put(dir.path(), &ours);
     assert!(reopen(dir.path()).is_ok());
 }

@@ -179,8 +179,9 @@ Against the P4 list:
   detected; one (skip causes merged) survived until a direct test of the two methods was added,
   because no candidate the search generates today is refused by the evaluator.
 - Done (operator chose it 2026-12-26): `--evaluate-learned <id> --on <dataset.json>` measures a stored
-  report's clauses on another dataset and writes nothing (row LR-10, PARTIAL: mutations by hand, not
-  yet in the runner). `same_dataset` says when the dataset is the training one. Cannot detect single
+  report's clauses on another dataset and writes nothing (row LR-10, STRONG: seven mutations in the runner, six
+  detected and one equivalent; LR-10.4 first survived because the test hit the inference engine's arity
+  check and not the learner's, and a case was added). `same_dataset` says when the dataset is the training one. Cannot detect single
   examples shared with the training set: a report keeps counts, not ids (a v3 could keep a digest per
   example; not proposed). The helper `stored_clauses` is now shared with `--promote-learned`.
 - Still open for P4: canonicalization and duplicates beyond variable renaming; join ordering; overfitting on

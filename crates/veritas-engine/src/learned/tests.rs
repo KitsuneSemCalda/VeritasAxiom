@@ -241,8 +241,11 @@ fn a_proposal_is_a_veritas_block_and_a_patch_that_git_accepts() {
         let repo = d.root.path().join("repo");
         std::fs::create_dir_all(repo.join("constitution")).unwrap();
         let git = |args: &[&str]| {
+            // No line-ending conversion: the property under test is the patch's bytes, and a
+            // Windows git with core.autocrlf=true would write the new file with CRLF.
             std::process::Command::new("git")
                 .current_dir(&repo)
+                .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
                 .args(args)
                 .output()
                 .unwrap()

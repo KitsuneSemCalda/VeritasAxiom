@@ -39,3 +39,6 @@ d8361d3c3a86f870f74841b53c568c64fe42ab1f:crates/ai-memory-core/src/sanitize.rs:g
 e2553cf4dad8321e8d8d271ac1eeddbc0b99b979:crates/ai-memory-cli/src/commands/hook.rs:generic-api-key:14851
 e2553cf4dad8321e8d8d271ac1eeddbc0b99b979:crates/ai-memory-hooks/src/payload.rs:generic-api-key:8156
 f269b640037ad48de6b90feb7d1088e64f9e4cb6:crates/ai-memory-core/src/sanitize.rs:stripe-access-token:1176
+# VeritasAxiom: a placeholder in a test that proves a hook does not record header secrets
+# (SECRET_HEADER_3 is a marker, not a credential).
+6b74b0815aeffd9ca6b4455c5d1365ba4e8b40ef:crates/veritas-engine/tests/shared_evidence.rs:curl-auth-header:1362

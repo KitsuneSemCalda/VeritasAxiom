@@ -448,9 +448,17 @@ impl Store {
         let before = handle.metadata().map_err(|e| io("measure", e))?.len();
         let written = append(&mut handle, lines.as_bytes());
         if let Err(source) = written {
-            handle
-                .set_len(before)
-                .and_then(|()| handle.sync_data())
+            // A handle opened for appending cannot be cut back on Windows (it holds append access
+            // but not write access, so SetEndOfFile answers "Access is denied", os error 5). Cut
+            // through a second handle opened for writing; it is the same file on every platform.
+            drop(handle);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(file)
+                .and_then(|cutter| {
+                    cutter.set_len(before)?;
+                    cutter.sync_data()
+                })
                 .map_err(|e| io("undo a partial write to", e))?;
             return Err(io("write", source));
         }

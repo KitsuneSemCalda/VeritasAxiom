@@ -134,6 +134,21 @@ Every historical finding has a current disposition or an explicit reproduction b
 
 ## P0. Evidence and deduction
 
+### CI findings at `6b74b0815` (run 51871949379, Windows) — fixed 2026-12-26, awaiting a CI run
+
+- Confirmed, product bug: `Store::write_via` cut a failed append back through the append-only
+  handle; Windows refuses `SetEndOfFile` there ("Access is denied", os error 5), so a torn append
+  was reported but not undone. It now cuts through a second handle opened for writing. Linux cannot
+  reproduce it; the test that caught it (`a_partial_write_or_a_failed_sync_is_cut_back_...`) is
+  unchanged. Not run on Windows locally.
+- Confirmed, test bug: `a_proposal_is_a_veritas_block_and_a_patch_that_git_accepts` compared the
+  file `git apply` wrote, and Windows git (`core.autocrlf=true`) writes CRLF. The proposal bytes are
+  LF; the oracle now runs git with `core.autocrlf=false`.
+- Confirmed false positive: gitleaks `curl-auth-header` on the marker `SECRET_HEADER_3` in
+  `shared_evidence.rs`; ignored by exact fingerprint. gitleaks is not installed locally, so the
+  entry is verified only by the next secret-scan run.
+- Local: fmt, clippy `-D warnings` and 1112 tests pass on Linux (Rust 1.95.0).
+
 ### Enforcement and evidence scope
 
 - [ ] Trace the trust boundary at each handoff between model, MCP, hooks, engine, constitution,

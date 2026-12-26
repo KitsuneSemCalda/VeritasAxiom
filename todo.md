@@ -147,6 +147,11 @@ Every historical finding has a current disposition or an explicit reproduction b
 - Confirmed false positive: gitleaks `curl-auth-header` on the marker `SECRET_HEADER_3` in
   `shared_evidence.rs`; ignored by exact fingerprint. gitleaks is not installed locally, so the
   entry is verified only by the next secret-scan run.
+- Confirmed, test bug (found in run 51875416313): `learn_agent.rs` `snapshot` read `epistemic.lock`
+  while the server held its `try_lock`; Windows locks are mandatory (os error 33). The snapshot now
+  records the lock by existence only; data files are still compared byte for byte.
+- macOS in run 51875416313 was cancelled after 15 minutes with no step started (no runner), not a
+  test failure; it passed in run 51871949379. Unverified until a run completes.
 - Local: fmt, clippy `-D warnings` and 1112 tests pass on Linux (Rust 1.95.0).
 
 ### Enforcement and evidence scope

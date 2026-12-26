@@ -55,6 +55,10 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
+            } else if path.file_name().is_some_and(|n| n == "epistemic.lock") {
+                // The running server holds a lock on it, and Windows refuses to read a locked
+                // range (os error 33). It carries no data: record that it exists, not its bytes.
+                out.push((path, Vec::new()));
             } else {
                 out.push((path.clone(), std::fs::read(&path).unwrap()));
             }

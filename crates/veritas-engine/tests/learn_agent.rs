@@ -178,3 +178,61 @@ fn a_hard_search_returns_within_its_fixed_budget() {
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
     assert!(out.json()["summary"]["exhausted"].is_boolean());
 }
+
+#[test]
+fn a_learn_call_reads_no_file_and_borrows_no_privilege() {
+    let site = site();
+    let mut server = Server::start(EXE, &site.args);
+    // A private dataset the server could read: the call takes inline text only.
+    let private = site.state.path().join("private.json");
+    let mut secret = dataset();
+    secret["background"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("secretfact(zz)"));
+    std::fs::write(&private, secret.to_string()).unwrap();
+    let before = (snapshot(site.state.path()), snapshot(site.store.path()));
+
+    for path in [
+        private.to_str().unwrap().to_owned(),
+        format!("file://{}", private.display()),
+    ] {
+        let out = server.tool(
+            "knowledge",
+            json!({"op": "learn", "dataset": path, "bias": bias(json!({})).to_string()}),
+        );
+        assert!(!out.is_ok(), "a path was taken for a dataset");
+        assert!(
+            !format!("{out:?}").contains("secretfact"),
+            "the file was read: {out:?}"
+        );
+    }
+
+    // Fields that name a privilege, a file or a write: refused, or ignored with nothing written.
+    for extra in [
+        json!({"persist": true}),
+        json!({"promote": true}),
+        json!({"operator": true}),
+        json!({"state": site.state.path()}),
+        json!({"dataset_path": private}),
+    ] {
+        let mut call = json!({
+            "op": "learn",
+            "dataset": dataset().to_string(),
+            "bias": bias(json!({})).to_string(),
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            call[k] = v.clone();
+        }
+        let out = server.tool("knowledge", call);
+        if out.is_ok() {
+            assert_eq!(out.json()["persisted"], false, "{extra}");
+            assert!(!format!("{out:?}").contains("secretfact"), "{extra}");
+        }
+    }
+    let after = (snapshot(site.state.path()), snapshot(site.store.path()));
+    assert_eq!(
+        before, after,
+        "a learn call wrote or read outside its input"
+    );
+}

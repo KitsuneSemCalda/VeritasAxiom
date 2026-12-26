@@ -552,19 +552,28 @@ existing MCP server and require explicit capability configuration for agent acce
   with measured limits or scheduling before considering parallel or distributed workers.
 
 - [ ] **8. Complete the [engine integration](docs/design/learn.md#integration-with-veritas-engine-p4).**
-  - [ ] Verify the direct dependency and `--learn <dataset.json> --bias <bias.json>` through
+  - [x] Verify the direct dependency and `--learn <dataset.json> --bias <bias.json>` through
     the real binary. Check `learned/<report id>.json`, the read-only Observatory listing and
     rejection of altered reports and targets reserved by the constitution.
+    Verified (2026-12-25): `learn_cli.rs` runs `--learn` with the real binary (report file, only
+    `learned/` created, constitution and manifest byte-identical), refuses a reserved target with
+    nothing written, and `an_altered_report_is_refused_and_nothing_is_proposed` edits a stored report
+    in a way that keeps it well formed (seen to fail with the hash check in `read_one` disabled).
+    The Observatory listing is covered in `tests/observatory.rs`.
   - [ ] Give operators CLI access to dataset validation and import, configuration, training,
     evaluation, status, provenance, candidate inspection, export, approval, rejection and
     revalidation. Test that an MCP client cannot invoke privileged operator operations.
     Expose only safe metadata and aggregate metrics to agents. Protect held-out answers.
-  - [ ] Verify that `--promote-learned <report-id>` exports a fenced `veritas` block and an unapplied
+  - [x] Verify that `--promote-learned <report-id>` exports a fenced `veritas` block and an unapplied
     patch under the state's proposals directory. Verify that the constitution and manifest
     stay byte-identical. Exporting a report confers no approval.
-  - [ ] Verify or complete read-only `learn` on the existing MCP `knowledge` tool. Use a bounded
+    Verified: `promoting_writes_a_proposal_and_leaves_the_constitution_alone` (block, patch, bytes).
+  - [x] Verify or complete read-only `learn` on the existing MCP `knowledge` tool. Use a bounded
     inline dataset and fixed limits. Return the report without reading files or persisting
     results. Test forged privileges, attempts to raise limits and access to private datasets.
+    Verified: `learn_agent.rs` (nothing written, limits fixed, input capped) and
+    `a_learn_call_reads_no_file_and_borrows_no_privilege` (a path or `file://` URL is not read as a
+    dataset; extra fields naming a write, a state directory or a privilege change nothing).
 
 - [ ] Reuse the ledger and truth maintenance for the candidate lifecycle. Record generation,
   evaluation, consistency, proof assumptions, independent validation, supporting and conflicting

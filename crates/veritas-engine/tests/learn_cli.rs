@@ -246,6 +246,48 @@ fn promoting_writes_a_proposal_and_leaves_the_constitution_alone() {
 }
 
 #[test]
+fn an_altered_report_is_refused_and_nothing_is_proposed() {
+    let rig = Rig::new();
+    let (data, b) = (
+        rig.file("data.json", &dataset()),
+        rig.file("bias.json", &bias("grandparent", 2)),
+    );
+    let out = rig.run(&[
+        "--learn",
+        data.to_str().unwrap(),
+        "--bias",
+        b.to_str().unwrap(),
+    ]);
+    let id = serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = rig.state().join("learned").join(format!("{id}.json"));
+    let mut report: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // The clauses stay valid and the proposal would still be well formed: only the id check, which
+    // covers every line of the report, can see that the search line was edited.
+    let forged = report["canonical"]
+        .as_str()
+        .unwrap()
+        .replace("\nsearch\t", "\nsearch\t9");
+    assert_ne!(forged, report["canonical"].as_str().unwrap());
+    report["canonical"] = Value::String(forged);
+    std::fs::write(&path, report.to_string()).unwrap();
+    let before = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    let out = rig.run(&["--promote-learned", &id]);
+    assert_eq!(out.status.code(), Some(1), "an altered report was promoted");
+    assert!(!rig.state().join("proposals").exists());
+    let after = (
+        snapshot(&constitution()),
+        std::fs::read(&rig.manifest).unwrap(),
+    );
+    assert_eq!(before, after);
+}
+
+#[test]
 fn decisions_are_listed_labeled_exported_and_learned_from_with_the_real_binary() {
     use veritas_engine::decisions::{Entry, record};
     let rig = Rig::new();

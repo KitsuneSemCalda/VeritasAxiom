@@ -170,11 +170,17 @@ Against the P4 list:
   Aleph or Popper.
 - Not yet examined (next): canonicalization and duplicates beyond variable renaming, join ordering,
   overfitting on small datasets, the quality of the holdout counts when the holdout is tiny.
-- Proposed smallest change, awaiting the operator: add lines to the canonical report text (bias
-  values, limits used, counts of candidates rejected per reason, a count of examples per source) and
-  show them in the stored summary and the Observatory. New lines only; the `clause` and `search`
-  lines keep their shape so `--promote-learned` and reports already stored keep working. It changes
-  the id of every new report, and the header `report v1` would become `v2`.
+- Done (operator approved 2026-12-26): report format v2, additive. The canonical text gains
+  `budget`, `rejected`, `restriction` and `source` lines after every v1 line; the stored summary, the
+  `--learn` output and the Observatory table show them (older reports show "not recorded"). A report
+  stored as v1 still lists as valid and still promotes (test). New ids differ from old ones.
+  Mutations by hand on the new code: counters swapped, budget line dropped, `exhausted` forgotten on
+  a step-limited skip, the two skip causes merged, sources swapped, restrictions not stored: all
+  detected; one (skip causes merged) survived until a direct test of the two methods was added,
+  because no candidate the search generates today is refused by the evaluator.
+- Still open for P4: independent evaluation of a stored hypothesis against another dataset (engine
+  surface); canonicalization and duplicates beyond variable renaming; join ordering; overfitting on
+  small datasets and tiny holdouts; steps used remain uncounted by the operator's choice.
 
 ### P3 first findings (2026-12-26, at `daa226dc0`)
 

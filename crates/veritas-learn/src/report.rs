@@ -32,11 +32,39 @@ pub struct SearchStats {
     pub generated: usize,
     /// Candidates solved.
     pub evaluated: usize,
-    /// Candidates the evaluator refused, left out.
+    /// Candidates left out without a verdict: the sum of `skipped_budget` and `skipped_refused`.
     pub skipped: usize,
+    /// Of `skipped`, the ones whose solve ran out of steps: they were not judged and may have been
+    /// good rules.
+    pub skipped_budget: usize,
+    /// Of `skipped`, the ones the evaluator refused (a clause that does not parse back, does not
+    /// stratify or fails for another reason).
+    pub skipped_refused: usize,
+    /// Candidates judged and dropped because they derived fewer positives than `min_support`
+    /// (and were within the false-positive limit). Counted per judgement: the recursive stage
+    /// may judge the same candidate again after a clause is added.
+    pub rejected_support: usize,
+    /// Candidates judged and dropped because they derived more negatives than
+    /// `max_false_positives`, whatever their support. Counted per judgement, as above.
+    pub rejected_false_positives: usize,
     /// True when a limit stopped the search: some candidates were never judged, so a missing rule
     /// does not show that none exists.
     pub exhausted: bool,
+}
+
+impl SearchStats {
+    /// A candidate whose solve ran out of steps: not judged, and the search is not exhaustive.
+    pub(crate) fn skip_budget(&mut self) {
+        self.skipped += 1;
+        self.skipped_budget += 1;
+        self.exhausted = true;
+    }
+
+    /// A candidate the evaluator refused.
+    pub(crate) fn skip_refused(&mut self) {
+        self.skipped += 1;
+        self.skipped_refused += 1;
+    }
 }
 
 /// The outcome of one search.
@@ -64,6 +92,28 @@ pub struct Report {
     pub holdout: Metrics,
     /// The cost.
     pub search: SearchStats,
+    /// What the search was allowed to build: the lines of the canonical bias (target, body
+    /// predicates, the numeric limits, the predicates the constitution reserves). Their SHA-256
+    /// is `bias_digest`, so a reader can check that these are the ones that were used.
+    pub restrictions: Vec<String>,
+    /// What the search was allowed to spend: candidates generated, candidates solved, and steps
+    /// per solve. Not part of `bias_digest`.
+    pub budget: Budget,
+    /// The whole dataset's examples by the label their author gave as `source`:
+    /// (label, positives, negatives), in label order. A label is a claim by whoever wrote the
+    /// dataset; nothing here shows it is true.
+    pub sources: Vec<(String, usize, usize)>,
+}
+
+/// The limits one search ran under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    /// Most candidate clauses generated.
+    pub max_candidates: usize,
+    /// Most candidates solved.
+    pub max_evaluations: usize,
+    /// Most inference steps in one solve.
+    pub max_steps: u64,
 }
 
 impl Report {
@@ -76,7 +126,7 @@ impl Report {
     /// The text the id hashes: every field, in a fixed order.
     #[must_use]
     pub fn canonical(&self) -> String {
-        let mut out = String::from("veritas-learn report v1\n");
+        let mut out = String::from("veritas-learn report v2\n");
         let _ = writeln!(out, "dataset\t{}", self.dataset.as_str());
         let _ = writeln!(out, "bias\t{}", self.bias_digest);
         let _ = writeln!(out, "learner\t{}", self.learner);
@@ -111,6 +161,24 @@ impl Report {
             "search\t{}\t{}\t{}\t{}",
             s.generated, s.evaluated, s.skipped, s.exhausted
         );
+        // New in v2, after every v1 line and in lines of their own: a reader of v1 text that looks
+        // up `clause` and `search` finds them where they were.
+        let _ = writeln!(
+            out,
+            "budget\t{}\t{}\t{}",
+            self.budget.max_candidates, self.budget.max_evaluations, self.budget.max_steps
+        );
+        let _ = writeln!(
+            out,
+            "rejected\t{}\t{}\t{}\t{}",
+            s.rejected_support, s.rejected_false_positives, s.skipped_budget, s.skipped_refused
+        );
+        for line in &self.restrictions {
+            let _ = writeln!(out, "restriction\t{line}");
+        }
+        for (label, positives, negatives) in &self.sources {
+            let _ = writeln!(out, "source\t{label}\t{positives}\t{negatives}");
+        }
         out
     }
 

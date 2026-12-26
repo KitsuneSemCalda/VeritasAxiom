@@ -175,6 +175,22 @@ fn stored(report: &Report) -> Json {
             "holdout": metrics(&report.holdout),
             "generated": report.search.generated, "evaluated": report.search.evaluated,
             "skipped": report.search.skipped, "exhausted": report.search.exhausted,
+            // Since report v2. A v1 report on disk has none of these, and says so by lacking them.
+            "restrictions": report.restrictions,
+            "budget": {
+                "max_candidates": report.budget.max_candidates,
+                "max_evaluations": report.budget.max_evaluations,
+                "max_steps": report.budget.max_steps,
+            },
+            "rejected": {
+                "below_min_support": report.search.rejected_support,
+                "over_max_false_positives": report.search.rejected_false_positives,
+                "not_judged_out_of_steps": report.search.skipped_budget,
+                "refused_by_the_evaluator": report.search.skipped_refused,
+            },
+            "sources": report.sources.iter().map(|(label, positives, negatives)| json!({
+                "source": label, "positives": positives, "negatives": negatives,
+            })).collect::<Vec<_>>(),
         },
     })
 }

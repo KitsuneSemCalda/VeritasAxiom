@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
+use sha2::Digest as _;
 use veritas_infer::Limits;
 
 use crate::search::{generate, split};
@@ -1208,5 +1209,228 @@ fn the_report_does_not_depend_on_the_order_the_dataset_was_given_in() {
             + a.holdout.false_negatives
             > 0,
         "the holdout was empty: {a:#?}"
+    );
+}
+
+// ---- P4: what a report says about the search ---------------------------------------------------
+
+fn lines_starting<'a>(text: &'a str, prefix: &str) -> Vec<&'a str> {
+    text.lines().filter(|l| l.starts_with(prefix)).collect()
+}
+
+#[test]
+fn a_report_carries_the_restrictions_it_was_searched_under_and_they_hash_to_the_digest() {
+    let mut bias = grandparent_bias();
+    bias.max_body = 2;
+    bias.max_false_positives = 1;
+    let report = learn(&family_dataset(&[]), &bias, &SearchLimits::default()).unwrap();
+    assert!(
+        report
+            .restrictions
+            .contains(&"limits\t2\t4\tfalse\tfalse\ttrue\t1\t2\t0".to_owned()),
+        "{:?}",
+        report.restrictions
+    );
+    assert!(
+        report
+            .restrictions
+            .contains(&"target\tgrandparent\t2".to_owned())
+    );
+    assert!(report.restrictions.contains(&"body\tparent\t2".to_owned()));
+    // What is stored is what was hashed, so a reader can check it.
+    let text = format!(
+        "veritas-learn bias v1\n{}\n",
+        report.restrictions.join("\n")
+    );
+    assert_eq!(
+        crate::bias::hex(&sha2::Sha256::digest(text.as_bytes())),
+        report.bias_digest
+    );
+    assert!(report.canonical().contains("\nrestriction\tlimits\t2\t4\t"));
+}
+
+#[test]
+fn a_report_carries_the_budget_and_two_runs_that_differ_only_in_it_differ_in_the_report() {
+    let bias = grandparent_bias();
+    let spent = SearchLimits::default();
+    let cut = SearchLimits {
+        max_evaluations: 2,
+        ..SearchLimits::default()
+    };
+    let (a, b) = (
+        learn(&family_dataset(&[]), &bias, &spent).unwrap(),
+        learn(&family_dataset(&[]), &bias, &cut).unwrap(),
+    );
+    // The digest covers the bias and not the limits: it cannot tell these two apart. The report can.
+    assert_eq!(a.bias_digest, b.bias_digest);
+    assert_ne!(a.budget, b.budget);
+    assert_eq!(
+        (
+            b.budget.max_candidates,
+            b.budget.max_evaluations,
+            b.budget.max_steps
+        ),
+        (20_000, 2, 100_000)
+    );
+    assert_ne!(a.id(), b.id());
+    assert!(b.search.exhausted && b.search.evaluated == 2);
+    assert!(b.canonical().contains("\nbudget\t20000\t2\t100000\n"));
+}
+
+#[test]
+fn every_candidate_is_counted_once_by_the_reason_it_was_dropped() {
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let s = report.search;
+    // Both ways of failing the bias happen on this data, and are told apart.
+    assert!(s.rejected_false_positives > 0, "{s:?}");
+    assert!(s.rejected_support > 0, "{s:?}");
+    // Nothing is counted twice: the drops, the skips and the clauses kept fit inside what was solved.
+    assert_eq!(s.skipped, s.skipped_budget + s.skipped_refused);
+    assert!(
+        s.rejected_support + s.rejected_false_positives + s.skipped + report.hypothesis.len()
+            <= s.evaluated + s.skipped,
+        "{s:?}"
+    );
+    let line = lines_starting(&report.canonical(), "rejected\t")[0].to_owned();
+    assert_eq!(
+        line,
+        format!(
+            "rejected\t{}\t{}\t{}\t{}",
+            s.rejected_support, s.rejected_false_positives, s.skipped_budget, s.skipped_refused
+        )
+    );
+}
+
+#[test]
+fn a_candidate_whose_solve_runs_out_of_steps_is_counted_as_not_judged() {
+    let tight = SearchLimits {
+        solve: Limits { max_steps: 12 },
+        ..SearchLimits::default()
+    };
+    let report = learn(&family_dataset(&[]), &grandparent_bias(), &tight).unwrap();
+    let s = report.search;
+    assert!(s.skipped_budget > 0, "{s:?}");
+    assert!(
+        s.exhausted,
+        "a candidate that was not judged must say the search is not exhaustive"
+    );
+    assert_eq!(s.skipped, s.skipped_budget + s.skipped_refused);
+}
+
+#[test]
+fn a_report_counts_the_examples_by_the_source_label_they_carry() {
+    let ex = |id: &str, atom: &str, source: &str| Example::new(id, atom, source).unwrap();
+    let data = Dataset::new(
+        vec![
+            fact("parent(a, b)"),
+            fact("parent(b, c)"),
+            fact("parent(c, d)"),
+        ],
+        vec![
+            ex("p1", "grandparent(a, c)", "reviewer-1"),
+            ex("p2", "grandparent(b, d)", "reviewer-1"),
+        ],
+        vec![
+            ex("n1", "grandparent(a, b)", "reviewer-2"),
+            ex("n2", "grandparent(a, d)", "reviewer-1"),
+        ],
+    )
+    .unwrap();
+    let report = learn(&data, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    assert_eq!(
+        report.sources,
+        vec![
+            ("reviewer-1".to_owned(), 2, 1),
+            ("reviewer-2".to_owned(), 0, 1)
+        ]
+    );
+    assert!(report.canonical().contains("\nsource\treviewer-1\t2\t1\n"));
+}
+
+#[test]
+fn the_new_lines_come_after_every_v1_line_and_leave_them_where_they_were() {
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let text = report.canonical();
+    let kinds: Vec<&str> = text
+        .lines()
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    let first = |kind: &str| kinds.iter().position(|k| *k == kind).unwrap();
+    let last = |kind: &str| kinds.iter().rposition(|k| *k == kind).unwrap();
+    assert_eq!(kinds[0], "veritas-learn report v2");
+    assert!(last("clause") < first("train") && first("train") < first("holdout"));
+    assert!(first("holdout") < first("search") && first("search") < first("budget"));
+    assert!(first("budget") < first("rejected") && first("rejected") < first("restriction"));
+    assert!(last("restriction") < first("source"));
+    // What `--promote-learned` reads keeps its shape: five fields on a `clause` and a `search` line,
+    // the last of `search` being `exhausted`.
+    for line in lines_starting(&text, "clause\t") {
+        assert_eq!(line.split('\t').count(), 5, "{line}");
+    }
+    let search = lines_starting(&text, "search\t")[0];
+    assert_eq!(search.split('\t').count(), 5);
+    assert_eq!(search.split('\t').nth(4), Some("false"));
+}
+
+#[test]
+fn the_two_reasons_for_dropping_a_candidate_are_not_swapped_or_merged() {
+    // With a false-positive limit nothing can exceed, no candidate is dropped for false positives,
+    // however many are dropped for want of support.
+    let mut lax = grandparent_bias();
+    lax.max_false_positives = 1_000;
+    let report = learn(&family_dataset(&[]), &lax, &SearchLimits::default()).unwrap();
+    assert_eq!(
+        report.search.rejected_false_positives, 0,
+        "{:?}",
+        report.search
+    );
+    assert!(report.search.rejected_support > 0, "{:?}", report.search);
+    // With a support floor nothing can miss, no candidate is dropped for support, and the ones that
+    // derive a negative are still dropped for false positives.
+    let mut eager = grandparent_bias();
+    eager.min_support = 1;
+    let report = learn(&family_dataset(&[]), &eager, &SearchLimits::default()).unwrap();
+    assert!(
+        report.search.rejected_false_positives > 0,
+        "{:?}",
+        report.search
+    );
+    // A candidate with no positive at all is below any floor, so it is still counted as such.
+    assert!(report.search.rejected_support > 0, "{:?}", report.search);
+}
+
+#[test]
+fn the_two_kinds_of_skip_are_kept_apart_and_only_running_out_of_steps_ends_exhaustiveness() {
+    // No candidate `learn` generates today is refused by the evaluator (the background holds only
+    // facts and the target is never negated), so this branch is checked on its own.
+    let mut s = crate::SearchStats {
+        generated: 0,
+        evaluated: 0,
+        skipped: 0,
+        skipped_budget: 0,
+        skipped_refused: 0,
+        rejected_support: 0,
+        rejected_false_positives: 0,
+        exhausted: false,
+    };
+    s.skip_refused();
+    assert_eq!(
+        (s.skipped, s.skipped_budget, s.skipped_refused, s.exhausted),
+        (1, 0, 1, false)
+    );
+    s.skip_budget();
+    assert_eq!(
+        (s.skipped, s.skipped_budget, s.skipped_refused, s.exhausted),
+        (2, 1, 1, true)
     );
 }

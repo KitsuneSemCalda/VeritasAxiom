@@ -160,12 +160,18 @@ const views = {
     const l = await api('learned');
     if (fail(view, l)) return;
     view.appendChild(el('p', l.meaning + '. Nothing is added to the constitution for you.', 'muted'));
-    view.appendChild(table(['report', 'checked', 'rules', 'train (tp/fp/fn/tn)', 'held out (tp/fp/fn/tn)', 'search stopped early'],
+    view.appendChild(table(['report', 'checked', 'rules', 'train (tp/fp/fn/tn)', 'held out (tp/fp/fn/tn)', 'search stopped early', 'limits (candidates/solves/steps)', 'dropped (support/false pos.)', 'not judged', 'sources (label: pos/neg)'],
       l.reports.map((r) => {
-        if (!r.valid) return { cells: [r.file, badge('invalid', 'agent'), r.why, '', '', ''] };
+        if (!r.valid) return { cells: [r.file, badge('invalid', 'agent'), r.why, '', '', '', '', '', '', ''] };
         const s = r.summary;
         const m = (x) => [x.true_positives, x.false_positives, x.false_negatives, x.true_negatives].join('/');
-        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout), s.exhausted ? 'yes' : 'no'] };
+        // Reports written before format v2 do not have these fields: say so, do not show zeros.
+        const old = 'not recorded (older report)';
+        const b = s.budget ? [s.budget.max_candidates, s.budget.max_evaluations, s.budget.max_steps].join('/') : old;
+        const d = s.rejected ? s.rejected.below_min_support + '/' + s.rejected.over_max_false_positives : old;
+        const n = s.rejected ? String(s.rejected.not_judged_out_of_steps) : old;
+        const src = s.sources ? s.sources.map((x) => x.source + ': ' + x.positives + '/' + x.negatives).join('; ') : old;
+        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout), s.exhausted ? 'yes' : 'no', b, d, n, src] };
       })));
   },
 };

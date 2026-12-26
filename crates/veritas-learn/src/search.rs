@@ -11,7 +11,7 @@ use crate::clause::Clause;
 use crate::dataset::{Dataset, Example};
 use crate::error::LearnError;
 use crate::eval::{Coverage, evaluate};
-use crate::report::{LearnedClause, Report, SearchStats};
+use crate::report::{Budget, LearnedClause, Report, SearchStats};
 
 /// Search for clauses that derive the positive examples and few or none of the negative ones.
 ///
@@ -41,6 +41,10 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         generated: texts.len(),
         evaluated: 0,
         skipped: 0,
+        skipped_budget: 0,
+        skipped_refused: 0,
+        rejected_support: 0,
+        rejected_false_positives: 0,
         exhausted: truncated,
     };
     let mut kept: Vec<Candidate> = Vec::new();
@@ -50,7 +54,7 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
             break;
         }
         let Ok(clause) = Clause::parse(text) else {
-            stats.skipped += 1;
+            stats.skip_refused();
             continue;
         };
         stats.evaluated += 1;
@@ -63,7 +67,11 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
                     .filter_map(|(i, &c)| c.then_some(i))
                     .collect();
                 let negatives = coverage.negatives().iter().filter(|&&c| c).count();
-                if positives.len() >= bias.min_support && negatives <= bias.max_false_positives {
+                if negatives > bias.max_false_positives {
+                    stats.rejected_false_positives += 1;
+                } else if positives.len() < bias.min_support {
+                    stats.rejected_support += 1;
+                } else {
                     kept.push(Candidate {
                         clause,
                         positives,
@@ -73,10 +81,9 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
             }
             Err(LearnError::Infer(InferError::BudgetExceeded { .. })) => {
                 // Not judged: it may have been a good rule.
-                stats.skipped += 1;
-                stats.exhausted = true;
+                stats.skip_budget();
             }
-            Err(_) => stats.skipped += 1,
+            Err(_) => stats.skip_refused(),
         }
     }
 
@@ -104,6 +111,18 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         holdout: evaluate(&holdout, &clauses, limits.solve)?.metrics(),
         hypothesis,
         search: stats,
+        restrictions: bias
+            .canonical()
+            .lines()
+            .skip(1)
+            .map(str::to_owned)
+            .collect(),
+        budget: Budget {
+            max_candidates: limits.max_candidates,
+            max_evaluations: limits.max_evaluations,
+            max_steps: limits.solve.max_steps,
+        },
+        sources: sources(dataset),
     })
 }
 
@@ -129,7 +148,7 @@ fn add_recursive(
     for text in &texts {
         match Clause::parse(text) {
             Ok(clause) => candidates.push(clause),
-            Err(_) => stats.skipped += 1,
+            Err(_) => stats.skip_refused(),
         }
     }
     let mut current: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
@@ -154,18 +173,16 @@ fn add_recursive(
                 Ok(now) => {
                     let gain = count(now.positives()).saturating_sub(had_positives);
                     let negatives = count(now.negatives());
-                    if gain >= bias.min_support
-                        && negatives <= bias.max_false_positives
-                        && best.as_ref().is_none_or(|(_, g, _)| gain > *g)
-                    {
+                    if negatives > bias.max_false_positives {
+                        stats.rejected_false_positives += 1;
+                    } else if gain < bias.min_support {
+                        stats.rejected_support += 1;
+                    } else if best.as_ref().is_none_or(|(_, g, _)| gain > *g) {
                         best = Some((at, gain, now));
                     }
                 }
-                Err(LearnError::Infer(InferError::BudgetExceeded { .. })) => {
-                    stats.skipped += 1;
-                    stats.exhausted = true;
-                }
-                Err(_) => stats.skipped += 1,
+                Err(LearnError::Infer(InferError::BudgetExceeded { .. })) => stats.skip_budget(),
+                Err(_) => stats.skip_refused(),
             }
         }
         let Some((at, gain, now)) = best else {
@@ -221,12 +238,11 @@ fn prune(
             }
             Ok(_) => at += 1,
             Err(LearnError::Infer(InferError::BudgetExceeded { .. })) => {
-                stats.skipped += 1;
-                stats.exhausted = true;
+                stats.skip_budget();
                 at += 1;
             }
             Err(_) => {
-                stats.skipped += 1;
+                stats.skip_refused();
                 at += 1;
             }
         }
@@ -633,4 +649,24 @@ fn permutations(items: &[usize]) -> Vec<Vec<usize>> {
         }
     }
     all
+}
+
+/// The dataset's examples counted by the `source` label they carry: (label, positives, negatives),
+/// in label order.
+fn sources(dataset: &Dataset) -> Vec<(String, usize, usize)> {
+    let mut by: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
+    for example in dataset.positives() {
+        by.entry(example.source().as_str().to_owned())
+            .or_default()
+            .0 += 1;
+    }
+    for example in dataset.negatives() {
+        by.entry(example.source().as_str().to_owned())
+            .or_default()
+            .1 += 1;
+    }
+    by.into_iter()
+        .map(|(label, (p, n))| (label, p, n))
+        .collect()
 }

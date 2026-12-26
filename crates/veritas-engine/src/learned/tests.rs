@@ -374,3 +374,101 @@ fn a_clause_cannot_close_the_fence_and_put_text_outside_the_block() {
     let closes = text.lines().filter(|l| *l == fence).count();
     assert_eq!((opens, closes), (1, 1), "{text}");
 }
+
+/// P4: the stored summary says what the canonical text says, and the canonical text says what the
+/// search was allowed to build and to spend, what it dropped and why, and where the examples came from.
+#[test]
+fn a_stored_report_says_its_restrictions_budget_rejections_and_sources() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let file = d.state().join(DIR).join(format!("{id}.json"));
+    let stored: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let canonical = stored["canonical"].as_str().unwrap();
+    let s = &stored["summary"];
+    assert!(canonical.starts_with("veritas-learn report v2\n"));
+    // Restrictions: the bias values, not only their hash, and the hash is of exactly these.
+    let restrictions: Vec<&str> = s["restrictions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(
+        restrictions.contains(&"target\tgrandparent\t2"),
+        "{restrictions:?}"
+    );
+    assert!(
+        restrictions.iter().any(|l| l.starts_with("limits\t3\t4\t")),
+        "{restrictions:?}"
+    );
+    for line in &restrictions {
+        assert!(
+            canonical.contains(&format!("\nrestriction\t{line}\n")),
+            "{line}"
+        );
+    }
+    // Budget: the limits the run used (the defaults here), equal in both forms.
+    let b = &s["budget"];
+    assert_eq!(
+        (
+            b["max_candidates"].as_u64(),
+            b["max_evaluations"].as_u64(),
+            b["max_steps"].as_u64()
+        ),
+        (Some(20_000), Some(5_000), Some(100_000))
+    );
+    assert!(canonical.contains("\nbudget\t20000\t5000\t100000\n"));
+    // Rejections by reason, equal in both forms.
+    let r = &s["rejected"];
+    let line = format!(
+        "\nrejected\t{}\t{}\t{}\t{}\n",
+        r["below_min_support"],
+        r["over_max_false_positives"],
+        r["not_judged_out_of_steps"],
+        r["refused_by_the_evaluator"]
+    );
+    assert!(canonical.contains(&line), "{line} not in {canonical}");
+    assert!(r["over_max_false_positives"].as_u64().unwrap() > 0);
+    // Origin: the label the fixture gave its examples, with the counts.
+    assert_eq!(
+        s["sources"],
+        json!([{"source": "test", "positives": 5, "negatives": 5}])
+    );
+    assert!(canonical.contains("\nsource\ttest\t5\t5\n"));
+}
+
+/// A report written before format v2 is still a valid stored report and still promotes: its id is the
+/// hash of its own text, and `promote` reads only the `clause` and `search` lines.
+#[test]
+fn a_report_stored_in_the_v1_format_still_lists_as_valid_and_promotes() {
+    use sha2::{Digest, Sha256};
+    let d = Dir::new();
+    let canonical = "veritas-learn report v1\n\
+        dataset\t0000000000000000000000000000000000000000000000000000000000000000\n\
+        bias\t1111111111111111111111111111111111111111111111111111111111111111\n\
+        learner\t0.1.5\n\
+        examples\t5\t5\t0\t0\n\
+        clause\tfalse\t5\t0\tgrandparent(V0, V1) :- parent(V0, V2), parent(V2, V1).\n\
+        train\t5\t0\t0\t5\n\
+        holdout\t0\t0\t0\t0\n\
+        search\t200\t200\t0\tfalse\n";
+    let id: String = Sha256::digest(canonical.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = d.state().join(DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{id}.json")),
+        json!({"version": 1, "id": id, "canonical": canonical, "summary": {}}).to_string(),
+    )
+    .unwrap();
+    let listed = list(&d.state());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["valid"], true, "{listed:?}");
+    let proposal = promote(&model(), &d.state(), &id).unwrap();
+    let markdown = std::fs::read_to_string(proposal.markdown).unwrap();
+    assert!(markdown.contains("grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1)."));
+    // `search` says the budget held, so the proposal does not claim it ran out.
+    assert!(!markdown.contains("ran out of budget"), "{markdown}");
+}

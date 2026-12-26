@@ -95,14 +95,31 @@ Bias {
 ```
 Hypothesis { clauses: Vec<Clause> }                // rendered as Datalog text, in a fixed order
 Metrics    { tp, fp, fn_, tn }                     // integers
-Report {
+Report {                                           // format v2 (v1 lacked the last four fields)
   id: sha256 of the canonical report body,
   dataset: DatasetVersion, bias_digest, learner: crate version,
   hypothesis, train: Metrics, holdout: Metrics,
-  search: { candidates_examined, candidates_skipped, steps_used, exhausted: bool }
+  search: { generated, evaluated, skipped, exhausted,
+            skipped_budget, skipped_refused, rejected_support, rejected_false_positives },
+  restrictions: the lines of the canonical bias (their SHA-256 is bias_digest),
+  budget: { max_candidates, max_evaluations, max_steps },   // not part of bias_digest
+  sources: the dataset's examples counted by their `source` label
 }
 ```
 
+- **What a report says about its own search (v2, 2026-12-26).** `restrictions` holds the bias
+  values and the predicates the constitution reserves, so a reader sees what the search was allowed
+  to build and can check that they hash to `bias_digest`. `budget` holds the limits it ran under:
+  they are not part of the bias, so the digest alone cannot tell a run cut at 2 evaluations from one
+  that ran to 5,000. `rejected_*` count candidates that were judged and dropped, by reason: more
+  negatives than `max_false_positives` is checked first, then fewer positives than `min_support`, so
+  a candidate that fails both counts as the first. They count judgements, not distinct candidates:
+  the recursive stage may judge the same candidate again after a clause is added. `skipped` is
+  `skipped_budget` (the solve ran out of steps: not judged, so the search is not exhaustive) plus
+  `skipped_refused` (the evaluator refused it; no candidate the search generates today is, so this
+  is a defensive count). `sources` is a claim by whoever wrote the dataset, like the label itself.
+  The new lines come after every v1 line in the canonical text and leave the shape of the `clause`
+  and `search` lines alone, so a report stored as v1 still lists as valid and still promotes.
 - **Metrics are integers.** Precision and recall are reported as the counts they come from and
   compared by cross-multiplication. No floats in anything that orders or selects, so the result
   cannot differ between machines. A display form may print a decimal.
@@ -277,7 +294,8 @@ Answered by the operator; each changes the plan above as noted.
    no arguments or values (`observatory.md`); an export may only contain fields that file already
    keeps, and a test puts a secret in every position, as that file's test does.
 4. **Noise: both.** The defaults stay `max_false_positives = 0` and `min_support = 2`; the bias can
-   raise the first and change the second, and the report prints the values used. A rule accepted
+   raise the first and change the second, and the report prints the values used (since format v2;
+   before it only a hash of them was stored). A rule accepted
    with false positives is marked in the report, and `--promote-learned` states it in the proposal.
 5. **Promotion: both formats.** `--promote-learned` writes the `veritas` block and a patch against
    `constitution/`, both under the state directory's proposals folder. Neither is applied by the

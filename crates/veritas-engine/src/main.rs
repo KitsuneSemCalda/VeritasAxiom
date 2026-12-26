@@ -775,6 +775,9 @@ fn run_learn(
                     "train": {"true_positives": report.train.true_positives, "false_positives": report.train.false_positives, "false_negatives": report.train.false_negatives, "true_negatives": report.train.true_negatives},
                     "holdout": {"true_positives": report.holdout.true_positives, "false_positives": report.holdout.false_positives, "false_negatives": report.holdout.false_negatives, "true_negatives": report.holdout.true_negatives},
                     "exhausted": report.search.exhausted,
+                    "restrictions": report.restrictions,
+                    "budget": {"max_candidates": report.budget.max_candidates, "max_evaluations": report.budget.max_evaluations, "max_steps": report.budget.max_steps},
+                    "searched": {"generated": report.search.generated, "evaluated": report.search.evaluated, "below_min_support": report.search.rejected_support, "over_max_false_positives": report.search.rejected_false_positives, "not_judged_out_of_steps": report.search.skipped_budget, "refused_by_the_evaluator": report.search.skipped_refused},
                     "next": "a candidate for you to read; nothing was added to the constitution",
                 }))
                 .unwrap_or_default()

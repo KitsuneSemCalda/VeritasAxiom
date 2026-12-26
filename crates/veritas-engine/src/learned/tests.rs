@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::{Value as Json, json};
 use veritas_infer::{Limits, Model, Program};
 
-use super::{DIR, list, promote, render, run};
+use super::{DIR, list, promote, read_one, render, run};
 
 fn model() -> Model {
     Program::parse("risk(X) :- danger(X).\ndanger(fire).\n")
@@ -297,6 +297,40 @@ fn a_report_that_fails_its_id_check_is_not_promoted() {
     let error = promote(&model(), &d.state(), &id).unwrap_err();
     assert!(error.contains("not a valid"), "{error}");
     assert!(!d.state().join("proposals").exists());
+}
+
+/// LR-4: a stored report whose hash is consistent (anyone who can write the state directory can
+/// make one) but whose clause is not the engine's own canonical single-line text is not promoted:
+/// the proposal carries what the engine wrote, never the writer's spelling of it.
+#[test]
+fn a_consistent_report_with_a_clause_that_is_not_canonical_is_not_promoted() {
+    use sha2::{Digest, Sha256};
+    let d = Dir::new();
+    let id = learned(&d);
+    let dir = d.state().join(DIR);
+    let path = dir.join(format!("{id}.json"));
+    let mut value: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let canonical = value["canonical"].as_str().unwrap().to_owned();
+    let honest = "grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1).";
+    let spelled = "grandparent(V0,V1):-parent(V0,V2),parent(V2,V1).";
+    assert!(canonical.contains(honest), "{canonical}");
+    // Control: the parser accepts the other spelling, so only the canonical check can refuse it.
+    assert!(veritas_learn::Clause::parse(spelled).is_ok());
+    let forged = canonical.replace(honest, spelled);
+    let forged_id: String = Sha256::digest(forged.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    value["canonical"] = Json::String(forged);
+    value["id"] = Json::String(forged_id.clone());
+    std::fs::write(dir.join(format!("{forged_id}.json")), value.to_string()).unwrap();
+    // The forgery passes the integrity check, so the refusal below is the canonical-form check's.
+    assert_eq!(read_one(&dir, &format!("{forged_id}.json"))["valid"], true);
+    let error = promote(&model(), &d.state(), &forged_id).unwrap_err();
+    assert!(error.contains("canonical"), "{error}");
+    assert!(!d.state().join("proposals").exists());
+    // Control: the honest report still promotes.
+    assert!(promote(&model(), &d.state(), &id).is_ok());
 }
 
 #[test]

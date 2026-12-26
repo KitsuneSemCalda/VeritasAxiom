@@ -1,0 +1,160 @@
+# Deliberate defects for scripts/boundary-mutations.py. Each one is a single edit of the code that
+# enforces a boundary of docs/security-boundaries.md; `test` is the cargo command that must fail
+# with it and pass without it. `old` must occur exactly once in `file`.
+# expect = "equivalent" marks a mutant shown not to change behavior (it has to survive).
+
+[[mutation]]
+id = "HK-6.1"
+boundary = "HK-6"
+what = "drop ~/.claude/settings.json from the guarded paths"
+file = "crates/veritas-engine/src/guard.rs"
+old = "        guarded.push(home.join(\".claude\").join(\"settings.json\"));\n"
+new = ''
+test = ["test", "-p", "veritas-engine", "--lib", "guard::"]
+
+[[mutation]]
+id = "HK-6.2"
+boundary = "HK-6"
+what = "keep relative paths in the guarded list"
+file = "crates/veritas-engine/src/guard.rs"
+old = "    guarded.retain(|p| p.is_absolute());\n"
+new = ''
+test = ["test", "-p", "veritas-engine", "--lib", "guard::"]
+
+[[mutation]]
+id = "HK-6.3"
+boundary = "HK-6"
+what = "a CODEX_HOME that is empty is not ignored explicitly (the absolute-path filter already drops it)"
+file = "crates/veritas-engine/src/guard.rs"
+old = '''        .filter(|dir| !dir.as_os_str().is_empty());'''
+new = '''        ;'''
+test = ["test", "-p", "veritas-engine", "--lib", "guard::"]
+expect = "equivalent"
+
+[[mutation]]
+id = "HK-6.4"
+boundary = "HK-6"
+what = "protect a state or skills directory by its given name only, not its real path"
+file = "crates/veritas-engine/src/guard.rs"
+old = "        protected.extend(dir.canonicalize().ok());\n"
+new = ''
+test = ["test", "-p", "veritas-engine", "--lib", "guard::"]
+
+[[mutation]]
+id = "HK-6.5"
+boundary = "HK-6"
+what = "XDG_DATA_HOME takes precedence over AI_MEMORY_DATA_DIR"
+file = "crates/veritas-engine/src/guard.rs"
+old = 'env.ai_memory_data_dir.clone().or_else(|| {'
+new = 'env.xdg_data_home.as_ref().map(|d| d.join("ai-memory")).or_else(|| {'
+test = ["test", "-p", "veritas-engine", "--lib", "guard::"]
+
+[[mutation]]
+id = "HK-6.6"
+boundary = "HK-6"
+what = "keep the manifest by the name given, not its real path"
+file = "crates/veritas-engine/src/guard.rs"
+old = '[Some(manifest.to_owned()), manifest.canonicalize().ok()]'
+new = '[Some(manifest.to_owned())]'
+test = ["test", "-p", "veritas-engine", "--lib", "guard::"]
+
+[[mutation]]
+id = "LR-2.1"
+boundary = "LR-2"
+what = "list a stored report as valid without comparing its id to the hash of its text"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    if hex != id || format!("{id}.json") != name {'
+new = '    if false {'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-2.2"
+boundary = "LR-2"
+what = "trust a report whose file name is not its id"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    if hex != id || format!("{id}.json") != name {'
+new = '    if hex != id {'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-6.1"
+boundary = "LR-6"
+what = "a step that needs a trusted origin is accepted from any origin"
+file = "crates/veritas-engine/src/epistemic.rs"
+old = '''        if holds(model, &step("step_needs_trusted_origin"))
+            && !holds(model, &format!("trusted_origin({})", r.origin))
+        {'''
+new = '''        if holds(model, &step("step_needs_trusted_origin")) && false {'''
+test = ["test", "-p", "veritas-engine", "--test", "epistemic"]
+
+[[mutation]]
+id = "LR-1.1"
+boundary = "LR-1"
+what = "no predicate is reserved: a learned rule may define what the constitution defines"
+file = "crates/veritas-engine/src/learned.rs"
+old = "        .filter(|p| model.knows(&p.pred))\n"
+new = "        .filter(|_| false)\n"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-1.2"
+boundary = "LR-1"
+what = "the reserved filter is inverted: only unknown predicates are reserved"
+file = "crates/veritas-engine/src/learned.rs"
+old = "        .filter(|p| model.knows(&p.pred))\n"
+new = "        .filter(|p| !model.knows(&p.pred))\n"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-4.1"
+boundary = "LR-4"
+what = "the code fence is always three backticks, so a clause with a longer run can close the block"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    let fence = "`".repeat((longest + 1).max(3));'
+new = "    let _ = longest;\n    let fence = \"```\".to_owned();"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-4.2"
+boundary = "LR-4"
+what = "promote a clause whose head the constitution now defines"
+file = "crates/veritas-engine/src/learned.rs"
+old = '        if model.knows(&clause.rule().head.pred) {'
+new = '        if false && model.knows(&clause.rule().head.pred) {'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-4.3"
+boundary = "LR-4"
+what = "promote a report that fails its stored-report check"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    if report["valid"] != true {'
+new = '    if false && report["valid"] != true {'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-4.4"
+boundary = "LR-4"
+what = "accept a clause that is not in canonical single-line form"
+file = "crates/veritas-engine/src/learned.rs"
+old = "        if clause.as_str() != text || text.contains(['\\n', '\\r']) {"
+new = "        if false {"
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-4.5"
+boundary = "LR-4"
+what = "promote an empty report (nothing learned) as a proposal"
+file = "crates/veritas-engine/src/learned.rs"
+old = '    if clauses.is_empty() {'
+new = '    if false && clauses.is_empty() {'
+test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LR-5.1"
+boundary = "LR-5"
+what = "an agent's bias file may set its own search limits"
+file = "crates/veritas-engine/src/learned.rs"
+old = "    if !own_limits\n        && ("
+new = "    if false\n        && ("
+test = ["test", "-p", "veritas-engine", "--test", "learn_agent"]

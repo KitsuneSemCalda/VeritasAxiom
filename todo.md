@@ -134,6 +134,48 @@ Every historical finding has a current disposition or an explicit reproduction b
 
 ## P0. Evidence and deduction
 
+### P4 first findings (2026-12-26, `veritas-learn` and `learned.rs` at `9e93d0a1c`)
+
+Read: `docs/design/learn.md`, `report.rs`, `bias.rs`, `search.rs`, `eval.rs`, `learned.rs`. Reproduced
+with the real binary on a scratch fixture (grandparent from parent, two runs: same dataset and bias
+values, `max_evaluations` 200 and 2) with a temporary manifest outside the repository.
+
+What a stored report carries: dataset version (hash), bias digest (hash), learner version, example
+counts for train and holdout, each accepted clause with the positives and negatives it adds, train
+and holdout confusion counts, and generated/evaluated/skipped/exhausted.
+
+Against the P4 list:
+- Confirmed, not in the report: **the search restrictions**. `bias` is a hash of the bias values
+  (`max_body`, `max_vars`, `negation`, `recursion`, `linked`, `max_false_positives`, `min_support`,
+  `holdout_one_in`, reserved predicates). A reader cannot see them without the original bias file.
+  `learn.md` decision 4 says the report prints `min_support` and `max_false_positives`; neither the
+  stored report nor the `--learn` output does.
+- Confirmed, not in the report: **the budget limits**. `max_candidates`, `max_evaluations` and
+  `max_steps` are not part of the bias digest and not stored. In the two runs the digest was
+  identical (`2f4d97b3be41cb28...`) while the search stopped at 2 evaluations in one: the report
+  says `exhausted: true` and gives `evaluated: 2`, with no limit to compare it with.
+- Confirmed, not in the report: **the origin of the dataset** beyond its hash. Each example has a
+  `source` label; the report does not summarize them.
+- Confirmed, coarse: **reasons for rejection**. `skipped` merges several causes (evaluator refused,
+  did not stratify, solve failed). Candidates that fail `min_support` or exceed
+  `max_false_positives` are dropped without being counted.
+- Confirmed, by the operator's choice of 2026-12-25: steps used are not counted (documented bound).
+- Confirmed, missing in the engine: **independent evaluation**. `veritas_learn::evaluate` exists; no
+  engine operation measures a stored hypothesis on another dataset. The holdout comes from the same
+  dataset (SHA-256 of the example id, modulo `holdout_one_in`), so it is not independent of how
+  the dataset was collected. Needed by P5 (simulation before promotion).
+- Confirmed, stale text: `learn.md` said "proposed, no code exists yet"; fixed.
+- Documented limits not re-measured here: greedy covering is not minimal, the false-positive limit
+  is per clause, a clause useful only with a recursive one is not found, no comparison with Progol,
+  Aleph or Popper.
+- Not yet examined (next): canonicalization and duplicates beyond variable renaming, join ordering,
+  overfitting on small datasets, the quality of the holdout counts when the holdout is tiny.
+- Proposed smallest change, awaiting the operator: add lines to the canonical report text (bias
+  values, limits used, counts of candidates rejected per reason, a count of examples per source) and
+  show them in the stored summary and the Observatory. New lines only; the `clause` and `search`
+  lines keep their shape so `--promote-learned` and reports already stored keep working. It changes
+  the id of every new report, and the header `report v1` would become `v2`.
+
 ### P3 first findings (2026-12-26, at `daa226dc0`)
 
 - Confirmed, over-claimed: `docs/security-boundaries.md` marked seven rows STRONG on mutations run

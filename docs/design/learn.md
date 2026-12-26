@@ -1,7 +1,10 @@
 # `veritas-learn`: inductive learning of Datalog rules (proposal)
 
-Status: **proposed**, with the operator's answers to the five questions recorded in
-[Decisions](#decisions). No code exists yet.
+Status: **implemented** through the increments listed under [Increments](#increments) (library,
+CLI, promotion, the agent's read-only operation, export from decisions). The text below is the
+original proposal with the operator's answers to the five questions recorded in
+[Decisions](#decisions); where code and text differ, the increments section and the tests say
+what exists. Gaps found by the P4 review of 2026-12-26 are in `todo.md` ("P4 first findings").
 
 ## Purpose
 

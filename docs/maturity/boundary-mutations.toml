@@ -662,7 +662,9 @@ old = '''            let answer = tokio::task::spawn_blocking(move || {
                 server.run_knowledge(&args)
             })
             .await
-            .map_err(|error| McpError::internal_error(format!("the search failed: {error}"), None))?;'''
+            .map_err(|error| {
+                McpError::internal_error(format!("the search failed: {error}"), None)
+            })?;'''
 new = '''            let _slot = slot;
             let answer: Result<Json, McpError> = server.run_knowledge(&args);'''
 test = ["test", "-p", "veritas-engine", "--test", "learn_load"]

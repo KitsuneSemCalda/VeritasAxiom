@@ -132,7 +132,15 @@ Deterministic sequential covering:
 
 1. Enumerate candidate clauses for the target by increasing body length, in a fixed canonical order
    (predicate order from the bias, then variable naming by first occurrence). Isomorphic clauses
-   (equal up to variable renaming) are generated once.
+   (equal up to variable renaming) are generated once, and so is a clause that means the same as a
+   shorter one: if the body maps into the body without one of its literals by a renaming of its own
+   variables (the head's stay), the clause derives the same atoms from any facts and only the
+   shorter one is a candidate (`p(V0, V1), p(V0, V2)` is `p(V0, V1)`). Measured on the candidates
+   of two biases, 22% (344 of 1566) and 50% (56 of 111) were of that kind; leaving them out changed
+   no hypothesis or metric over 300 random datasets (504 learned clauses, negation and recursion
+   included), only `generated`, `evaluated` and the counts of rejections, and the time (-16%). A
+   report made before this change therefore does not reproduce byte for byte: its id is the hash
+   of counts that were larger.
 2. Reject a candidate whose measured coverage of negatives exceeds `max_false_positives` or whose
    coverage of positives is below `min_support`. Both are fields of the bias, defaults 0 and 2
    (decision 4). A rule that fits one example

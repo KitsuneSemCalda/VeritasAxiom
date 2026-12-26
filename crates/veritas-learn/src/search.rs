@@ -456,6 +456,44 @@ impl Generator<'_> {
         }
     }
 
+    /// Whether a body is one the search may propose: every head variable and every variable of a
+    /// negated literal is bound by a positive literal (the evaluator would refuse it otherwise), and,
+    /// when the bias asks, the literals are linked to the head.
+    fn admissible(&self, head: usize, chosen: &[Literal]) -> bool {
+        let bound = |v: usize| {
+            chosen
+                .iter()
+                .any(|((_, negated), args)| !negated && args.contains(&v))
+        };
+        (0..head).all(bound)
+            && chosen
+                .iter()
+                .all(|((_, negated), args)| !negated || args.iter().all(|&v| bound(v)))
+            && (!self.bias.linked || linked(head, chosen))
+    }
+
+    /// Whether some body literal can be left out without changing what the clause means: the whole
+    /// body maps into the rest by a renaming of its own variables (the head's stay), so the two
+    /// clauses derive the same atoms from any facts.
+    ///
+    /// The rest need not be a candidate itself. When a body maps into a proper part of itself, it
+    /// maps onto a smallest such part (its core), and the core is safe and linked whenever the body
+    /// is: the head's variables stay, a negated literal's variables are the images of bound ones, and
+    /// every literal stays connected through the images. So the core is generated, and it is the
+    /// clause that is kept.
+    fn has_redundant_literal(&self, chosen: &[Literal]) -> bool {
+        let head = self.bias.target.arity;
+        (0..chosen.len()).any(|k| {
+            let rest: Vec<Literal> = chosen
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != k)
+                .map(|(_, l)| l.clone())
+                .collect();
+            maps_into(head, chosen, &rest)
+        })
+    }
+
     /// The name and arity of predicate number `p`: a body predicate, or the target.
     fn predicate(&self, p: usize) -> (&str, usize) {
         match self.bias.body.get(p) {
@@ -475,19 +513,8 @@ impl Generator<'_> {
                 return;
             }
         }
-        let positive: BTreeSet<usize> = chosen
-            .iter()
-            .filter(|((_, negated), _)| !negated)
-            .flat_map(|(_, args)| args.iter().copied())
-            .collect();
         let head = self.bias.target.arity;
-        let bound = |v: usize| positive.contains(&v);
-        if !(0..head).all(bound)
-            || chosen
-                .iter()
-                .any(|((_, negated), args)| *negated && !args.iter().all(|&v| bound(v)))
-            || (self.bias.linked && !linked(head, chosen))
-        {
+        if !self.admissible(head, chosen) || self.has_redundant_literal(chosen) {
             return;
         }
         let text = self.canonical(head, chosen);
@@ -669,4 +696,37 @@ fn sources(dataset: &Dataset) -> Vec<(String, usize, usize)> {
     by.into_iter()
         .map(|(label, (p, n))| (label, p, n))
         .collect()
+}
+
+/// Whether every literal of `from` can be sent onto a literal of `into` of the same predicate and
+/// sign by one renaming of the variables at or above `head` (the first `head` stay as they are).
+fn maps_into(head: usize, from: &[Literal], into: &[Literal]) -> bool {
+    fn go(i: usize, from: &[Literal], into: &[Literal], map: &mut Vec<(usize, usize)>) -> bool {
+        let Some((key, args)) = from.get(i) else {
+            return true;
+        };
+        'target: for (other_key, other_args) in into {
+            if other_key != key || other_args.len() != args.len() {
+                continue;
+            }
+            let mark = map.len();
+            for (&a, &b) in args.iter().zip(other_args) {
+                match map.iter().find(|(from_var, _)| *from_var == a) {
+                    Some(&(_, to)) if to != b => {
+                        map.truncate(mark);
+                        continue 'target;
+                    }
+                    Some(_) => {}
+                    None => map.push((a, b)),
+                }
+            }
+            if go(i + 1, from, into, map) {
+                return true;
+            }
+            map.truncate(mark);
+        }
+        false
+    }
+    let mut map: Vec<(usize, usize)> = (0..head).map(|v| (v, v)).collect();
+    go(0, from, into, &mut map)
 }

@@ -184,7 +184,15 @@ Against the P4 list:
   check and not the learner's, and a case was added). `same_dataset` says when the dataset is the training one. Cannot detect single
   examples shared with the training set: a report keeps counts, not ids (a v3 could keep a digest per
   example; not proposed). The helper `stored_clauses` is now shared with `--promote-learned`.
-- Still open for P4: canonicalization and duplicates beyond variable renaming; join ordering; overfitting on
+- Done: duplicates beyond renaming. 22% and 50% of the candidates of two biases were equivalent to a
+  shorter one (a literal that adds nothing); they are no longer generated. Checked with an
+  independent script (exact counts 344 and 56), with an oracle in the tests, and by an old-versus-new
+  differential over 300 random datasets: identical hypotheses and metrics, 16% less time. First
+  version of the filter required the shorter clause to be admissible; a mutation survived, and the
+  rule was weakened to its exact form (a body that maps into itself minus a literal has a core
+  that is safe, linked and generated). Limit of the differential: one recursive clause in 504.
+  Reports older than this change do not reproduce byte for byte (their counts were larger).
+- Still open for P4: join ordering; overfitting on
   small datasets and tiny holdouts; steps used remain uncounted by the operator's choice.
 
 ### P3 first findings (2026-12-26, at `daa226dc0`)

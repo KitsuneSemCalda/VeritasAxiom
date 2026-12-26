@@ -612,7 +612,9 @@ fn a_candidate_is_written_in_an_order_that_is_cheap_to_join() {
 
 #[test]
 fn a_clause_is_generated_once_however_its_literals_were_reached() {
-    for (max_body, expected) in [(1, 2), (2, 28)] {
+    // 28 clauses of two literals over one binary predicate, minus the four whose second literal
+    // adds nothing (`p(V0, V1), p(V0, V2)` and its three mirror images).
+    for (max_body, expected) in [(1, 2), (2, 24)] {
         let mut bias = Bias::new(("t", 2), &[("p", 2)]);
         bias.max_body = max_body;
         let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
@@ -1432,5 +1434,197 @@ fn the_two_kinds_of_skip_are_kept_apart_and_only_running_out_of_steps_ends_exhau
     assert_eq!(
         (s.skipped, s.skipped_budget, s.skipped_refused, s.exhausted),
         (2, 1, 1, true)
+    );
+}
+
+// ---- P4: clauses that mean the same as a shorter one -----------------------------------------------
+
+#[test]
+fn a_literal_that_adds_nothing_does_not_make_a_new_candidate() {
+    let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+    bias.max_body = 2;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    for redundant in [
+        "t(V0, V1) :- p(V0, V1), p(V0, V2).",
+        "t(V0, V1) :- p(V0, V1), p(V2, V1).",
+        "t(V0, V1) :- p(V1, V0), p(V1, V2).",
+        "t(V0, V1) :- p(V1, V0), p(V2, V0).",
+    ] {
+        assert!(
+            !all.contains(&redundant.to_owned()),
+            "{redundant} was generated"
+        );
+    }
+    // The clause each one means is still there, and a join that is not redundant is too.
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V1).".to_owned()));
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V2), p(V2, V1).".to_owned()));
+    // A literal that repeats a variable the other does not is not redundant: `p(V0, V0)` is stricter.
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V0), p(V0, V1).".to_owned()));
+}
+
+/// An independent check of redundancy, written over the clause text and not over the generator's
+/// own literal lists: every body literal of `text` is tried as the one to leave out.
+fn has_removable_literal(text: &str) -> bool {
+    type Lit = (String, Vec<String>);
+    fn lit(s: &str) -> Lit {
+        let (pred, rest) = s.split_once('(').unwrap();
+        (
+            pred.trim().to_owned(),
+            rest.trim_end_matches(')')
+                .split(',')
+                .map(|a| a.trim().to_owned())
+                .collect(),
+        )
+    }
+    fn go(i: usize, from: &[Lit], into: &[Lit], map: &mut Vec<(String, String)>) -> bool {
+        let Some((pred, args)) = from.get(i) else {
+            return true;
+        };
+        for (p2, a2) in into {
+            if p2 != pred || a2.len() != args.len() {
+                continue;
+            }
+            let mark = map.len();
+            let mut ok = true;
+            for (a, b) in args.iter().zip(a2) {
+                match map.iter().find(|(x, _)| x == a) {
+                    Some((_, to)) if to != b => {
+                        ok = false;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => map.push((a.clone(), b.clone())),
+                }
+            }
+            if ok && go(i + 1, from, into, map) {
+                return true;
+            }
+            map.truncate(mark);
+        }
+        false
+    }
+    let (head, body) = text.trim_end_matches('.').split_once(" :- ").unwrap();
+    let head = lit(head);
+    let literals: Vec<Lit> = body
+        .split("), ")
+        .map(|l| lit(&format!("{})", l.trim_end_matches(')'))))
+        .collect();
+    (0..literals.len()).any(|k| {
+        let rest: Vec<Lit> = literals
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k)
+            .map(|(_, l)| l.clone())
+            .collect();
+        // Keep the head's variables; the rest is a valid body only if it still binds them.
+        let binds = head
+            .1
+            .iter()
+            .all(|v| rest.iter().any(|(_, a)| a.contains(v)));
+        let mut map: Vec<(String, String)> =
+            head.1.iter().map(|v| (v.clone(), v.clone())).collect();
+        !rest.is_empty() && binds && go(0, &literals, &rest, &mut map)
+    })
+}
+
+#[test]
+fn no_generated_candidate_has_a_literal_that_could_be_left_out_and_the_counts_match_the_oracle() {
+    // Counts measured before the filter by an independent script (1566 and 111 candidates), less the
+    // ones it found equivalent to a shorter candidate (344 and 56).
+    for (bias, expected) in [
+        (Bias::new(("t", 2), &[("p", 2), ("q", 2)]), 1566 - 344),
+        (Bias::new(("t", 1), &[("p", 2), ("u", 1)]), 111 - 56),
+    ] {
+        let (all, cut) = generate(&bias.checked().unwrap(), 1_000_000);
+        assert!(!cut);
+        assert_eq!(all.len(), expected);
+        for text in &all {
+            assert!(
+                !has_removable_literal(text),
+                "{text} has a literal that adds nothing"
+            );
+        }
+    }
+}
+
+#[test]
+fn leaving_out_the_redundant_clauses_changes_no_hypothesis_only_the_work() {
+    // The learner picks the shorter of two clauses that cover the same, so a redundant one could
+    // never have been chosen. The search still finds the same rules, in fewer solves.
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let rules: Vec<&str> = report
+        .hypothesis
+        .iter()
+        .map(|l| l.clause.as_str())
+        .collect();
+    assert_eq!(
+        rules,
+        ["grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1)."]
+    );
+    let (all, _) = generate(&grandparent_bias().checked().unwrap(), 20_000);
+    assert_eq!(report.search.generated, all.len());
+    assert!(all.iter().all(|t| !has_removable_literal(t)));
+}
+
+#[test]
+fn recursive_and_negated_candidates_have_no_literal_that_adds_nothing_either() {
+    let mut bias = Bias::new(("t", 2), &[("p", 2), ("u", 1)]);
+    bias.max_body = 3;
+    bias.negation = true;
+    bias.recursion = true;
+    let bias = bias.checked().unwrap();
+    let (plain, _) = generate(&bias, 1_000_000);
+    let (recursive, _) = crate::search::generate_in(&bias, 1_000_000, true);
+    assert!(!plain.is_empty() && !recursive.is_empty());
+    for text in plain.iter().chain(&recursive) {
+        assert!(
+            !has_removable_literal(text),
+            "{text} has a literal that adds nothing"
+        );
+    }
+    // A negated literal that restates what the positive part already requires is not free to drop,
+    // and one that filters something is kept.
+    assert!(plain.iter().any(|t| t.contains("not ")));
+}
+
+#[test]
+fn a_clause_that_needs_two_literals_left_out_at_once_is_still_redundant() {
+    // `p(V0, V2), not u(V2)` is `p(V0, V1), not u(V1)` again. Leaving out `p(V0, V2)` alone would leave
+    // `not u(V2)` with nothing to bind it, so the clause is only redundant as a pair.
+    let mut bias = Bias::new(("t", 1), &[("p", 2), ("u", 1)]);
+    bias.max_body = 4;
+    bias.negation = true;
+    let (all, cut) = generate(&bias.checked().unwrap(), 1_000_000);
+    assert!(!cut);
+    assert!(all.contains(&"t(V0) :- p(V0, V1), not u(V1).".to_owned()));
+    for text in &all {
+        assert!(
+            !has_removable_literal(text),
+            "{text} has a literal that adds nothing"
+        );
+    }
+    assert!(
+        !all.iter().any(|t| t.matches("not u(").count() == 2
+            && t.matches("p(V0, V").count() == 2
+            && t.matches(", ").count() == 4),
+        "the doubled clause was generated"
+    );
+}
+
+#[test]
+fn a_negated_literal_is_never_redundant_because_of_a_positive_one() {
+    // `p(V0, V1), not p(V0, V1)` is a clause nothing satisfies; it is not `p(V0, V1)`.
+    let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+    bias.max_body = 2;
+    bias.negation = true;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    assert!(
+        all.contains(&"t(V0, V1) :- p(V0, V1), not p(V0, V1).".to_owned()),
+        "{all:?}"
     );
 }

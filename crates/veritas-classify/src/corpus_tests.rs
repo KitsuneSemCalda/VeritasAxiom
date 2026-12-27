@@ -375,3 +375,27 @@ proptest! {
         let _ = Corpus::parse(&format!("{{\"id\": \"{text}\"}}"));
     }
 }
+
+#[test]
+fn a_record_placed_by_hand_against_the_family_split_is_listed_and_the_hand_placed_kinds_are_not() {
+    use crate::{SPLIT_TEST_PER_MILLE, SPLIT_VALIDATION_PER_MILLE};
+    let family = (0..)
+        .map(|i| format!("fam-{i}"))
+        .find(|f| {
+            assign(f, SPLIT_VALIDATION_PER_MILLE, SPLIT_TEST_PER_MILLE) == Partition::Training
+        })
+        .unwrap();
+    let right = line("a", &family, "first request text here", "training", "");
+    let moved = line("b", &family, "second request words there", "test", "");
+    let by_hand = line(
+        "c",
+        "other-fam",
+        "third request items over",
+        "adversarial",
+        "",
+    );
+    assert_eq!(ok(&right).misassigned(), Vec::<&crate::Record>::new());
+    let corpus = ok(&[right, moved, by_hand].join("\n"));
+    let ids: Vec<&str> = corpus.misassigned().iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["b"]);
+}

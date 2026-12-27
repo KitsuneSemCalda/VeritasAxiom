@@ -38,8 +38,8 @@ use veritas_infer::{Model, Value};
 
 pub use compose::{Plan, Request, Rules, Selected, compose};
 pub use corpus::{
-    Corpus, Leak, MAX_FIELD, MAX_RECORDS, Origin, Partition, Record, Residual, Review, Summary,
-    Tuning, assign,
+    Corpus, Leak, MAX_FIELD, MAX_RECORDS, Origin, Partition, Record, Residual, Review,
+    SPLIT_TEST_PER_MILLE, SPLIT_VALIDATION_PER_MILLE, Summary, Tuning, assign,
 };
 pub use eval::{Example, Mismatch, Report, Thresholds, Verdict, evaluate, parse_examples};
 pub use scoring::{Scores, SkillScore, score};

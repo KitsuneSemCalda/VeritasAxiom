@@ -186,3 +186,63 @@ fn a_missing_file_is_refused() {
     let out = rig.run(&rig.dir.path().join("nope.jsonl"));
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn the_proposed_set_is_model_written_unreviewed_leak_free_and_split_by_family() {
+    let rig = Rig::new();
+    let out = rig.run(&root().join("eval/corpus/proposed.jsonl"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = report(&out);
+    assert_eq!(r["corpus"]["records"], 160);
+    assert_eq!(r["corpus"]["by_origin"], json!({"agent_proposed": 160}));
+    assert_eq!(r["corpus"]["by_review"], json!({"unreviewed": 160}));
+    assert_eq!(r["corpus"]["independent"], 0);
+    assert_eq!(r["targets"]["verdict"], "not_available");
+    assert_eq!(r["leakage"]["found"], 0, "{}", r["leakage"]);
+    assert_eq!(
+        r["leakage"]["placed_by_hand_against_the_family_split"],
+        json!([])
+    );
+    // Both languages in every partition that holds tuning or held-out text.
+    for part in ["training", "validation", "test", "adversarial"] {
+        for lang in ["en", "pt"] {
+            let key = format!("{part}/{lang}");
+            assert!(
+                r["corpus"]["by_partition_and_language"][&key]
+                    .as_u64()
+                    .unwrap_or(0)
+                    > 0,
+                "{key}"
+            );
+        }
+    }
+    // The areas the work is about are all there, each with a counterexample somewhere.
+    for domain in [
+        "financial",
+        "transactions",
+        "concurrency",
+        "sensitive",
+        "file edits",
+        "video timestamps",
+        "deployments",
+        "dependencies",
+        "general",
+        "adversarial",
+    ] {
+        assert!(
+            r["corpus"]["by_domain"][domain].as_u64().unwrap_or(0) > 0,
+            "{domain}"
+        );
+    }
+    // Ambiguous labels are kept and marked, not settled by whoever wrote them.
+    assert!(
+        !r["corpus"]["disputed_or_annotated"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}

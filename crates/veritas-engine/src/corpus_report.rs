@@ -199,6 +199,7 @@ pub fn corpus_report(classifier: &Classifier, source: &str) -> Result<(Json, boo
         "leakage": {
             "found": leaks.len(),
             "listed": leaks.iter().take(LISTED_LEAKS).map(leak_json).collect::<Vec<_>>(),
+            "placed_by_hand_against_the_family_split": corpus.misassigned().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             "residual_overlap": residual.iter().map(|r| json!({"kind": r.kind, "values": r.values})).collect::<Vec<_>>(),
             "checked": ["family in two partitions", "same text after folding case, accents and punctuation", "texts sharing 80% of their words", "a pair split across partitions"],
         },

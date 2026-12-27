@@ -336,6 +336,23 @@ impl Corpus {
         found
     }
 
+    /// Records in `training`, `validation` or `test` that [`assign`] would have put elsewhere:
+    /// a person moved them by hand, or they were put there knowing the answer. Adversarial and
+    /// regression records are placed on purpose and are not listed.
+    #[must_use]
+    pub fn misassigned(&self) -> Vec<&Record> {
+        self.records
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.partition,
+                    Partition::Training | Partition::Validation | Partition::Test
+                ) && r.partition
+                    != assign(&r.family, SPLIT_VALIDATION_PER_MILLE, SPLIT_TEST_PER_MILLE)
+            })
+            .collect()
+    }
+
     /// Overlaps that cannot be removed and are only counted: a project or a day that appears in
     /// both a tuning partition and a held-out one.
     #[must_use]
@@ -452,6 +469,11 @@ pub struct Residual {
     /// The values on both sides.
     pub values: Vec<String>,
 }
+
+/// The share of families the split keeps for validation, per thousand.
+pub const SPLIT_VALIDATION_PER_MILLE: u64 = 150;
+/// The share of families the split keeps for test, per thousand.
+pub const SPLIT_TEST_PER_MILLE: u64 = 200;
 
 /// Fewest distinct words a text needs to be compared for near-duplication.
 const NEAR_MIN_TOKENS: usize = 4;

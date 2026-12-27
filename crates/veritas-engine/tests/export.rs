@@ -48,6 +48,8 @@ fn entry(at: u64, tool: &str, actions: &[&str], decision: &str) -> Entry {
         owed: vec![],
         consulted: vec![],
         cid: None,
+        rid: None,
+        unlisted: vec![],
     }
 }
 
@@ -92,6 +94,8 @@ fn a_secret_in_any_recorded_field_never_reaches_the_dataset() {
         owed: vec![(s.into(), s.into())],
         consulted: vec![format!("obs:{s}:tree")],
         cid: None,
+        rid: None,
+        unlisted: vec![],
     };
     let unlabeled = Entry {
         at: 2,

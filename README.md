@@ -76,7 +76,7 @@ flowchart LR
 3. **Inspect the reasoning.** A separate Rust crate checks the proof's rule applications.
    The engine checks negated premises against its own model. Proof verification cannot
    establish the truth of an external claim. The [Observatory](docs/design/observatory.md)
-   lets you review recorded decisions locally.
+   lets you review recorded decisions locally, with the rules each one rested on.
 
 ## What we measured
 

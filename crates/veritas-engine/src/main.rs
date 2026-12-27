@@ -18,6 +18,7 @@ use veritas_engine::{
     render_report,
 };
 use veritas_infer::Limits;
+use veritas_knowledge::activity::{Code, Component, Log, Operation, Request};
 
 struct Args {
     constitution: PathBuf,
@@ -52,6 +53,7 @@ struct Args {
     authority: Option<String>,
     reason: Option<String>,
     list_decisions: bool,
+    interventions: bool,
     export_dataset: Option<PathBuf>,
     explain: Option<String>,
     refresh: bool,
@@ -60,6 +62,9 @@ struct Args {
     inspect: Option<String>,
     library: Option<PathBuf>,
     author: String,
+    log: Option<Log>,
+    /// One of the modes that do something and exit, rather than serve.
+    command: bool,
 }
 
 const SUBCOMMANDS: &str = "subcommands (paths: a flag, else $VERITAS_CONSTITUTION / $VERITAS_MANIFEST, else \
@@ -69,8 +74,8 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --learned <validate|import|audit|status|record|approve|reject|revalidate|export-reviewed|replay|follow-up|trace> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --corpus <corpus.jsonl> [--compare] | --cases <cases.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
-[--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
+[--epistemic <dir> [--attest]] [--check | --learned <validate|import|audit|status|record|approve|reject|revalidate|export-reviewed|replay|follow-up|trace> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --interventions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --corpus <corpus.jsonl> [--compare] | --cases <cases.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server] [--log <dir> | --no-log]  (activity log; default /var/log/VeritasAxiom when it exists) (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
     let mut constitution = None;
@@ -104,6 +109,7 @@ fn parse_args() -> Result<Args, String> {
     let mut authority = None;
     let mut reason = None;
     let mut list_decisions = false;
+    let mut interventions = false;
     let mut export_dataset = None;
     let mut refresh = false;
     let mut observatory = false;
@@ -114,6 +120,8 @@ fn parse_args() -> Result<Args, String> {
     let mut library = None;
     let mut author = None;
     let mut no_state = false;
+    let mut log = None;
+    let mut no_log = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--check" {
@@ -155,6 +163,10 @@ fn parse_args() -> Result<Args, String> {
             );
             continue;
         }
+        if flag == "--interventions" {
+            interventions = true;
+            continue;
+        }
         if flag == "--list-decisions" {
             list_decisions = true;
             continue;
@@ -173,6 +185,10 @@ fn parse_args() -> Result<Args, String> {
         }
         if flag == "--no-state" {
             no_state = true;
+            continue;
+        }
+        if flag == "--no-log" {
+            no_log = true;
             continue;
         }
         if flag == "--codex-hook-server" {
@@ -205,6 +221,7 @@ fn parse_args() -> Result<Args, String> {
             "--export-dataset" => export_dataset = Some(PathBuf::from(value)),
             "--library" => library = Some(PathBuf::from(value)),
             "--author" => author = Some(value),
+            "--log" => log = Some(PathBuf::from(value)),
             "--state" => state = Some(PathBuf::from(value)),
             "--skills" => skills = Some(PathBuf::from(value)),
             "--epistemic" => epistemic = Some(PathBuf::from(value)),
@@ -215,7 +232,7 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [
+    let modes = [
         eval.is_some(),
         corpus.is_some(),
         cases.is_some(),
@@ -235,6 +252,7 @@ fn parse_args() -> Result<Args, String> {
         evaluate_learned.is_some(),
         learned.is_some(),
         list_decisions,
+        interventions,
         export_dataset.is_some(),
         explain.is_some(),
         refresh,
@@ -243,11 +261,10 @@ fn parse_args() -> Result<Args, String> {
     ]
     .iter()
     .filter(|on| **on)
-    .count()
-        > 1
-    {
+    .count();
+    if modes > 1 {
         return Err(
-            "`--check`, `--eval`, `--corpus`, `--cases`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--corpus`, `--cases`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--learned`, `--list-decisions`, `--interventions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -296,6 +313,7 @@ fn parse_args() -> Result<Args, String> {
             || evaluate_learned.is_some()
             || learned.is_some()
             || list_decisions
+            || interventions
             || export_dataset.is_some()
             || explain.is_some()
             || refresh
@@ -316,6 +334,14 @@ fn parse_args() -> Result<Args, String> {
     if no_state && state.is_some() {
         return Err("`--state` and `--no-state` contradict each other".to_owned());
     }
+    if no_log && log.is_some() {
+        return Err("`--log` and `--no-log` contradict each other".to_owned());
+    }
+    let log = match log {
+        Some(dir) => Some(Log::new(dir)),
+        None if no_log => None,
+        None => Log::default_dir(),
+    };
     if !no_state && state.is_none() {
         state = default_state_dir(|name| std::env::var(name).ok());
     }
@@ -361,6 +387,7 @@ fn parse_args() -> Result<Args, String> {
             authority,
             reason,
             list_decisions,
+            interventions,
             export_dataset,
             explain,
             refresh,
@@ -369,6 +396,8 @@ fn parse_args() -> Result<Args, String> {
             inspect,
             library,
             author: author.unwrap_or_else(|| "agent".to_owned()),
+            log,
+            command: modes > 0,
         }),
         _ => Err(USAGE.to_owned()),
     }
@@ -392,7 +421,10 @@ fn default_state_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 
 /// Startup failed. A server refuses with exit 1; a hook must not: Claude Code treats exit 1 as a
 /// non-blocking error and the call would go ahead, so a pre-tool-use hook answers with a question.
-fn refuse(args: &Args, error: &str) -> ExitCode {
+fn refuse(args: &Args, start: &mut Option<Request>, error: &str) -> ExitCode {
+    if let Some(start) = start.take() {
+        start.finish(Err(Code::Integrity));
+    }
     eprintln!("veritas-engine: refusing to start: {error}");
     match args.hook {
         Some(Event::PreToolUse) => {
@@ -431,6 +463,7 @@ fn run_hook(
     server: &EngineServer,
     args: &Args,
     constitution: &Constitution,
+    start: &mut Option<Request>,
 ) -> ExitCode {
     let mut raw = String::new();
     let read = std::io::stdin()
@@ -443,6 +476,7 @@ fn run_hook(
         Ok(_) => Err("the payload is too large".to_owned()),
         Err(error) => Err(error.to_string()),
     };
+    let readable = parsed.is_ok();
     let answer = match parsed {
         Ok(payload) => {
             let guarded = guarded_paths(args);
@@ -460,6 +494,14 @@ fn run_hook(
     };
     if let Some(answer) = answer {
         println!("{answer}");
+    }
+    // After the answer: what the log costs is not waited for by the harness's reader.
+    if let Some(start) = start.take() {
+        start.finish(if readable {
+            Ok(())
+        } else {
+            Err(Code::InvalidInput)
+        });
     }
     ExitCode::SUCCESS
 }
@@ -519,6 +561,9 @@ fn run_observatory(
         version: version.clone(),
         state: args.state.clone(),
         epistemic: args.epistemic.clone(),
+        log: args.log.as_ref().map(|log| log.dir().to_owned()),
+        skills: args.skills.clone(),
+        library: args.library.clone(),
     };
     // Not `println!`: that panics when the reader of the pipe has gone (`... | head -1`), and the
     // server should go on serving.
@@ -1230,6 +1275,16 @@ fn run_subcommand(cli: veritas_engine::cli::Cli) -> ExitCode {
                     }
                     Err(error) => return fail(error),
                 }
+                if agent == veritas_engine::Agent::ClaudeCode {
+                    let here = std::env::current_dir().unwrap_or_default();
+                    for file in veritas_engine::also_installed_in(&here, &homes.hooks_file(agent)) {
+                        println!(
+                            "  WARN    the hooks are also in {}: every message appears twice and \
+                             every decision is recorded twice; remove them from one of the two",
+                            file.display()
+                        );
+                    }
+                }
             }
             // Learning is optional: what is wrong with it is said and does not fail the check.
             println!("learning:");
@@ -1302,6 +1357,22 @@ fn run_subcommand(cli: veritas_engine::cli::Cli) -> ExitCode {
     }
 }
 
+/// What the log calls this run of the binary.
+fn operation_of(args: &Args) -> Operation {
+    match args.hook {
+        Some(Event::PreToolUse) => return Operation::HookPreToolUse,
+        Some(Event::PostToolUse) => return Operation::HookPostToolUse,
+        Some(Event::UserPromptSubmit) => return Operation::HookUserPromptSubmit,
+        Some(Event::Stop) => return Operation::HookStop,
+        None => {}
+    }
+    if args.command {
+        Operation::Command
+    } else {
+        Operation::Start
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -1323,16 +1394,35 @@ async fn main() -> ExitCode {
     if let Some(agent) = args.uninstall {
         return run_uninstall(agent);
     }
-    let constitution = match Constitution::load(&args.constitution, &args.manifest) {
-        Ok(constitution) => constitution,
-        Err(error) => {
-            return refuse(&args, &error.to_string());
-        }
-    };
+    let mut start = Some(Request::begin(
+        args.log.as_ref(),
+        Component::VeritasEngine,
+        operation_of(&args),
+    ));
+    let code = run(args, &mut start).await;
+    // A command: a server ended this event itself, before it began to serve.
+    if let Some(start) = start {
+        start.finish(if code == ExitCode::SUCCESS {
+            Ok(())
+        } else {
+            Err(Code::InvalidInput)
+        });
+    }
+    code
+}
+
+async fn run(args: Args, start: &mut Option<Request>) -> ExitCode {
+    let constitution =
+        match veritas_knowledge::load_constitution(&args.constitution, &args.manifest) {
+            Ok(constitution) => constitution,
+            Err(error) => {
+                return refuse(&args, start, &error.to_string());
+            }
+        };
     let model = match build_model(&constitution, Limits::default()) {
         Ok(model) => model,
         Err(error) => {
-            return refuse(&args, &error.to_string());
+            return refuse(&args, start, &error.to_string());
         }
     };
     if args.print_config || args.apply.is_some() || args.install.is_some() || args.doctor.is_some()
@@ -1351,6 +1441,20 @@ async fn main() -> ExitCode {
             action,
         );
     }
+    if args.interventions {
+        let Some(state) = args.state.as_deref() else {
+            eprintln!(
+                "veritas-engine: the record is in the state directory; do not use --no-state"
+            );
+            return ExitCode::FAILURE;
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&veritas_engine::interventions::of_state(state))
+                .unwrap_or_default()
+        );
+        return ExitCode::SUCCESS;
+    }
     if args.list_decisions || args.export_dataset.is_some() {
         return run_decision_data(&args, &model);
     }
@@ -1361,6 +1465,9 @@ async fn main() -> ExitCode {
         return run_evaluate_learned(&args, &model, id, dataset);
     }
     if args.observatory {
+        if let Some(start) = start.take() {
+            start.finish(Ok(()));
+        }
         return run_observatory(
             &args,
             &model,
@@ -1377,7 +1484,7 @@ async fn main() -> ExitCode {
     let server = match EngineServer::new(model) {
         Ok(server) => server,
         Err(error) => {
-            return refuse(&args, &error.to_string());
+            return refuse(&args, start, &error.to_string());
         }
     };
     let server = match server.with_store(
@@ -1385,13 +1492,13 @@ async fn main() -> ExitCode {
         args.epistemic.as_deref(),
     ) {
         Ok(server) => server,
-        Err(error) => return refuse(&args, &format!("epistemic state: {error}")),
+        Err(error) => return refuse(&args, start, &format!("epistemic state: {error}")),
     };
     let mut docs = veritas_knowledge::KnowledgeServer::new(constitution.clone());
     if let Some(dir) = &args.library {
-        match veritas_library::Library::open(dir, &args.author) {
+        match veritas_knowledge::open_library(dir, &args.author) {
             Ok(library) => docs = docs.with_library(library),
-            Err(error) => return refuse(&args, &format!("library: {error}")),
+            Err(error) => return refuse(&args, start, &format!("library: {error}")),
         }
     }
     let server = server.with_docs(docs);
@@ -1416,7 +1523,7 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if let Some(event) = args.hook {
-        return run_hook(event, &server, &args, &constitution);
+        return run_hook(event, &server, &args, &constitution, start);
     }
     // The tables are enumerated cell by cell when a server starts or on request, not in a hook:
     // a hook starts a process per tool call, and the loader already checked the declarations.
@@ -1431,7 +1538,11 @@ async fn main() -> ExitCode {
                 for violation in &violations {
                     eprintln!("veritas-engine: {violation}");
                 }
-                return refuse(&args, &format!("{} matrix violations", violations.len()));
+                return refuse(
+                    &args,
+                    start,
+                    &format!("{} matrix violations", violations.len()),
+                );
             }
         }
     }
@@ -1513,6 +1624,7 @@ async fn main() -> ExitCode {
             if !dir.is_dir() {
                 return refuse(
                     &args,
+                    start,
                     &format!("--skills {} is not a directory", dir.display()),
                 );
             }
@@ -1538,12 +1650,17 @@ async fn main() -> ExitCode {
         protected: protected_paths(&args),
         guarded,
         kept,
+        log: args.log.clone(),
     };
     let server = if args.codex_hook_server {
         server.with_codex_hook(hook_config)
     } else {
         server
     };
+    let server = server.with_log(args.log.clone());
+    if let Some(start) = start.take() {
+        start.finish(Ok(()));
+    }
     let service = match server.serve(stdio()).await {
         Ok(service) => service,
         Err(error) => {

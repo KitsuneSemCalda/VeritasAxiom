@@ -524,3 +524,25 @@ fn doctor_reads_each_agents_own_files_and_writes_nothing() {
         "{stale:?}"
     );
 }
+
+/// The operator's own setup had both: every message came twice and every call was recorded twice.
+#[test]
+fn hooks_installed_again_in_the_project_are_found_from_any_folder_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("settings.json");
+    let project = dir.path().join("project");
+    let inner = project.join("src");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    std::fs::create_dir_all(&inner).unwrap();
+    let local = project.join(".claude/settings.local.json");
+    let hook = |command: &str| {
+        json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}})
+            .to_string()
+    };
+    std::fs::write(&local, hook("some-other-tool")).unwrap();
+    assert!(super::also_installed_in(&inner, &home).is_empty());
+    std::fs::write(&local, hook("'/x/veritas-engine' --hook stop")).unwrap();
+    assert_eq!(super::also_installed_in(&inner, &home), vec![local.clone()]);
+    // The file being checked is not a second place.
+    assert!(super::also_installed_in(&inner, &local).is_empty());
+}

@@ -772,6 +772,10 @@ impl Hook<'_> {
     /// Handle one event; `None` means "say nothing".
     #[must_use]
     pub fn handle(&self, event: Event, payload: &Json) -> Option<Json> {
+        // The log's events carry the id the decision and its outcome are recorded under.
+        if let Some(cid) = Self::correlation_of(payload) {
+            veritas_knowledge::activity::adopt_id(&cid);
+        }
         match event {
             Event::PreToolUse => self.pre_tool_use(payload, true),
             Event::PostToolUse => {
@@ -791,9 +795,7 @@ impl Hook<'_> {
     /// The answer when the hook itself fails: a question, never silence.
     #[must_use]
     pub fn fail_closed(reason: &str) -> Json {
-        ask(&format!(
-            "VeritasAxiom could not check this call ({reason}), so it asks."
-        ))
+        ask(&crate::message::could_not_check(reason))
     }
 
     fn cwd(payload: &Json) -> PathBuf {
@@ -840,8 +842,16 @@ impl Hook<'_> {
             consulted,
             body,
         )
-        .with_cid(Self::correlation_of(payload));
+        .with_cid(Self::correlation_of(payload))
+        .with_unlisted(&classified.unlisted);
         let _ = crate::decisions::record(dir, &entry);
+        let why = crate::explanation::Explanation::of(
+            self.model,
+            self.constitution.as_deref().unwrap_or(""),
+            &entry.id(),
+            body,
+        );
+        let _ = crate::explanation::record(dir, &why);
     }
 
     /// Count the shape of each invocation of a program the lists do not cover, for the report of
@@ -944,7 +954,10 @@ impl Hook<'_> {
         };
         let body = match decide(self.model, self.classifier, input) {
             Ok(body) => body,
-            Err(error) => return Some(Self::fail_closed(&format!("{error:?}"))),
+            Err(
+                crate::decide::DecideError::Invalid(why)
+                | crate::decide::DecideError::Internal(why),
+            ) => return Some(Self::fail_closed(&why)),
         };
         if count {
             self.record_decision(payload, &classified, &consulted, &body);
@@ -956,72 +969,46 @@ impl Hook<'_> {
             return None;
         }
         let stops = |outcome: &str| !matches!(outcome, "allow" | "allow_with_checks");
-        let mut reason = format!("VeritasAxiom: {decision}");
-        if let Some(list) = body["per_action"].as_array() {
-            let shown: Vec<String> = list
-                .iter()
-                .filter_map(|entry| {
-                    let outcome = entry["outcome"][0].as_str().unwrap_or("ask_human");
-                    stops(outcome)
-                        .then(|| format!("{} ({outcome})", entry["action"].as_str().unwrap_or("?")))
-                })
-                .collect();
-            if !shown.is_empty() {
-                reason.push_str(&format!(" for {}", shown.join(", ")));
-            }
-        }
-        if !classified.unlisted.is_empty() {
-            reason.push_str(&format!(
-                "; not in the constitution's command lists: {}",
-                classified.unlisted.join(", ")
-            ));
-        }
+        let stopping: Vec<(String, String)> = body["per_action"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let outcome = entry["outcome"][0].as_str().unwrap_or("ask_human");
+                let name = entry["action"].as_str().unwrap_or("?");
+                stops(outcome).then(|| (name.to_owned(), outcome.to_owned()))
+            })
+            .collect();
         if count {
             self.count_questions(&classified.invocations);
         }
         // What is known about a program the lists do not cover. It informs the person who answers;
         // the decision above was made before and does not read it.
-        if let Some(notes) = self.profile_notes(&classified.programs) {
-            reason.push_str(&format!("; {notes}"));
-        }
-        let pending: Vec<String> = body["required_checks"]["before_execution"]
+        let notes = self.profile_notes(&classified.programs);
+        let owed: Vec<(String, String)> = body["required_checks"]["before_execution"]
             .as_array()
-            .map(|list| {
-                list.iter()
-                    .filter_map(|item| {
-                        Some(format!(
-                            "{} (for {})",
-                            item["check"].as_str()?,
-                            item["action"].as_str()?
-                        ))
-                    })
-                    .collect()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                Some((
+                    item["check"].as_str()?.to_owned(),
+                    item["action"].as_str()?.to_owned(),
+                ))
             })
-            .unwrap_or_default();
-        if !pending.is_empty() {
-            reason.push_str(&format!("; owed before this runs: {}", pending.join(", ")));
-        }
-        match decision {
-            // Nobody approves this while the agent works: the operator edits the constitution.
-            "deny" => {
-                reason.push_str(
-                    ". The constitution forbids this; only its operator can change that.",
-                );
-                Some(deny(&reason))
-            }
-            "blocked_pending" => {
-                reason.push_str(
-                    ". Do that first and try again; or approve this call if you know it holds. \
-                     The hook counts a test run only when it is its own plain command (no pipe, \
-                     no `&&`, not `--no-run`), run after the last edit.",
-                );
-                Some(ask(&reason))
-            }
-            _ => {
-                reason.push_str(". A claim by the agent cannot lift this; you decide.");
-                Some(ask(&reason))
-            }
-        }
+            .collect();
+        let reason = crate::message::stopped(&crate::message::Stopped {
+            decision,
+            actions: &stopping,
+            unlisted: &classified.unlisted,
+            notes: notes.as_deref(),
+            owed: &owed,
+        });
+        // Nobody approves a denied call while the agent works: the operator edits the constitution.
+        Some(if decision == "deny" {
+            deny(&reason)
+        } else {
+            ask(&reason)
+        })
     }
 
     /// What this session's tool calls proved, as facts the hook computed itself: a test run the
@@ -1150,24 +1137,26 @@ impl Hook<'_> {
 
     fn user_prompt_submit(&self, payload: &Json) -> Option<Json> {
         let prompt = payload.get("prompt")?.as_str()?;
-        let got = self.classifier.classify(prompt).ok()?;
+        let got = crate::boundary::classify(self.classifier, prompt).ok()?;
         let mut note = format!(
-            "VeritasAxiom routing (keyword hints, not a decision): risk {}{}, skill {}.",
+            "VeritasAxiom, a guess from the words of the request alone: {} risk{}, {}.",
             got.risk.name(),
             if got.risk_defaulted {
-                " (default, no risk word matched)"
+                " (no word suggested one, so this is the default)"
             } else {
                 ""
             },
-            got.skill.as_deref().unwrap_or("none"),
+            got.skill
+                .as_deref()
+                .map_or("no skill suggested".to_owned(), |s| format!("skill `{s}`")),
         );
         if !got.matched.is_empty() {
-            note.push_str(&format!(" Matched: {}.", got.matched.join(", ")));
+            note.push_str(&format!(" Words it noticed: {}.", got.matched.join(", ")));
         }
         if matches!(got.risk.name(), "high" | "critical") {
             note.push_str(
-                " Destructive, financial, secret or personal-data actions, and releases, need the user's \
-                 explicit go-ahead; the hooks will ask. Say what you plan before doing it.",
+                " Say what you plan before doing it. Deleting, spending, publishing, or touching \
+                 secrets or personal data needs the user's explicit go-ahead, and the hooks will ask.",
             );
         }
         Some(json!({"hookSpecificOutput": {
@@ -1201,7 +1190,7 @@ impl Hook<'_> {
             else {
                 continue;
             };
-            let line = format!("{check} (for {action})");
+            let line = (check.to_owned(), action.to_owned());
             if observable.contains(check) {
                 owed.push(line);
             } else {
@@ -1211,19 +1200,7 @@ impl Hook<'_> {
         if owed.is_empty() {
             return None;
         }
-        let mut reason = format!(
-            "VeritasAxiom: before finishing, the constitution still owes: {}. Run the tests after \
-             your last edit (an edit clears earlier results), or tell the user why you did not. \
-             If you already ran them, report their outcome; some clients do not provide the hook \
-             a verifiable exit status, so it may still show tests as owed.",
-            owed.join(", ")
-        );
-        if !cannot_observe.is_empty() {
-            reason.push_str(&format!(
-                " Also owed, which only you and the user can confirm: {}.",
-                cannot_observe.join(", ")
-            ));
-        }
+        let reason = crate::message::not_finished(&owed, &cannot_observe);
         Some(json!({"decision": "block", "reason": reason}))
     }
 }

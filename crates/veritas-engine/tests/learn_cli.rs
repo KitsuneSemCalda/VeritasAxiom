@@ -315,6 +315,8 @@ fn decisions_are_listed_labeled_exported_and_learned_from_with_the_real_binary()
         owed: vec![],
         consulted: vec![],
         cid: None,
+        rid: None,
+        unlisted: vec![],
     };
     let (mut yes, mut no) = (vec![], vec![]);
     for i in 0..4 {

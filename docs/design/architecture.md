@@ -61,7 +61,8 @@ not duplicated. The client must trust the installed hooks.
 
 - `infer` may call `calc` (pure functions only). `calc` never calls back.
 - `classify` outputs a route; `infer` validates it against constitution rules.
-- Only the two server binaries do network IO. Engine crates are libraries with no IO.
+- Only the two server binaries do network IO. They also write the activity log, timing library calls
+  at their own boundary (`veritas-knowledge` `activity`, `veritas-engine` `boundary.rs`). Engine crates are libraries with no IO.
 
 ## Inference
 

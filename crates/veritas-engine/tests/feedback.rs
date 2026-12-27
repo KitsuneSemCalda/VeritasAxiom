@@ -133,6 +133,8 @@ fn entry(at: u64, actions: &[&str], decision: &str, cid: Option<&str>) -> Entry 
         owed: vec![],
         consulted: vec![],
         cid: cid.map(str::to_owned),
+        rid: None,
+        unlisted: vec![],
     }
 }
 
@@ -794,4 +796,36 @@ fn a_secret_in_a_recorded_decision_never_reaches_a_reviewed_dataset() {
         text.contains("outcome_other") && text.contains("acts_other"),
         "{text}"
     );
+}
+
+#[test]
+fn the_observatory_shows_what_a_replay_changed_and_hides_which_test_cases() {
+    let rig = Rig::new();
+    let id = learn_the_push_rule(&rig, 100);
+    let validation = validation_cases(&rig, 200);
+    Rig::json(&rig.learned(
+        "replay",
+        &["--report", &id, "--on", validation.to_str().unwrap()],
+    ));
+    // A test estimate as an older or edited file would have it: with the cases in it.
+    let dir = rig.state.join("replays");
+    let kept = std::fs::read_to_string(dir.join(format!("{id}-validation.json"))).unwrap();
+    std::fs::write(
+        dir.join(format!("{id}-test.json")),
+        kept.replace("\"validation\"", "\"test\""),
+    )
+    .unwrap();
+    let shown = veritas_engine::replay::list(&rig.state);
+    assert_eq!(shown.len(), 2);
+    let of = |part: &str| shown.iter().find(|r| r["partition"] == part).unwrap();
+    let (validation, test) = (of("validation"), of("test"));
+    assert_eq!(validation["corrected"], 1);
+    assert_eq!(validation["regressions"], 1);
+    assert_eq!(
+        validation["corrected_cases"][0]["recorded_outcome"],
+        "allow"
+    );
+    assert_eq!(test["corrected"], 1);
+    assert_eq!(test["cases_hidden"], true);
+    assert!(test.get("corrected_cases").is_none() && test.get("regression_cases").is_none());
 }

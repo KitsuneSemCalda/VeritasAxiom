@@ -668,3 +668,112 @@ old = '''            let answer = tokio::task::spawn_blocking(move || {
 new = '''            let _slot = slot;
             let answer: Result<Json, McpError> = server.run_knowledge(&args);'''
 test = ["test", "-p", "veritas-engine", "--test", "learn_load"]
+
+[[mutation]]
+id = "OB-6.1"
+boundary = "OB-6"
+what = "log into a directory everyone can write to"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "if meta.permissions().mode() & 0o002 != 0 {"
+new = "if meta.permissions().mode() & 0o002 != 0 && false {"
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.2"
+boundary = "OB-6"
+what = "accept a log directory that is a link"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = '''    let meta = std::fs::symlink_metadata(dir).map_err(|e| io("the log directory", &e))?;'''
+new = '''    let meta = std::fs::metadata(dir).map_err(|e| io("the log directory", &e))?;'''
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.3"
+boundary = "OB-6"
+what = "leave a torn line when the disk fills"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "        let _ = file.cut(end);\n"
+new = ''
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.4"
+boundary = "OB-6"
+what = "read back a line with a field that is not an event's"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "#[serde(deny_unknown_fields)]\npub struct Event {"
+new = "pub struct Event {"
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.5"
+boundary = "OB-6"
+what = "read back an id that is not an id"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "                            && id_ok(&event.id) =>"
+new = "                            =>"
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.6"
+boundary = "OB-6"
+what = "say a logging failure on stdout, where the hook's answer and the protocol are"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "                std::io::stderr(),"
+new = "                std::io::stdout(),"
+test = ["test", "-p", "veritas-engine", "--test", "activity", "a_log_that_cannot"]
+
+[[mutation]]
+id = "OB-6.7"
+boundary = "OB-6"
+what = "never rotate"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "            rotate(&path)?;\n"
+new = ''
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-5.1"
+boundary = "OB-5"
+what = "keep the arguments of a proof's facts in the explanation"
+file = "crates/veritas-engine/src/explanation.rs"
+old = '''    let name = atom.trim_start_matches("not ").split('(').next();'''
+new = '''    let name = Some(atom);'''
+test = ["test", "-p", "veritas-engine", "--lib", "explanation::"]
+
+[[mutation]]
+id = "OB-5.2"
+boundary = "OB-5"
+what = "record the words of a command instead of its shape"
+file = "crates/veritas-engine/src/hook.rs"
+old = "        commands.dedup();\n        let actions"
+new = '''        commands.extend(payload["tool_input"]["command"].as_str().map(str::to_owned));
+        let actions'''
+test = ["test", "-p", "veritas-engine", "--test", "decisions"]
+
+[[mutation]]
+id = "OB-7.1"
+boundary = "OB-7"
+what = "let lines written meanwhile shift the pages"
+file = "crates/veritas-engine/src/observatory/trace.rs"
+old = '''        let to = number("to").unwrap_or(u64::MAX).min(until);'''
+new = '''        let to = number("to").unwrap_or(u64::MAX);'''
+test = ["test", "-p", "veritas-engine", "--test", "activity", "pages_do_not_shift"]
+
+[[mutation]]
+id = "OB-7.2"
+boundary = "OB-7"
+what = "show which test cases a rule got right"
+file = "crates/veritas-engine/src/replay.rs"
+old = '''            let sealed = kept["partition"] != "validation";'''
+new = '''            let sealed = false;'''
+test = ["test", "-p", "veritas-engine", "--test", "feedback", "the_observatory_shows"]
+
+[[mutation]]
+id = "OB-1.1"
+boundary = "OB-1"
+what = "accept any Host"
+file = "crates/veritas-engine/src/observatory.rs"
+old = "        if !head.host.as_ref().is_some_and(|h| allowed.contains(h)) {"
+new = "        if head.host.as_ref().is_none_or(|_| allowed.is_empty()) {"
+test = ["test", "-p", "veritas-engine", "--test", "observatory", "a_wrong_token"]

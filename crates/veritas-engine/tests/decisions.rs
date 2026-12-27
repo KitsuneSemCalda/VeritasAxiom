@@ -88,7 +88,11 @@ impl Rig {
     }
 
     fn raw(&self) -> String {
-        std::fs::read_to_string(self.state.join("decisions.jsonl")).unwrap_or_default()
+        // What was decided and why, which are kept under the same promise.
+        ["decisions.jsonl", "explanations.jsonl"]
+            .iter()
+            .map(|file| std::fs::read_to_string(self.state.join(file)).unwrap_or_default())
+            .collect()
     }
 }
 
@@ -230,6 +234,8 @@ fn the_record_is_bounded_and_keeps_the_newest() {
         owed: vec![],
         consulted: vec![],
         cid: None,
+        rid: None,
+        unlisted: vec![],
     };
     for n in 0..16_000 {
         decisions::record(dir.path(), &entry(n)).unwrap();
@@ -260,6 +266,8 @@ fn a_damaged_file_reads_as_far_as_it_can_and_an_oversize_one_as_empty() {
         owed: vec![],
         consulted: vec![],
         cid: None,
+        rid: None,
+        unlisted: vec![],
     })
     .unwrap();
     let file = dir.path().join("decisions.jsonl");

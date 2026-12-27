@@ -55,6 +55,14 @@ pub struct Entry {
     /// then no outcome can be matched to the decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cid: Option<String>,
+    /// The request's opaque id in the activity log, when it is not the correlation id. It only
+    /// links log lines to this entry: nothing is matched to an outcome by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rid: Option<String>,
+    /// Why the lists did not cover the call, as words of `interventions::KINDS`. Empty when they
+    /// did, and on entries older than the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unlisted: Vec<String>,
 }
 
 fn clean(text: &str) -> String {
@@ -158,14 +166,36 @@ impl Entry {
                 .map(|name| clean(name))
                 .collect(),
             cid: None,
+            rid: veritas_knowledge::activity::current_id(),
+            unlisted: Vec::new(),
         }
+    }
+
+    /// The same entry with the reasons the lists did not cover the call, each as its kind.
+    #[must_use]
+    pub fn with_unlisted(mut self, reasons: &[String]) -> Self {
+        let kinds: std::collections::BTreeSet<&str> = reasons
+            .iter()
+            .map(|r| crate::interventions::kind_of(r))
+            .collect();
+        self.unlisted = kinds.into_iter().map(str::to_owned).collect();
+        self
     }
 
     /// The same entry with the correlation id of its tool call.
     #[must_use]
     pub fn with_cid(mut self, cid: Option<String>) -> Self {
+        if cid.is_some() {
+            self.rid = None;
+        }
         self.cid = cid;
         self
+    }
+
+    /// The id the activity log has this decision's request under.
+    #[must_use]
+    pub fn request_id(&self) -> Option<&str> {
+        self.cid.as_deref().or(self.rid.as_deref())
     }
 }
 

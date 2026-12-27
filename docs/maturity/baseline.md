@@ -21,6 +21,36 @@ instead of rewritten:
 - The Codex exit status and the unmeasured crates in "Open" were not rechecked in this pass. The
   surviving `veritas-infer` mutants were rerun on 2026-12-25 (see *Test quality*).
 
+## After P6 to P11 (2026-12-27, `2f9fda180` plus the working tree)
+
+Linux 7.3.10, 8 threads, Rust 1.95.0. Working-tree results, not a commit's; no CI run was observed.
+
+format check and clippy: clean. Workspace tests: 1280 passed, 0 failed, 2 ignored (1250 before this
+work). `scripts/observatory-browser.mjs`: all checks passed. Boundary mutations OB-*: 12 of 12
+detected, OB-5.1 only after its test was fixed. Not run: cargo-deny (not installed), gitleaks (its
+local shim fails), fuzzing, macOS and Windows.
+
+**Latency** (`scripts/bench-decide.py`, release build, 32 MiB synthetic tree, median of 21 calls in ms;
+"before" is the build of `2f9fda180`, the two "after" columns are two runs):
+
+| Case | Backlog's figure | Before | After | After |
+|---|---|---|---|---|
+| `decide`, state disabled | 6.52 | 4.49 | 4.30 | 4.06 |
+| `decide`, empty session evidence | 101.53 | 4.97 | 4.36 | 4.45 |
+| `decide`, observed test run | 197.67 | 86.91 | 91.73 | 88.84 |
+| the same, with the activity log | | | 90.49 | 88.18 |
+| hook process, `git status` | | 102.37 | 111.58 | 107.90 |
+| the same, with the activity log | | | 106.94 | 108.07 |
+
+The backlog's figures come from an earlier session, so read them for the size of the change: with
+no evidence the tree is not read, and with evidence it is read once instead of twice. Runs of one
+build differ by up to 30% on this machine (one run of the old build gave 117 ms for the third case), so
+the 5 ms the hook gained is not shown to be real, and the log's cost is below what this can measure.
+What is left is reading the tree, which is what lets an unseen edit invalidate evidence.
+
+**Workspace graph.** Unchanged and acyclic; `proof`, `calc`, `infer` and `docs` depend on no workspace
+crate. The activity log is in `veritas-knowledge` because both servers already depend on it.
+
 ## Baseline of the ten crates (2026-12-24, revision `a48a6ec3d`)
 
 Taken for the backlog's Baseline item. Linux 7.3.10, rustc and cargo 1.95.0 (the pinned

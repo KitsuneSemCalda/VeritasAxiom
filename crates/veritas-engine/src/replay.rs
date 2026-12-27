@@ -30,6 +30,8 @@ use crate::learned;
 
 const DIR: &str = "replays";
 const LIST: usize = 20;
+const KEPT_SHOWN: usize = 200;
+const KEPT_BYTES: u64 = 64 * 1024;
 
 fn partition(dataset: &veritas_learn::Dataset) -> Result<&'static str, String> {
     let meta = dataset.meta();
@@ -140,6 +142,8 @@ pub fn run(state: &Path, id: &str, dataset: &Path) -> Result<Json, String> {
         "corrected": now.corrected.len(),
         "regressions": now.regressions.len(),
         "unchanged": {"still_wrong": now.still_wrong, "still_right": now.still_right},
+        "corrected_cases": changed(&data, &now.corrected),
+        "regression_cases": changed(&data, &now.regressions),
     });
     let dir = state.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -172,6 +176,53 @@ pub fn run(state: &Path, id: &str, dataset: &Path) -> Result<Json, String> {
         "estimate_kept": path,
         "next": "after adoption, `--learned follow-up --report <id> --on <later reviewed dataset>` sets what happened beside this estimate",
     }))
+}
+
+/// The estimates kept, for the Observatory: counts, and the cases a rule changed. For the test
+/// partition only the counts: which held-out cases a rule got right is an answer to them.
+#[must_use]
+pub fn list(state: &Path) -> Vec<Json> {
+    let Ok(entries) = std::fs::read_dir(state.join(DIR)) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .take(KEPT_SHOWN)
+        .filter_map(|path| {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            if !meta.is_file() || meta.len() > KEPT_BYTES {
+                return None;
+            }
+            let kept: Json = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            let sealed = kept["partition"] != "validation";
+            let mut shown = serde_json::Map::new();
+            for key in [
+                "report",
+                "partition",
+                "dataset",
+                "cases",
+                "corrected",
+                "regressions",
+                "unchanged",
+            ] {
+                shown.insert(key.to_owned(), kept[key].clone());
+            }
+            if sealed {
+                shown.insert("cases_hidden".to_owned(), Json::Bool(true));
+            } else {
+                for key in ["corrected_cases", "regression_cases"] {
+                    shown.insert(key.to_owned(), kept[key].clone());
+                }
+            }
+            Some(Json::Object(shown))
+        })
+        .collect()
 }
 
 /// Set a rule's estimate beside what it did on later reviewed cases of the same partition.

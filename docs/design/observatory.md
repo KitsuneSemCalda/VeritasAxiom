@@ -78,6 +78,45 @@ Each defense above was removed in turn and its test failed.
 - The view is of the files at the moment of each request; a ledger being written is read up to its
   last complete line.
 
+## Slice 4: from an event to a decision and its reasons
+
+**The activity log** (`veritas-knowledge`, `activity.rs`) has one file per workspace crate,
+`<crate>.jsonl`. The servers and the hook write all of them, timing library calls at their own
+boundary, so the pure crates have neither a file nor a clock. A line is: time, level, crate,
+operation, duration, number of calls, outcome, code and an opaque id shared by every line of a
+request. All but the numbers and the id are enums: there is no field that could hold a prompt, an
+argument, a path, a session or a fact, and a line with anything else in it is not read back.
+
+- The id is the decision's correlation id when the harness names the call, and otherwise a random one
+  kept on the decision as `rid`. An outcome is never matched by `rid`.
+- `veritas-docs` is only reached through other libraries: its lines carry the time of the call that
+  contained it.
+- Lines are written after the answer. A directory that is missing, a link, writable by everyone,
+  locked for more than 100 ms or full costs the lines and one message on stderr that names no path.
+- A file is rotated at 1 MiB and three old ones are kept: at most about 40 MiB for the ten crates.
+
+**The explanation** (`explanations.jsonl` in the state directory) is written with each decision: the
+constitution's version, the hints from the words, each action's risk, the rules in the proof, the
+proof as a graph of predicates, the absences it assumes and the checks missing. No argument of a
+fact and no source label is kept. A decision without one says so; it is never rebuilt from today's
+rules. A proof that assumes an absence is shown as conditional: the checker accepted it, and only the
+model that produced it confirmed the absence.
+
+**Views.** *Timeline* (log lines and decisions together, by page, filtered by crate, operation, risk,
+outcome and time), *Inventory* (crates, rules, skills, library entries, capabilities, learned reports,
+with what cannot be seen named), *Health* (calls, endings and durations per crate and operation),
+*Interventions* (required approvals, checks the agent can meet and questions asked only because the
+lists do not cover a call, kept apart), *Replays* (cases of the test partition are counted and not
+shown) and a page per decision. Pages after the first carry the time the first was read, so lines
+written meanwhile do not shift them, and filters stay when a decision is opened and closed.
+
+**In a real browser.** `scripts/observatory-browser.mjs` drives headless Chromium over every tab, the
+way to a decision and back, and markup stored by an agent. It ends by putting the same markup in as
+HTML on purpose and checking that the page's policy stops it. It is run by hand, not in CI.
+
+Not here: what the person answered (the harness does not say), disagreements between reviewers (no
+record has two), and the held-out answers, on purpose.
+
 ## Slice 3: what a decision consulted
 
 Each entry of `decisions.jsonl` now has `consulted`: the names of ledger entities the decision was

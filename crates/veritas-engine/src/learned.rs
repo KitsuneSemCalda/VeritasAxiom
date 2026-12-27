@@ -19,7 +19,7 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use veritas_infer::{Limits, Model};
 use veritas_learn::{
-    Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, evaluate, learn,
+    Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, evaluate,
 };
 
 /// The folder of reports inside the state directory.
@@ -223,7 +223,7 @@ pub fn run(model: &Model, dataset: &Path, bias: &Path, state: &Path) -> Result<R
     let dataset = Dataset::from_json(&data).map_err(|e| e.to_string())?;
     let (bias, limits) = parse_bias(&read_capped(bias, BIAS_BYTES, "bias")?, model, true)?;
     let started = std::time::Instant::now();
-    let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
+    let report = crate::boundary::learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
     write(state, &report, started.elapsed())?;
     Ok(report)
 }
@@ -247,7 +247,7 @@ pub fn run_inline(model: &Model, dataset: &str, bias: &str) -> Result<Json, Stri
     }
     let dataset = Dataset::from_json(dataset).map_err(|e| e.to_string())?;
     let (bias, limits) = parse_bias(bias, model, false)?;
-    let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
+    let report = crate::boundary::learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
     let mut answer = stored(&report);
     answer["persisted"] = Json::Bool(false);
     answer["meaning"] = Json::String(

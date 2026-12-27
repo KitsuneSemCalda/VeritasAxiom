@@ -301,6 +301,12 @@ fn it_only_reads_nothing_is_created_or_changed() {
         "api/profiles",
         "api/promotions",
         "api/learned",
+        "api/timeline",
+        "api/decision?id=d000000000000",
+        "api/inventory",
+        "api/health",
+        "api/replays",
+        "api/interventions",
     ] {
         assert_eq!(get(&page, path).status, 200, "{path}");
     }
@@ -681,6 +687,8 @@ fn a_decision_links_to_the_entities_it_consulted_and_says_which_no_longer_exist(
         owed: vec![],
         consulted: consulted.iter().map(|s| (*s).to_owned()).collect(),
         cid: None,
+        rid: None,
+        unlisted: vec![],
     };
     veritas_engine::decisions::record(
         &site.state,

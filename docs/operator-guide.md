@@ -178,6 +178,10 @@ the agent never calls an MCP tool.
   clears it. Claude Code does not report the exit code in the Bash response, and `PostToolUse`
   only fires on success, so success is what is observed.
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
+- A message says what the call would do, what is missing and what to do next. The outcome and the rule
+  names are at the end, in brackets.
+- Install the hooks in one place only. If a project repeats them, every message and every recorded
+  decision is doubled; `veritas-engine doctor claude`, run in the project, says so.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
 
 Hooks and server share what the hooks observed through one state directory. Without `--state` both
@@ -238,6 +242,23 @@ With `--library <dir>` the knowledge server also serves `library_query`, `skill_
 `<dir>/pending/<name>.md`, which is invisible to the other tools: you review it and move it into
 `entries/` yourself, and it is searchable on the next call. The agent's `declared_by` label is never
 verified, and `--author` (default `agent`) is stamped by the server.
+
+## Activity log (main only)
+
+Off until you provide the directory. The servers run as you, never create it and never need root:
+
+```bash
+sudo install -d -m 0750 -o "$USER" -g "$USER" /var/log/VeritasAxiom
+```
+
+It is then used by default; `--log <dir>` names another (on macOS and Windows there is no default) and
+`--no-log` turns it off. Do not make it writable by others: the engine refuses such a directory, and
+a link. Files are created readable by you only, rotated at 1 MiB with three kept, so no logrotate rule
+is needed; delete the directory to stop. Logging failures are said once on stderr and change no answer.
+
+What it holds, and the Observatory's timeline over it, are in
+[`docs/design/observatory.md`](design/observatory.md). `veritas-engine ... --interventions` prints how
+often a person was stopped and what for, from the record of decisions.
 
 ## Learned rules (main only)
 

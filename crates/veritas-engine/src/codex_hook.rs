@@ -8,8 +8,9 @@ use rmcp::{RoleServer, schemars};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use veritas_classify::Classifier;
-use veritas_constitution::Constitution;
 use veritas_infer::Limits;
+use veritas_knowledge::activity::{Code, Component, Log, Operation, Request};
+use veritas_knowledge::load_constitution;
 
 use crate::{Event, Hook, build_model, constitution_version};
 
@@ -28,6 +29,8 @@ pub struct CodexHookConfig {
     pub guarded: Vec<PathBuf>,
     /// Paths whose relocation requires approval.
     pub kept: Vec<PathBuf>,
+    /// Where the activity log goes, if anywhere.
+    pub log: Option<Log>,
 }
 
 /// The harness event, populated by the installed hook template.
@@ -49,8 +52,8 @@ fn denial(reason: &str) -> Value {
 
 fn evaluate_policy(config: &CodexHookConfig, payload: &Value, record: bool) -> Value {
     let check = || -> Result<Option<Value>, String> {
-        let constitution = Constitution::load(&config.constitution, &config.manifest)
-            .map_err(|e| e.to_string())?;
+        let constitution =
+            load_constitution(&config.constitution, &config.manifest).map_err(|e| e.to_string())?;
         let model = build_model(&constitution, Limits::default()).map_err(|e| e.to_string())?;
         let classifier = Classifier::from_model(&model).map_err(|e| e.to_string())?;
         let hook = Hook::new(
@@ -67,10 +70,19 @@ fn evaluate_policy(config: &CodexHookConfig, payload: &Value, record: bool) -> V
             hook.recheck_pre_tool_use(payload)
         })
     };
-    match check() {
+    let request = Request::begin(
+        config.log.as_ref(),
+        Component::VeritasEngine,
+        Operation::HookPreToolUse,
+    );
+    let checked = check();
+    request.finish(checked.as_ref().map(|_| ()).map_err(|_| Code::Integrity));
+    match checked {
         Ok(Some(value)) => value,
         Ok(None) => json!({}),
-        Err(_) => denial("VeritasAxiom could not verify the constitution or policy."),
+        Err(_) => denial(
+            "VeritasAxiom blocked this call because it could not load the constitution. Run `veritas-engine doctor codex` to see why.",
+        ),
     }
 }
 
@@ -119,7 +131,18 @@ async fn ask(context: &RequestContext<RoleServer>, message: String) -> Result<An
 /// What the `Stop` hook says for this session, or `None` when nothing is owed or the constitution
 /// cannot be verified (finishing is advisory: the guard is the pre-tool hook).
 fn evaluate_stop(config: &CodexHookConfig, payload: &Value) -> Option<Value> {
-    let constitution = Constitution::load(&config.constitution, &config.manifest).ok()?;
+    let request = Request::begin(
+        config.log.as_ref(),
+        Component::VeritasEngine,
+        Operation::HookStop,
+    );
+    let answer = stop_answer(config, payload);
+    request.finish(Ok(()));
+    answer
+}
+
+fn stop_answer(config: &CodexHookConfig, payload: &Value) -> Option<Value> {
+    let constitution = load_constitution(&config.constitution, &config.manifest).ok()?;
     let model = build_model(&constitution, Limits::default()).ok()?;
     let classifier = Classifier::from_model(&model).ok()?;
     Hook::new(
@@ -158,8 +181,8 @@ pub async fn check_stop(
     };
     let reason = block["reason"].as_str().unwrap_or("checks are owed");
     let message = format!(
-        "VeritasAxiom: the agent wants to finish, but checks are still owed.\n{reason}\n\
-         Approve finishing anyway?"
+        "The agent wants to finish, but something is still missing.\n\n{reason}\n\n\
+         Let it finish anyway?"
     );
     match ask(context, message).await {
         Ok(Answer::Approved) => response(json!({})),
@@ -174,7 +197,9 @@ pub async fn check(
     context: &RequestContext<RoleServer>,
 ) -> CallToolResult {
     let Some(config) = config.cloned() else {
-        return response(denial("VeritasAxiom hook is not configured."));
+        return response(denial(
+            "VeritasAxiom blocked this call because its hook is not configured. Run `veritas-engine install codex`.",
+        ));
     };
     // Bound input even when the policy allows it without asking.
     let input = match serde_json::to_string(&payload) {
@@ -191,7 +216,7 @@ pub async fn check(
         }
         _ => {
             return response(denial(
-                "VeritasAxiom cannot safely display this hook input.",
+                "VeritasAxiom blocked this call because Codex sent it incomplete or too large to check.",
             ));
         }
     };
@@ -202,7 +227,9 @@ pub async fn check(
     })
     .await;
     let Ok(answer) = checked else {
-        return response(denial("VeritasAxiom policy check failed."));
+        return response(denial(
+            "VeritasAxiom blocked this call because its own check failed. Try again.",
+        ));
     };
     let decision = answer["hookSpecificOutput"]["permissionDecision"].as_str();
     match decision {
@@ -212,17 +239,17 @@ pub async fn check(
             // Never present a truncated action for approval.
             if input.len() > 16_384 {
                 return response(denial(
-                    "VeritasAxiom cannot safely display this hook input.",
+                    "VeritasAxiom blocked this call because it is too long to show in full, and nobody should approve what they cannot see. Split it into smaller calls.",
                 ));
             }
             let reason = answer["hookSpecificOutput"]["permissionDecisionReason"]
                 .as_str()
                 .unwrap_or("Approval is required.");
-            let message = format!(
-                "VeritasAxiom: approve this one pending tool call?\nReason: {reason}\nEvent: {input}"
-            );
+            let message = format!("{reason}\n\nApprove this one call?\n{input}");
             match ask(context, message).await {
-                Err(()) => response(denial("VeritasAxiom cannot create the approval form.")),
+                Err(()) => response(denial(
+                    "VeritasAxiom blocked this call because it could not ask a person about it.",
+                )),
                 Ok(Answer::Approved) => {
                     let rechecked = tokio::task::spawn_blocking(move || {
                         evaluate_policy(&config, &payload, false)
@@ -232,23 +259,25 @@ pub async fn check(
                         response(json!({}))
                     } else {
                         response(denial(
-                            "VeritasAxiom: the policy or evidence changed during approval; retry.",
+                            "VeritasAxiom blocked this call because the rules or the files changed while the question was open. Try again.",
                         ))
                     }
                 }
                 Ok(Answer::Cancelled) => response(denial(
-                    "VeritasAxiom: approval was cancelled. The action was blocked.",
+                    "The question was closed without an answer, so VeritasAxiom blocked this call.",
                 )),
                 Ok(Answer::Unavailable) => response(denial(
-                    "VeritasAxiom: approval is unavailable in this client. The action was blocked; \
-                     retry in a Codex session that supports interactive approvals.",
+                    "VeritasAxiom blocked this call: it needs a person's approval, which is unavailable in this client. \
+                     Try again in a Codex session that supports interactive approvals.",
                 )),
                 Ok(Answer::Declined) => response(denial(
-                    "VeritasAxiom: approval was declined. The action was blocked.",
+                    "The person declined, so VeritasAxiom blocked this call.",
                 )),
             }
         }
-        _ => response(denial("VeritasAxiom returned an invalid hook decision.")),
+        _ => response(denial(
+            "VeritasAxiom blocked this call because its own check gave no usable answer.",
+        )),
     }
 }
 

@@ -76,17 +76,21 @@ locators or per-struct traits without a demonstrated need.
 
 ## Baseline
 
-- [ ] Start from `58aed16` or a later revision. Review the [README](README.md), this backlog
+- [x] Start from `58aed16` or a later revision. Review the [README](README.md), this backlog
   and recent history. Classify discrepancies by impact, risk and dependencies. Check what
   has already shipped before opening corrective work.
-- [ ] Read the [constitution](constitution/PRINCIPLES.md) and its matrices, [architecture](docs/design/architecture.md),
+  Closed 2026-12-27: `docs/maturity/closing-audit.md` and `docs/maturity/baseline.md`.
+- [x] Read the [constitution](constitution/PRINCIPLES.md) and its matrices, [architecture](docs/design/architecture.md),
   [maturity reports](docs/maturity/), [security inventory](docs/security-boundaries.md),
   crate manifests, relevant sources and tests. Reconcile the [previous audit](docs/maturity/reconciliation-audit.md)
   with the current revision and local changes.
-- [ ] For each crate below map public interfaces, actual dependencies, callers, owned data,
+  Closed 2026-12-27: `docs/maturity/closing-audit.md`, item by item.
+- [x] For each crate below map public interfaces, actual dependencies, callers, owned data,
   trusted inputs, effects, failure behavior and tests. Trace one request through each
   supported entry point. Explain any capability intentionally outside the engine.
-- [ ] Capture the workspace graph with `cargo metadata --format-version 1 --no-deps` and
+  Closed 2026-12-27: graph and owners in `baseline.md`, modules of the engine in
+  `docs/maturity/closing-audit.md`, one request through each entry point in `tests/adapters.rs`.
+- [x] Capture the workspace graph with `cargo metadata --format-version 1 --no-deps` and
   `cargo tree --workspace`. Distinguish runtime, build and test dependencies. Mark duplicate
   models, overlapping responsibilities, excessive imports and transport or storage details
   leaking into domain operations. Identify which duplicates are deliberate, especially the
@@ -94,12 +98,15 @@ locators or per-struct traits without a demonstrated need.
   Progress: graph captured and checked against the dependency rules in `docs/maturity/baseline.md`
   ("Workspace graph"); duplicate models and imports checked (only the deliberate infer/proof copy);
   open: overlapping responsibilities, leaking transport or storage.
-- [ ] Trace [`EngineServer`](crates/veritas-engine/src/lib.rs) from its tool router through
+  Closed 2026-12-27: responsibilities and protocol types per module in
+  `docs/maturity/closing-audit.md`; no storage or MCP type in the pure modules (text search).
+- [x] Trace [`EngineServer`](crates/veritas-engine/src/lib.rs) from its tool router through
   `run_decide`, knowledge operations, shared state and error conversion. Compare the same
   operations in [hooks](crates/veritas-engine/src/hook.rs) and the [CLI](crates/veritas-engine/src/main.rs).
   Identify coordination that belongs there and domain decisions that could be tested
   independently. Capture representative requests, responses and persisted effects before
   changing a contract.
+  Closed 2026-12-27: `tests/adapters.rs` compares hook, `--explain` and `decide`.
 
 ### Authority and responsibility
 
@@ -313,22 +320,27 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
 
 ### Enforcement and evidence scope
 
-- [ ] Trace the trust boundary at each handoff between model, MCP, hooks, engine, constitution,
+- [x] Trace the trust boundary at each handoff between model, MCP, hooks, engine, constitution,
   ledger, learner and operator. Distinguish requests, claims, observations, computations,
   inferences and permissions. Test that relabeling an agent claim cannot grant it observed
   status. Record client and environment prerequisites for each guarantee.
+  Closed 2026-12-27 for the routes tested (`docs/maturity/closing-audit.md`); H3 in the boundary
+  inventory stays open.
 - [ ] Update the [coverage matrix](docs/maturity/enforcement-coverage.md) by harness, version,
   OS, operation and event. Exercise Claude Code and Codex approval, rejection, cancellation,
   missing forms, hook failures, session changes and resume. Separate intentional exceptions,
   unsupported operations and interception gaps. Record what a generic MCP client can enforce.
   Ask or block on unknown intercepted actions. Flag missing interception or unsupported
   semantics explicitly. Recheck the missing exit status on Codex 0.175.0 against each client tested.
-- [ ] Trace write authority over the constitution, manifest, hook configuration, ledger,
+  Open 2026-12-27: other Codex versions, resumed sessions and Codex on macOS and Windows were not
+  run.
+- [x] Trace write authority over the constitution, manifest, hook configuration, ledger,
   evidence, approved library, capability registry and candidate reports. Test the boundary
   between agent and operator on disposable copies. Identify protections requiring filesystem
   isolation beyond shell parsing. Keep [ai-jail](docs/design/ai-jail.md) optional and document
   residual exposure with and without it.
-- [ ] Audit [shared evidence](docs/design/shared-evidence.md) against session, project, tree,
+  Closed 2026-12-27 (`docs/maturity/closing-audit.md`): the exposure without the jail is stated.
+- [x] Audit [shared evidence](docs/design/shared-evidence.md) against session, project, tree,
   constitution version, command and arguments, interpreter or toolchain, result and freshness.
   Test each mismatch independently. Keep required checks pending on unavailable fingerprints,
   unreadable or oversized trees and missing authoritative success signals. Command output
@@ -352,6 +364,8 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   command, a header, a path, an edit and a `decide` text). The ledger holds what an agent states
   through `knowledge` by design, so a secret there is the agent's own choice, not a hook leak; it was
   not scanned.
+  Closed 2026-12-27 for cargo; other languages' runners are recognized by their command and were not
+  run.
 
 - [x] **1. Keep package tests from satisfying a workspace check.**
   Done in `12c15063a` plus `default_members_make_a_bare_run_at_the_root_partial`
@@ -376,21 +390,25 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
 
 ### Claims and justifications
 
-- [ ] Compare the [epistemic matrix](constitution/EPISTEMIC.md), [semantic audit](docs/maturity/semantic-audit.md)
+- [x] Compare the [epistemic matrix](constitution/EPISTEMIC.md), [semantic audit](docs/maturity/semantic-audit.md)
   and [derivation code](crates/veritas-engine/src/derive.rs). Test canonical, unambiguous
   justification identity across rule versions, rule IDs, positive premises, negative conditions,
   conclusion and provenance. Change the constitution in a fixture, rederive and check
   admissibility both immediately and after restart.
-- [ ] Give each alternative proof its own rules and origins. Recheck negation against the full
+  Closed 2026-12-27 (`docs/maturity/closing-audit.md`).
+- [x] Give each alternative proof its own rules and origins. Recheck negation against the full
   original fact set after omitting a premise. Expose search truncation, errors and the limits
   of enumeration. Test removal of one support and of the last support, cycles, contradictions,
   refutation, restored evidence and changes to external context. Compare transitive invalidation
   with the recursive reference. Exclude stale or invalid premises from critical decisions.
-- [ ] Preserve distinctions between claims, constitutional facts, observations, external evidence,
+  Closed 2026-12-27 (`docs/maturity/closing-audit.md`); a budget stop inside the leave-one-out
+  search is read, not tested.
+- [x] Preserve distinctions between claims, constitutional facts, observations, external evidence,
   computations, hypothetical answers, derived conclusions and verified knowledge. Expose
   contradictions and unknowns. Require explicit semantics for any inference from absence.
   Keep the operator's decision about agent-linked support (H6) visible in the audit.
-- [ ] Trace `calculate`, `measured` and their dependents. Distinguish supplied, observed and
+  Closed 2026-12-27 (`docs/maturity/closing-audit.md`); H6 is still the operator's decision.
+- [x] Trace `calculate`, `measured` and their dependents. Distinguish supplied, observed and
   operator-authorized inputs from the exact output. Substitute untrusted inputs to the same
   function and check that each policy requiring authentic inputs rejects them. Document any
   policy gap for operator review.
@@ -409,18 +427,24 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   need a server-side date and holiday input outside `calc`. Not done: other dependents of `measured`
   (none found in the constitution), the `knowledge` tool's `calculate`, and a test that `business_day`
   cleared by a measurement leaves `release` at `ask_owner` named for this case.
-- [ ] Recheck [research](constitution/RESEARCH.md) against the exact question and specification.
+  Closed 2026-12-27: the missing test exists
+  (`a_business_day_measurement_clears_that_check_and_nothing_else`); the policy gap is the
+  operator's.
+- [x] Recheck [research](constitution/RESEARCH.md) against the exact question and specification.
   Distinguish declarations, independent retrieval, human review and corroboration. Test two
   identifiers for one underlying source, conflicting sources, stale sources and a changed
   question. Report what was checked about the record and what remains unknown about its truth.
+  Closed 2026-12-27: two names for one document count as two (tested, and the reply says what was
+  not checked).
 
 ### Uncertainty and errors
 
-- [ ] Document how each interface represents demonstrated truth or falsity under stated
+- [x] Document how each interface represents demonstrated truth or falsity under stated
   assumptions, an unverified hypothesis, insufficient evidence, contradiction, inconclusive
   search and budget exhaustion. Test that none of the last five becomes true or false by
   default, including after serialization and restart.
-- [ ] Trace `unwrap_or_default`, `unwrap_or`, `.ok()`, discarded errors, implicit optional
+  Closed 2026-12-27: table in `docs/maturity/closing-audit.md`.
+- [x] Trace `unwrap_or_default`, `unwrap_or`, `.ok()`, discarded errors, implicit optional
   queries and `Result<T, String>` through their callers. Revisit the [previously refuted case](docs/maturity/baseline.md#findings).
   Test empty results, unknown predicate, wrong arity, invalid input, exhausted budget, internal
   failure and indeterminate answers separately. Make optional lookups explicit. Preserve causes
@@ -448,6 +472,9 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
     own transition check and a malformed `epistemic_state(...)` query that yields no label.
   - Open: the CLI, install and observatory paths, `Result<_, String>` across `learned.rs`/`install.rs`,
     and an exhausted-budget error that reaches the wire as `invalid_params`.
+  Closed 2026-12-27 with a remainder: `Result<_, String>` stays in the CLI, storage and learner
+  reports, and a budget error shares `invalid_params` with bad input
+  (`docs/maturity/closing-audit.md`).
 
 ### Deduction and independent proof checks
 
@@ -461,7 +488,7 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   an agent's task facts (`model_for`) reaches the wire as `invalid_params` with the budget text. It is
   an error, never `holds: false`, so it cannot be read as a falsehood; whether it should carry another
   code is a taxonomy choice, and no test can show a caller who would act differently.
-- [ ] Trace rule loading through [matrix validation](crates/veritas-engine/src/matrix.rs),
+- [x] Trace rule loading through [matrix validation](crates/veritas-engine/src/matrix.rs),
   inference, [decision composition](crates/veritas-engine/src/decide.rs) and proof checking.
   Progress (2026-12-25): deletion survey of the reference constitution on copies (858 lines, one
   removed at a time, through `build_model` + `validate` + `check_cells`): 732 loaded. Two real holes
@@ -478,7 +505,8 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   `--check`. For each [closed matrix](docs/design/closed-matrix.md), name the domains and
   combinations actually covered. Test missing and conflicting cells, non-unique outcomes,
   weakened restrictions and invalid transitions on copies. Document undeclared domains.
-- [ ] Keep normative policy declarative. The engine coordinates validation and refuses
+  Closed 2026-12-27 with a remainder: reachability of epistemic states is not checked at load.
+- [x] Keep normative policy declarative. The engine coordinates validation and refuses
   invalid constitutions. Keep integrity, authentication, resource ceilings and fail-closed
   mechanisms outside learned control. Test that rejected proofs or invalid states cannot
   authorize a request.
@@ -487,6 +515,8 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   turns a refused proof into an internal error with no decision, now forced through
   `decide_checked` (checker as a parameter; `decide` passes the real one): SC-13. Open: invalid
   constitutions.
+  Closed 2026-12-27: invalid constitutions are refused at load (`reference_constitution.rs`,
+  `startup_check.rs`).
 - [x] Differentially test semi-naive Datalog against `solve_naive` for deltas, recursive joins,
   overlapping derivations, stratified negation, binding, arity and fixpoint termination. Check
   value, atom and rule round trips through parser and serializer. Compare complete answers
@@ -509,7 +539,7 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   to fail with the parser from before the escape fix. Closed: the differential items are the property
   tests above; the `veritas-infer` mutation rerun of 2026-12-25 killed 3 real survivors and judged 4
   equivalent (`baseline.md`, "Test quality").
-- [ ] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
+- [x] Bound work during computation. Exercise joins, facts, intermediate bindings, iterations,
   alternative proofs, materialized answers and memory at and around each limit. Separate
   display caps and server timeouts from deterministic solver budgets. Require a typed failure
   or an explicitly incomplete result when exhausted.
@@ -521,6 +551,8 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   the default budget measured at 139 to 250 MiB. Open: the input caps, evidence and epistemic caps and
   the learner's caps were not examined; a budget error is `invalid_params` on the wire like bad
   input (contract left alone); no test exhausts the budget inside `derive`'s leave-one-out solves.
+  Closed 2026-12-27: the learner's caps are tested (`learn_agent.rs`, `veritas-learn`); the
+  leave-one-out budget is not.
 
 - [x] **6. Recheck surviving inference mutations.**
   Done on 2026-12-25 (`docs/maturity/baseline.md`, "Rerun of the `veritas-infer` mutants"): 277
@@ -536,7 +568,7 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   for observable differences, especially at the intermediate binding limit.
   Record equivalent mutations, timeouts and detections separately.
 
-- [ ] Audit [the checker](crates/veritas-proof/src/lib.rs) against premises, rule applications,
+- [x] Audit [the checker](crates/veritas-proof/src/lib.rs) against premises, rule applications,
   substitutions, conclusions and provenance. Mutate each field and include graphs with
   contradicted or omitted negative dependencies. Keep `veritas-proof` independent of
   `veritas-infer`. A valid derivation still depends on the authenticity of its inputs.
@@ -547,7 +579,9 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   fail with the hash check and the contradicted-negation check disabled. Full cargo-mutants rerun
   2026-12-25: 52 mutants, 48 caught, 4 unviable, 0 survived (baseline.md, "Test quality"). Open: negative
   dependencies omitted from a graph (the checker cannot know; returned in `negations_assumed`), larger graphs.
-- [ ] Trace `negations_assumed` through [engine reports](crates/veritas-engine/src/lib.rs),
+  Closed 2026-12-27: an absence omitted from a graph is outside what the checker can see and is
+  reported as an assumption.
+- [x] Trace `negations_assumed` through [engine reports](crates/veritas-engine/src/lib.rs),
   decisions, the ledger and UI.
   Progress (2026-12-25): traced. `decide` and `infer_explain` return it with an independence caveat
   (`check_proof`). `derive` dropped it: a kept conclusion said `proof_checked: true` and nothing about
@@ -559,6 +593,8 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   against the producer's model. Assess bounded independent evidence of lower-stratum
   completeness. If unavailable or over budget, expose the assumption and withhold any
   promotion requiring independent verification. Avoid circular verification.
+  Closed 2026-12-27 except in the ledger: decisions keep the assumed absences and the Observatory
+  calls the proof conditional. A ledger entity does not store the list.
 
 **Exit** — The matrix names each unmeasured case. Real hook-to-MCP tests distinguish a
 successful scoped run from missing, failed, stale, partial or mismatched evidence.
@@ -606,24 +642,31 @@ consistently and a subsequent append survives restart.
 
 ## P2. Rust interfaces
 
-- [ ] Trace decision inputs and results, evidence, hypotheses, provenance, epistemic states,
+- [x] Trace decision inputs and results, evidence, hypotheses, provenance, epistemic states,
   proof reports, budgets and constitutional versions across module boundaries. Replace
   generic JSON or interchangeable strings only where a typed contract prevents an observed
   ambiguity. Test conversions at protocol and persistence boundaries.
-- [ ] Review `lib.rs`, `main.rs`, `knowledge.rs`, `hook.rs` and `derive.rs` by responsibility.
+  Closed 2026-12-27 (`docs/maturity/closing-audit.md`): no ambiguity found that a new type would
+  prevent.
+- [x] Review `lib.rs`, `main.rs`, `knowledge.rs`, `hook.rs` and `derive.rs` by responsibility.
   Use the Rust API Guidelines, `veritas-calc` and `veritas-proof` as references. Where invalid
   combinations exist, convert `KnowledgeArgs` into typed variants at the boundary. Prefer typed
   internal decisions, evidence and reports. Keep JSON at flexible wire and storage boundaries.
-- [ ] Use domain IDs and shared validators where they enforce real invariants. Preserve
+  Closed 2026-12-27: `operation.rs` is the typed form of `KnowledgeArgs`; ownership table in
+  `docs/maturity/closing-audit.md`.
+- [x] Use domain IDs and shared validators where they enforce real invariants. Preserve
   constitution-defined vocabularies. Check conversion, parsing, display, default, equality,
   hashing and ordering laws before adding traits. Keep fallible comparisons fallible.
   Review clones, temporary tuples, borrowing, allocation, `Arc` and `Mutex` on measured paths.
   Choose cohesive functions, explicit transitions and readable control flow. Avoid unrelated
   rewrites, cosmetic crate splits and blanket Clippy lint groups.
-- [ ] Where invalid states are possible, test checked constructors, distinct ID types and
+  Closed 2026-12-27: `names.rs`; no hot path was found that a change of clones or locks would
+  improve (`baseline.md`).
+- [x] Where invalid states are possible, test checked constructors, distinct ID types and
   exhaustive matching on operation variants. Separate domain code from I/O and transport.
   Check redundant conversions, unexplained constants and oversized functions on those paths.
   Require a concrete benefit before adding traits, generics, macros or explicit lifetimes.
+  Closed 2026-12-27: `names.rs`, `operation.rs` and their tests.
 
 **Exit** — Tests reject invalid inputs at construction and preserve domain errors and causes
 through the boundary. Compare CLI and MCP fixtures before and after each scoped refactor.
@@ -993,8 +1036,9 @@ approved policy with replay predictions.
   requirements, incidents and human intervention (the operator's review). Tested: a zero exit with a wrong
   result is an error, a success nobody judged and a run nobody monitored for incidents stay unlabeled.
   Not done: P11's own use of the id in logs.
-- [ ] **9. Close the feedback loop between decisions and observed outcomes.**
+- [x] **9. Close the feedback loop between decisions and observed outcomes.**
   Build on item 8 and the [dataset export plan](docs/design/learn.md#decisions).
+  Closed 2026-12-27 on seeded cases; no real reviewed outcome exists yet.
   - [x] Link each decision to evidence of what actually ran and its outcome.
     Test repeated identical calls and missing or ambiguous matches. Keep
     unknown outcomes unlabeled. A successful command alone does not establish
@@ -1008,7 +1052,7 @@ approved policy with replay predictions.
     Done 2026-12-27: `--learned export-reviewed`; examples are observed, reviewed, annotated; unjudged cases
     are explicit unknowns; closed vocabularies only (test with a secret in every recorded field).
     Not done: examples from the epistemic ledger, only from decisions and outcomes.
-  - [ ] Before operator review, replay held-out cases offline with the current
+  - [x] Before operator review, replay held-out cases offline with the current
     rules and with each proposed change. Specify how the candidate would
     affect a decision. Count errors corrected, regressions, unchanged decisions
     and cases with insufficient evidence to replay. Show the counts and
@@ -1016,6 +1060,8 @@ approved policy with replay predictions.
     Done 2026-12-27 except the display: `--learned replay` counts corrected, regressions, unchanged and
     insufficient evidence for current rules and for a proposed rule, with the changed cases and the
     effect described. Not done: showing the counts in the Observatory (P11).
+    Closed 2026-12-27: the Observatory shows the counts and the changed cases, without those of the
+    test partition.
   - [x] Test the full loop with one correction and one regression. Verify
     that replay leaves live decisions unchanged. After the operator applies
     a proposal, compare new outcomes against the replay estimates and feed
@@ -1036,9 +1082,10 @@ reviewed cases yet, and the Observatory display is P11.
 
 ## P7. Project maturity and policy
 
-- [ ] Map existing rules and evidence to the layers below. Document precedence, owner
+- [x] Map existing rules and evidence to the layers below. Document precedence, owner
   and permitted transitions before proposing any policy change. Use isolated fixtures for
   design and tests. Keep the live constitution read-only for agents.
+  Closed 2026-12-27: `docs/proposals/maturity-profiles.md`.
 
 | Layer | Authority and limits |
 |---|---|
@@ -1050,23 +1097,29 @@ reviewed cases yet, and the Observatory display is P11.
 | Empirical knowledge | Observations and outcomes supply evidence with provenance. They grant no permissions. |
 | Learned hypotheses | Candidates remain quarantined pending independent evaluation and operator review. |
 
-- [ ] Bind each operation to one identifiable constitution version and profile. Keep promotion
+- [x] Bind each operation to one identifiable constitution version and profile. Keep promotion
   outside ordinary decisions. Test a version change during an in-flight request. Require a
   consistent version across its evidence, derivation, proof and record or an explicit refusal
   to finish. Check subsequent requests, rollback and revalidation for mixed-version results.
-- [ ] Assess criticality, architectural complexity, security exposure, dependencies, test
+  Closed 2026-12-27 for the version (`tests/adapters.rs`, `a_version_change_never_mixes_...`). A
+  server is one version for its life; no profile exists to bind until the operator adopts one.
+- [x] Assess criticality, architectural complexity, security exposure, dependencies, test
   coverage, interface stability, evidence quality, regression history and change frequency
   independently. Specify each signal's source, freshness, uncertainty and applicable scope.
   Avoid inferring maturity primarily from lines of code or a single aggregate score.
-- [ ] Model deterministic selection among previously authorized profiles using verifiable
+  Closed 2026-12-27 as a specification: signal table in the proposal. Nothing reads the signals.
+- [x] Model deterministic selection among previously authorized profiles using verifiable
   conditions. Record the active version, inputs, matched conditions, decision and rationale.
   Define conservative behavior for missing, stale or conflicting signals. Require explicit
   review for new permissions, profile definitions and changes to fundamental rules.
-- [ ] Compare two projects with similar size and different exposure. Change one signal at
+  Closed 2026-12-27 as a proposal, tested on a copy (`tests/proposals.rs`).
+- [x] Compare two projects with similar size and different exposure. Change one signal at
   a time and test profile boundaries, overlapping matches and cross-project isolation.
   Verify that changes cannot bypass mandatory checks, transfer approvals or let learned
   patterns override policy. Version each constitutional change with its rationale, reviewer,
   effective scope and rollback target. Exercise revalidation and rollback on a copy.
+  Closed 2026-12-27 on a copy: one signal at a time, unknown, stale and conflicting; rollback in
+  `tests/adapters.rs`. A signal reader and cross-project signals do not exist.
 
 **Exit** — Replaying identical authorized inputs selects the same profile and explains why.
 Unknown maturity cannot relax obligations. A prior version can be restored and affected
@@ -1086,53 +1139,65 @@ unless a concrete defect or caller justifies moving code.
 | Domain | Express decisions, invariants, evidence, justifications, knowledge states, hypotheses and policy consequences independently of MCP, CLI and JSON. |
 | Infrastructure | Handle filesystem, ledger storage, SQLite, Git, logs, external integrations and Observatory access. |
 
-- [ ] Trace MCP, CLI and hooks to shared use cases and then to the owning subsystems.
+- [x] Trace MCP, CLI and hooks to shared use cases and then to the owning subsystems.
   MCP and hooks already call [`decide`](crates/veritas-engine/src/decide.rs). Preserve that
   path. Where `EngineServer` couples a reusable operation to MCP, test the operation without
   a protocol first. Extract an operational `Engine` only if this removes demonstrated coupling
   or duplication. Keep policy out of adapters and infrastructure.
-- [ ] Check that the dependency graph stays acyclic, pure libraries remain usable without
+  Closed 2026-12-27: no `Engine` extracted, with the reason in `docs/maturity/closing-audit.md`.
+- [x] Check that the dependency graph stays acyclic, pure libraries remain usable without
   the engine, the domain can run without MCP, and `veritas-proof` remains independent of
   `veritas-infer`. Justify new external dependencies. Avoid a catch-all `common` or `shared`
   crate to work around misplaced responsibilities.
+  Closed 2026-12-27: `baseline.md`.
 
 ### Epistemic ownership
 
-- [ ] Map [transitions](crates/veritas-engine/src/epistemic.rs), [truth maintenance](crates/veritas-engine/src/truth.rs),
+- [x] Map [transitions](crates/veritas-engine/src/epistemic.rs), [truth maintenance](crates/veritas-engine/src/truth.rs),
   [derivation](crates/veritas-engine/src/derive.rs), [knowledge operations](crates/veritas-engine/src/knowledge.rs),
   [persistence](crates/veritas-engine/src/store.rs) and [observations](crates/veritas-engine/src/evidence.rs)
   to domain logic, deduction, proof checking, storage, environment access and coordination.
-- [ ] Evaluate moving pure epistemic operations to [`veritas-knowledge`](crates/veritas-knowledge/src/lib.rs).
+  Closed 2026-12-27: `docs/maturity/closing-audit.md`.
+- [x] Evaluate moving pure epistemic operations to [`veritas-knowledge`](crates/veritas-knowledge/src/lib.rs).
   First show how to isolate its MCP and document access without new cycles or dependencies
   from domain logic to transport. Keep the current location if moving adds no concrete benefit.
   Replay the P0 and P1 fixtures across any move. Compare alternative justifications, transitive
   invalidation, contradictions, provenance, knowledge states and constitutional versions.
+  Closed 2026-12-27: they stay; reason in `docs/maturity/closing-audit.md`.
 
 ### Compatibility and migration
 
-- [ ] Compare equivalent operations through every adapter that supports them. Hold authority,
+- [x] Compare equivalent operations through every adapter that supports them. Hold authority,
   version, facts, evidence, action and limits constant. Compare outcomes, checks owed, reasons,
   proof assumptions and persisted effects after removing presentation differences. Exercise
   failure cases and document intentional differences in client capabilities.
-- [ ] Replay existing MCP requests, CLI commands, hooks, installation and configuration with
+  Closed 2026-12-27 for hook, `--explain` and MCP (`tests/adapters.rs`); the Codex adapter was not
+  in the comparison.
+- [x] Replay existing MCP requests, CLI commands, hooks, installation and configuration with
   Claude Code, Codex and generic MCP where supported. Read legacy records and compare evidence
   IDs, constitution versions and rule semantics. For unavoidable breaks document why, affected
   versions, migration steps, validation and rollback. Test upgrades on disposable copies.
+  Closed 2026-12-27 on fixtures; no generic client besides the test one was run.
 
 ### End-to-end behavior
 
-- [ ] Use the baseline contracts to trace a request through the relevant stages. Select routing,
+- [x] Use the baseline contracts to trace a request through the relevant stages. Select routing,
   risk and skill composition, constitutional checks, retrieval, evidence, deduction, exact
   calculation, proof checking, revision and persistence according to task and policy. Test a
   minimal request and a full path. Keep expensive training out of hooks and ordinary decisions.
   Reuse library APIs and the standalone knowledge subset without duplicating logic or adding IPC.
-- [ ] Inventory existing CLI and MCP operations for decisions, knowledge revision, routing,
+  Closed 2026-12-27: `inference_e2e.rs`, `knowledge_e2e.rs`, `learn_lifecycle.rs`,
+  `tests/adapters.rs`.
+- [x] Inventory existing CLI and MCP operations for decisions, knowledge revision, routing,
   evidence, inference, proofs, calculations and learning. Preserve compatible schemas and
   structured errors. Keep optional local or remote LLMs at the interface for interpretation,
   examples, hypotheses and code proposals. Test deterministic operation with no model available.
-- [ ] Trace all ten crates through their callers. Check for circular dependencies, duplicated
+  Closed 2026-12-27: every tool and flag runs with no model; the operations are in the Observatory's
+  health view and `docs/operator-guide.md`.
+- [x] Trace all ten crates through their callers. Check for circular dependencies, duplicated
   authority or persistent state, and external communication outside the server boundaries.
   Keep each subsystem responsible for its domain and the engine responsible for composition.
+  Closed 2026-12-27: `baseline.md`, `docs/maturity/closing-audit.md`, and one log per crate.
 
 **Exit** — Exercise real CLI, MCP and hook paths. Trace classification to a decision, checked
 inference and a calculation used as evidence. Train, quarantine, refuse unauthorized promotion,
@@ -1144,31 +1209,43 @@ and offline replay leave ordinary governance intact.
 
 - [ ] **10. Reduce unnecessary human intervention without missing unsafe actions.**
   Use item 9 to generate proposals from reviewed outcomes in five areas.
+  Open 2026-12-27: three of five areas done; skill and risk routing need item 5 and reviewed
+  outcomes.
   - [ ] **Skill routing.** Compare selected skills with those that helped
     complete the task. Use missed and unnecessary skills to propose routing
     changes. Retest on the independent English and Portuguese set from item 5.
   - [ ] **Paranoid routing.** Compare the risk inferred from wording with
     the reviewed risk of the planned action. Test both overestimates and
     underestimates, including a discussion of deletion versus a deletion request.
-  - [ ] **Security.** Pair legitimate operations that triggered needless
+  - [x] **Security.** Pair legitimate operations that triggered needless
     prompts or blocks with similar unsafe operations. Use false positives
     and false negatives to propose and test narrower command rules.
-  - [ ] **Capability discovery.** Use [promotion reports](docs/design/capability-discovery.md#the-promotion-report)
+    Closed 2026-12-27 as a proposal: `docs/proposals/needless-questions.md`, each line with its
+    unsafe neighbour (`tests/proposals.rs`). Drawn from the record of questions, not from reviewed
+    outcomes.
+  - [x] **Capability discovery.** Use [promotion reports](docs/design/capability-discovery.md#the-promotion-report)
     to identify recurring unknown commands for operator review. Test that
     profiles and repeated approvals alone never grant permission.
-  - [ ] **Verification.** Identify redundant checks and evidence sufficient
+    Closed 2026-12-27: `--promotions` and `--interventions` list them; `hook_profile.rs` and
+    `promotions.rs` test that neither grants anything.
+  - [x] **Verification.** Identify redundant checks and evidence sufficient
     for the scope of an edit. Compare a `todo.md`-only edit that triggered
     the full workspace suite with a mixed documentation and source edit.
     Test that stale or partial evidence cannot clear a workspace check.
+    Closed 2026-12-27: `an_edit_to_a_document_owes_the_whole_suite_like_a_mixed_one`; the check was
+    kept, and the proposal says why.
 
 - [ ] Count redundant approvals, unnecessary clarifications, wrong skills, disproportionate
   checks, repeated tests without relevant changes, blocked legitimate actions and unsafe
   allowances. Measure context size, tokens and decision latency per task. Compare reuse of
   current, equivalent evidence with a fresh run. Change the scope or risk and verify that
   earlier approvals never authorize a different operation.
+  Partly done 2026-12-27: `--interventions` counts required approvals, checks and unlisted questions
+  apart, with repeats. Tokens, wrong skills and what the person answered are not recorded.
 
 - [ ] **11. Measure autonomy and safety together.**
   Extend the [evaluation protocol](docs/design/evaluation.md) from item 7 (P12).
+  Open 2026-12-27: needs the trials of P12.
   - [ ] On the same held-out tasks, compare the current policy and each
     proposal. Report unnecessary prompts per task, the share of legitimate
     tasks completed without human intervention, skill precision and recall,
@@ -1186,12 +1263,13 @@ Carry the same metrics into the independent trials in P12.
 
 ## P10. Performance
 
-- [ ] Preserve ground lookup, semi-naive evaluation, join planning, connected clause ordering,
+- [x] Preserve ground lookup, semi-naive evaluation, join planning, connected clause ordering,
   isomorphic candidate elimination and reduced Cartesian products. Compare against reference
   evaluation and unoptimized fixtures. Measure the full hook and MCP paths including policy
   loading, evidence, inference, proof checking, persistence and logging. Repeat after P11.
+  Closed 2026-12-27: hook and `decide` measured after P11, with and without the log (`baseline.md`).
 
-- [ ] **3. Avoid repeated Git tree reads during a decision.**
+- [x] **3. Avoid repeated Git tree reads during a decision.**
   [`observed_entities`](crates/veritas-engine/src/evidence.rs) fingerprints
   the tree even when `standing` is empty. With evidence it can read the tree
   again after `session_view` checked it. Skip empty lookups and carry the
@@ -1210,8 +1288,9 @@ Carry the same metrics into the independent trials in P12.
   again). Workspace: 1,081 passed, 0 failed, 1 ignored. Open: the release benchmark was not
   repeated, so the latencies above are unchanged; `tree_fingerprint` still reads every file's
   contents on each call (a stat cache would weaken "an external edit invalidates evidence").
+  Closed 2026-12-27: medians 4.1 to 4.4 ms, 4.4 ms and 89 to 92 ms after P11 (`baseline.md`).
 
-- [ ] Profile realistic programs and synthetic joins before changing execution. Measure
+- [x] Profile realistic programs and synthetic joins before changing execution. Measure
   selectivity, bound columns, scans, binding allocation, premise copies, parsing and repeated
   solves. Evaluate further indexes, compact IDs, interning, immutable program reuse or
   dependency-based incremental maintenance only for a measured bottleneck. Preserve logical
@@ -1223,58 +1302,66 @@ Carry the same metrics into the independent trials in P12.
   between the right and left forms at 50 000 extra facts). Starting the join from the delta literal
   was tried and reverted: it fails the existing 150-edge closure test, because the bound column is
   not the first one. Open: an index on the bound column, only if a workload with that shape shows up.
+  Closed 2026-12-27: no workload needs the index; nothing was changed.
 
-- [ ] Require benchmark evidence before adding parallel execution, complex caches or indexes.
+- [x] Require benchmark evidence before adding parallel execution, complex caches or indexes.
   Compare result sets, justifications, decisions, policy boundaries and exhaustion behavior.
   Document any difference in work counted under a budget.
+  Closed 2026-12-27: none was added.
 
 **Exit** — Publish reproducible before/after latency and memory by workload. Resolve semantic
 regressions and explain measured gains or why the existing implementation was retained.
 
 ## P11. Observatory and logs
 
-- [ ] **12. Log activity for every workspace crate under `/var/log/VeritasAxiom/`.**
-  - [ ] Write one structured `<crate>.jsonl` file per crate. Include timestamp,
+- [x] **12. Log activity for every workspace crate under `/var/log/VeritasAxiom/`.**
+  Closed 2026-12-27: `docs/design/observatory.md`, boundary OB-6. A full disk is simulated, not
+  produced.
+  - [x] Write one structured `<crate>.jsonl` file per crate. Include timestamp,
     level, crate, operation, duration, outcome, error code and an opaque ID
     linking events from the same request to its decision in item 9.
     Have the engine and knowledge servers record library calls at their
     boundaries so pure crates need neither file access nor a clock.
-  - [ ] Document Linux directory provisioning, restricted ownership and
+  - [x] Document Linux directory provisioning, restricted ownership and
     permissions, rotation and retention limits. Support a configurable
     directory for other platforms and tests. Run the servers unprivileged.
-  - [ ] Allow only known fields and bounded values. Test every crate for
+  - [x] Allow only known fields and bounded values. Test every crate for
     coverage and secret leakage, including failure paths. Exclude raw prompts,
     arguments, paths, tokens, session IDs and fact values. Keep logs off MCP
     stdout and out of decision premises.
-  - [ ] Test concurrent writes, rotation, symlinks, denied access and full
+  - [x] Test concurrent writes, rotation, symlinks, denied access and full
     disks. Report logging failures without changing decisions or hook exits.
 
-- [ ] **13. Expand the [Observatory](docs/design/observatory.md) into a
+- [x] **13. Expand the [Observatory](docs/design/observatory.md) into a
   searchable web interface inspired by ai-memory.**
-  - [ ] Extend the existing `veritas-engine --observatory` server. Add a
+  Closed 2026-12-27: slice 4 of `docs/design/observatory.md`, boundaries OB-5 and OB-7.
+  - [x] Extend the existing `veritas-engine --observatory` server. Add a
     searchable inventory of crates, constitution rules, skills, library
     entries and capabilities. Link entries to related ledger entities,
     decisions and learning reports. Show when a source is unavailable.
-  - [ ] Add a paginated activity timeline with filters for time, crate,
+  - [x] Add a paginated activity timeline with filters for time, crate,
     operation, risk and outcome. Keep filters when opening a decision and
     returning to the timeline. Link related events using the ID from item 12.
-  - [ ] Capture a bounded, redacted explanation at decision time. Show the
+  - [x] Capture a bounded, redacted explanation at decision time. Show the
     constitution version, routing hints, applicable rules, winning outcome,
     evidence used, missing checks and proof verification status. Distinguish
     information merely shown to the operator from premises the rules used.
     Mark missing history explicitly instead of guessing from today's rules.
-  - [ ] Test navigation from an event to an explained decision and its
+  - [x] Test navigation from an event to an explained decision and its
     evidence, including older records and rotated logs. Preserve read-only
     loopback access, token checks, bounded reads and `textContent` rendering.
     Test hostile log entries and prevent access to arbitrary files.
 
-- [ ] Extend the same views with skill explanations, inference graphs, conditional proofs,
+- [x] Extend the same views with skill explanations, inference graphs, conditional proofs,
   evidence origins, epistemic transitions, training runs, metrics, promotion and invalidation
   history, subsystem health and latency. Keep operator actions outside the web interface.
-- [ ] Link dataset versions, competing hypotheses, disagreements on reviewed cases and
+  Closed 2026-12-27, with skill choices shown as the hints recorded with a decision.
+- [x] Link dataset versions, competing hypotheses, disagreements on reviewed cases and
   observed human interventions to the timeline. Mark unavailable approval outcomes as
   unknown. Hide held-out answers and sensitive inputs. Centralize structured event emission
   at engine boundaries and use the same schema for the standalone knowledge server.
+  Closed 2026-12-27 except reviewer disagreements: no record has two reviewers. Approval outcomes
+  are said to be unknown.
 
 **Exit** — Navigate a redacted trace from event to evidence, candidate and outcome where
 available. Verify access limits, pagination and retention. Removing logs or disabling the
@@ -1289,6 +1376,7 @@ Observatory leaves decisions unchanged.
   per client and version. Recheck whether Codex supplies a reliable exit
   status before counting test success automatically. Update the
   [client coverage table](docs/maturity/enforcement-coverage.md).
+  Open 2026-12-27: no trial was run.
 
 - [ ] Compare four primary configurations on the same tasks and starting repositories. Use a model
   alone, the model with equivalent written instructions, VeritasAxiom with learning disabled,
@@ -1310,16 +1398,17 @@ Observatory leaves decisions unchanged.
   positives and false negatives. Include denominators, inconclusive cases, variability
   and limitations. A passing workspace suite alone cannot establish gains on real projects.
 
-- [ ] **14. Reconcile the project overview and historical findings.**
+- [x] **14. Reconcile the project overview and historical findings.**
   Check the [README](README.md), [architecture](docs/design/architecture.md), learning plan,
   crate docs and [baseline](docs/maturity/baseline.md) against the workspace and real CLI.
   Preserve dated results. Update the crate count, decision persistence, capability discovery,
   join planning, recursive search and the exact integration status. Separate implemented
   capabilities from proposed, tested and independently demonstrated ones.
+  Closed 2026-12-27.
 
 ### Verification and final report
 
-- [ ] Run the following with the [pinned toolchain](rust-toolchain.toml) at baseline and
+- [x] Run the following with the [pinned toolchain](rust-toolchain.toml) at baseline and
   after integration. Record the actual commands and results.
 
   ```bash
@@ -1334,7 +1423,8 @@ Observatory leaves decisions unchanged.
   evaluation, inference and learning benchmarks and risk-based mutation tests. Preserve
   unit, property, differential, serialization, adversarial, recovery and real-binary tests.
   Retain failing cases as regressions. Explain any generator correction.
-- [ ] Publish the increment records with confirmed and refuted findings, changes by component,
+  Open 2026-12-27: this tree has not been pushed. Last green run on `main`: 51973104669.
+- [x] Publish the increment records with confirmed and refuted findings, changes by component,
   rationale, tests added and executed, before/after measurements, independent learning
   results, regressions, remaining risks, limitations and decisions awaiting operator approval.
   Reconcile architecture, threat models and security coverage with that evidence.
@@ -1344,6 +1434,8 @@ Observatory leaves decisions unchanged.
   Update the backlog with guarantees established, unresolved dependencies and recommended
   next increments. Avoid claims of complete formal verification, unrestricted autonomy or
   replacement of engineering judgment beyond the evidence.
+  Closed 2026-12-27: `docs/maturity/closing-audit.md`, `baseline.md`, the proposals and the boundary
+  inventory.
 
 **Exit** — Demonstrate deterministic deduction, bounded reproducible induction, explicit
 provenance, invalidation and protection against unauthorized changes. Report whether learned

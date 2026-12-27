@@ -510,7 +510,7 @@ impl EngineServer {
         if store.graph.kind_of(claim) != Some("claim") {
             return Err(refuse(format!("{claim} is not a declared claim")));
         }
-        let got = veritas_calc::call(function, calc_args).map_err(|e| refuse(e.to_string()))?;
+        let got = crate::boundary::calc(function, calc_args).map_err(|e| refuse(e.to_string()))?;
         if got != expect {
             return Err(refuse(format!(
                 "the calculation gives {got:?}, not {:?}: nothing was recorded",

@@ -5,6 +5,12 @@
 //! write path. The optional library adds search and read of approved entries, and one write tool
 //! that only queues a proposal for the operator to review (see `veritas-library`).
 
+pub mod activity;
+
+use std::path::Path;
+use std::time::Instant;
+
+use activity::{Code, Component, Log, Operation, Request, call, note};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
@@ -13,7 +19,7 @@ use rmcp::model::{
 use rmcp::{ErrorData as McpError, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use veritas_constitution::Constitution;
+use veritas_constitution::{Constitution, ConstitutionError};
 use veritas_library::{Entry, Kind, Library, LibraryError, Proposal};
 
 /// Arguments of `constitution_get`.
@@ -66,6 +72,7 @@ pub struct LibraryWriteArgs {
 pub struct KnowledgeServer {
     constitution: std::sync::Arc<Constitution>,
     library: Option<std::sync::Arc<Library>>,
+    log: Option<Log>,
     // Read by the `#[tool_handler]` expansion.
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
@@ -79,6 +86,7 @@ impl KnowledgeServer {
         Self {
             constitution: std::sync::Arc::new(constitution),
             library: None,
+            log: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -88,6 +96,25 @@ impl KnowledgeServer {
     pub fn with_library(mut self, library: Library) -> Self {
         self.library = Some(std::sync::Arc::new(library));
         self
+    }
+
+    /// Log what this server does (see [`activity`]).
+    #[must_use]
+    pub fn with_log(mut self, log: Option<Log>) -> Self {
+        self.log = log;
+        self
+    }
+
+    /// Run one tool as a logged request.
+    fn logged(
+        &self,
+        operation: Operation,
+        tool: impl FnOnce() -> Result<CallToolResult, McpError>,
+    ) -> Result<CallToolResult, McpError> {
+        let request = Request::begin(self.log.as_ref(), Component::VeritasKnowledge, operation);
+        let result = tool();
+        request.finish(result.as_ref().map(|_| ()).map_err(code_of));
+        result
     }
 
     fn library(&self) -> Result<&Library, McpError> {
@@ -115,17 +142,7 @@ impl KnowledgeServer {
         &self,
         Parameters(args): Parameters<ConstitutionGetArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let text = match args.path.as_deref() {
-            None => self.constitution.files().collect::<Vec<_>>().join("\n"),
-            Some(path) => self
-                .constitution
-                .file(path)
-                .ok_or_else(|| {
-                    McpError::invalid_params(format!("no constitution file `{path}`"), None)
-                })?
-                .to_owned(),
-        };
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        self.constitution_get_now(args)
     }
 
     /// Search the approved library entries.
@@ -144,31 +161,7 @@ impl KnowledgeServer {
         &self,
         Parameters(args): Parameters<LibraryQueryArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let library = self.library()?;
-        let kind = args
-            .kind
-            .as_deref()
-            .map(Kind::parse)
-            .transpose()
-            .map_err(library_error)?;
-        let hits = library
-            .search(&args.query, kind, args.limit.unwrap_or(10))
-            .map_err(library_error)?;
-        let skipped = library.problems().map_err(library_error)?;
-        let mut body = json!({
-            "count": hits.len(),
-            "hits": hits.iter().map(|hit| json!({
-                "name": hit.name, "title": hit.title, "kind": hit.kind, "snippet": hit.snippet,
-            })).collect::<Vec<_>>(),
-        });
-        if !skipped.is_empty() {
-            body["skipped_files"] = skipped
-                .iter()
-                .take(20)
-                .map(|p| json!({"file": p.file, "reason": p.reason}))
-                .collect();
-        }
-        json_result(&body)
+        self.library_query_now(args)
     }
 
     /// Read one approved library entry in full.
@@ -189,8 +182,7 @@ impl KnowledgeServer {
         &self,
         Parameters(args): Parameters<SkillGetArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let entry = self.library()?.get(&args.name).map_err(library_error)?;
-        json_result(&entry_json(&entry))
+        self.skill_get_now(args)
     }
 
     /// Queue a proposal in `pending/` for the operator; never visible until approved.
@@ -210,22 +202,131 @@ impl KnowledgeServer {
         &self,
         Parameters(args): Parameters<LibraryWriteArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let kind = Kind::parse(&args.kind).map_err(library_error)?;
-        let path = self
-            .library()?
-            .write_pending(Proposal {
+        self.library_write_now(args)
+    }
+}
+
+impl KnowledgeServer {
+    /// `library_write` without waiting: nothing in it does, and the log keeps a request on one thread.
+    ///
+    /// # Errors
+    /// The refusal or failure of the tool.
+    pub fn library_write_now(&self, args: LibraryWriteArgs) -> Result<CallToolResult, McpError> {
+        self.logged(Operation::LibraryWrite, || {
+            let kind = Kind::parse(&args.kind).map_err(library_error)?;
+            let library = self.library()?;
+            let proposal = Proposal {
                 name: args.name,
                 title: args.title,
                 kind,
                 body: args.body,
                 declared_by: args.declared_by,
-            })
+            };
+            // The library writes the file through `veritas-docs`; the write is timed with it.
+            let path = call(
+                Component::VeritasLibrary,
+                Operation::LibraryWrite,
+                library_code,
+                || {
+                    let started = Instant::now();
+                    let written = library.write_pending(proposal);
+                    match &written {
+                        Ok(_) => note_docs(Operation::ConfinedWrite, started, true),
+                        Err(LibraryError::Docs(_)) => {
+                            note_docs(Operation::ConfinedWrite, started, false);
+                        }
+                        // Refused before anything was written.
+                        Err(_) => {}
+                    }
+                    written
+                },
+            )
             .map_err(library_error)?;
-        json_result(&json!({
-            "status": "pending review",
-            "path": path,
-            "note": "Not visible to library_query or skill_get until the operator approves it.",
-        }))
+            json_result(&json!({
+                "status": "pending review",
+                "path": path,
+                "note": "Not visible to library_query or skill_get until the operator approves it.",
+            }))
+        })
+    }
+
+    /// `skill_get` without waiting: nothing in it does, and the log keeps a request on one thread.
+    ///
+    /// # Errors
+    /// The refusal or failure of the tool.
+    pub fn skill_get_now(&self, args: SkillGetArgs) -> Result<CallToolResult, McpError> {
+        self.logged(Operation::SkillGet, || {
+            let library = self.library()?;
+            let entry = call(
+                Component::VeritasLibrary,
+                Operation::SkillGet,
+                library_code,
+                || library.get(&args.name),
+            )
+            .map_err(library_error)?;
+            json_result(&entry_json(&entry))
+        })
+    }
+
+    /// `library_query` without waiting: nothing in it does, and the log keeps a request on one thread.
+    ///
+    /// # Errors
+    /// The refusal or failure of the tool.
+    pub fn library_query_now(&self, args: LibraryQueryArgs) -> Result<CallToolResult, McpError> {
+        self.logged(Operation::LibraryQuery, || {
+            let library = self.library()?;
+            let kind = args
+                .kind
+                .as_deref()
+                .map(Kind::parse)
+                .transpose()
+                .map_err(library_error)?;
+            let hits = call(
+                Component::VeritasLibrary,
+                Operation::LibraryQuery,
+                library_code,
+                || library.search(&args.query, kind, args.limit.unwrap_or(10)),
+            )
+            .map_err(library_error)?;
+            let skipped = library.problems().map_err(library_error)?;
+            let mut body = json!({
+                "count": hits.len(),
+                "hits": hits.iter().map(|hit| json!({
+                    "name": hit.name, "title": hit.title, "kind": hit.kind, "snippet": hit.snippet,
+                })).collect::<Vec<_>>(),
+            });
+            if !skipped.is_empty() {
+                body["skipped_files"] = skipped
+                    .iter()
+                    .take(20)
+                    .map(|p| json!({"file": p.file, "reason": p.reason}))
+                    .collect();
+            }
+            json_result(&body)
+        })
+    }
+
+    /// `constitution_get` without waiting: nothing in it does, and the log keeps a request on one thread.
+    ///
+    /// # Errors
+    /// The refusal or failure of the tool.
+    pub fn constitution_get_now(
+        &self,
+        args: ConstitutionGetArgs,
+    ) -> Result<CallToolResult, McpError> {
+        self.logged(Operation::ConstitutionGet, || {
+            let text = match args.path.as_deref() {
+                None => self.constitution.files().collect::<Vec<_>>().join("\n"),
+                Some(path) => self
+                    .constitution
+                    .file(path)
+                    .ok_or_else(|| {
+                        McpError::invalid_params(format!("no constitution file `{path}`"), None)
+                    })?
+                    .to_owned(),
+            };
+            Ok(CallToolResult::success(vec![Content::text(text)]))
+        })
     }
 }
 
@@ -234,6 +335,70 @@ fn json_result(value: &Json) -> Result<CallToolResult, McpError> {
         serde_json::to_string_pretty(value)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?,
     )]))
+}
+
+/// The log's word for an error, from its protocol code and nothing else.
+#[must_use]
+pub fn code_of(error: &McpError) -> Code {
+    match error.code {
+        rmcp::model::ErrorCode::INVALID_PARAMS => Code::InvalidInput,
+        rmcp::model::ErrorCode::INVALID_REQUEST => Code::NotConfigured,
+        _ => Code::Internal,
+    }
+}
+
+fn note_docs(operation: Operation, started: Instant, ok: bool) {
+    let end = if ok { Ok(()) } else { Err(Code::Integrity) };
+    note(Component::VeritasDocs, operation, started, end);
+}
+
+/// Load the constitution as an event of the running request.
+///
+/// # Errors
+/// As [`Constitution::load`].
+pub fn load_constitution(dir: &Path, manifest: &Path) -> Result<Constitution, ConstitutionError> {
+    let started = Instant::now();
+    let loaded = call(
+        Component::VeritasConstitution,
+        Operation::ConstitutionLoad,
+        |_| Code::Integrity,
+        || Constitution::load(dir, manifest),
+    );
+    // Loading checks the tree through `veritas-docs` first.
+    let tree_ok = !matches!(loaded, Err(ConstitutionError::Docs(_)));
+    note_docs(Operation::TreeCheck, started, tree_ok);
+    loaded
+}
+
+/// Open the library as an event of the running request.
+///
+/// # Errors
+/// As [`Library::open`].
+pub fn open_library(dir: &Path, author: &str) -> Result<Library, LibraryError> {
+    let started = Instant::now();
+    let opened = call(
+        Component::VeritasLibrary,
+        Operation::LibraryOpen,
+        library_code,
+        || Library::open(dir, author),
+    );
+    match &opened {
+        Ok(_) => note_docs(Operation::TreeCheck, started, true),
+        Err(LibraryError::Docs(_)) => note_docs(Operation::TreeCheck, started, false),
+        Err(_) => {}
+    }
+    opened
+}
+
+/// The log's word for a library error.
+fn library_code(error: &LibraryError) -> Code {
+    match error {
+        LibraryError::Invalid(_)
+        | LibraryError::Exists(_)
+        | LibraryError::NotFound(_)
+        | LibraryError::QueueFull => Code::InvalidInput,
+        _ => Code::Internal,
+    }
 }
 
 fn library_error(error: LibraryError) -> McpError {

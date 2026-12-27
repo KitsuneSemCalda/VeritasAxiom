@@ -1418,7 +1418,7 @@ Observatory leaves decisions unchanged.
   cargo test --workspace --no-fail-fast
   ```
 
-- [ ] Verify [CI](.github/workflows/ci.yml) on Linux, macOS and Windows, required Linux
+- [ ] Verify [CI](.github/workflows/ci.yml) on Linux and Windows (macOS removed by the owner, 2026-12-27), required Linux
   tools (`VERITAS_REQUIRE_TOOLS=1`), cargo-deny, [secret scanning](.github/workflows/secret-scan.yml)
   and [fuzz targets](.github/workflows/fuzz.yml). Run the constitution check, classifier
   evaluation, inference and learning benchmarks and risk-based mutation tests. Preserve

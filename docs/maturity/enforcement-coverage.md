@@ -16,7 +16,7 @@ Hooks are not a complete security boundary: the second layer is `scripts/jail.sh
 | Codex 0.175.0 | Stop | MCP tool `codex_stop`, `onFailure: continue` | asks a person once; `stop_hook_active` lets it go | measured with a stand-in server; tested |
 | Codex 0.180.0, Linux, `codex exec` | PreToolUse, PostToolUse, Stop, resume | as above | deny, block on a missing hook server and on an unanswered question, Stop blocks once, resumed session keeps its id; no exit status, so `tests_passed` stays owed; accept and decline not run | measured once |
 | Codex, other versions | all | | `onFailure: block` is not assumed to work | unmeasured |
-| Windows, macOS | all | | | unmeasured for Codex; CI covers the Rust tests only |
+| Windows, macOS | all | | | unmeasured for Codex; CI covers the Rust tests on Windows and nothing on macOS |
 
 ## Intentional exceptions (not gaps)
 

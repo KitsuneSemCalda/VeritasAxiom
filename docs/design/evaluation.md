@@ -61,7 +61,7 @@ not an acceptance criterion the router was tuned toward.
 ### Everything else deterministic
 
 Property tests, differential oracles, end-to-end tests with the real binaries, mutation checks and
-the CI matrix (Linux, macOS, Windows) are described in `AGENTS.md`. They show the code does what
+the CI matrix (Linux and Windows) are described in `AGENTS.md`. They show the code does what
 its tests say; **a passing test is not a proof**, and nothing here verifies natural language.
 
 ## 2. Real model sessions (`eval/trial`)

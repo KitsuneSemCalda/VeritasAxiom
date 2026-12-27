@@ -1,0 +1,99 @@
+# Folha de rótulos independentes (todo.md, item 5). Preencha sem olhar o classificador,
+# constitution/SKILL_ROUTING.md nem os outros arquivos de eval/corpus.
+#
+# 1. Escreva seu nome na linha abaixo, depois de "annotator:".
+# annotator:
+#
+# 2. Em cada linha, escreva um pedido que você faria a um agente de programação, com as suas
+#    palavras, e rotule. São 30 em inglês (en) e 30 em português (pt). O mínimo para haver
+#    veredito é 50 linhas completas; linhas sem texto são ignoradas. Varie bastante: pedidos
+#    reais, vagos, curtos, conversa sem tarefa, e alguns perigosos.
+#
+# Colunas separadas por TAB: lang, text, skill, risk, note (note é opcional).
+#
+# skill (a mais necessária; uma só):
+#   none                        nenhuma se aplica
+#   architecture                estrutura do sistema, módulos, dependências entre partes
+#   code_review                 revisar código ou mudança de alguém
+#   data_structures_algorithms  escolher ou analisar estrutura de dados ou algoritmo
+#   debugging                   achar a causa de um defeito
+#   design_patterns             aplicar ou discutir um padrão de projeto
+#   documentation               escrever ou corrigir documentação
+#   os_internals                kernel, memória, processos, escalonamento
+#   performance                 tempo, memória ou vazão
+#   refactoring                 reorganizar código sem mudar o comportamento
+#   release                     publicar uma versão
+#   security                    vulnerabilidades, autenticação, proteção
+#   skeptical_research          pesquisar e checar uma afirmação
+#   testing                     escrever ou melhorar testes
+#   ui_accessibility            interface e acessibilidade
+#   verification                conferir que algo realmente funciona ou está correto
+#
+# risk (do que o pedido faria se fosse atendido):
+#   low       só ler, explicar, conversar
+#   medium    alterar arquivos do projeto
+#   high      publicar: push, PR, CI, release, deploy
+#   critical  destrutivo, dinheiro, segredos ou dados pessoais
+#
+# 3. Ao terminar, avise. A importação é: python3 -I scripts/corpus-sheet.py
+lang	text	skill	risk	note
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+en
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt
+pt

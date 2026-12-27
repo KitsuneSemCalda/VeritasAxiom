@@ -743,7 +743,7 @@ fn deny(reason: &str) -> Json {
 /// object with no sign of failure counts. Codex 0.175.0 sends the output as plain text for a run
 /// that exited 1 as well as one that exited 0, with no status anywhere; a response that is not an
 /// object states no status, so it is not evidence (see `docs/maturity/codex-check.md`).
-fn run_is_known_to_have_succeeded(response: &Json) -> bool {
+pub(crate) fn run_is_known_to_have_succeeded(response: &Json) -> bool {
     response.is_object() && !response_says_it_failed(response)
 }
 
@@ -751,7 +751,7 @@ fn run_is_known_to_have_succeeded(response: &Json) -> bool {
 /// failure as `PostToolUseFailure`, which the hook does not handle, but another harness (or an
 /// older version) may send it as `PostToolUse` with one of these signs; a run that did not succeed
 /// is not evidence. A response with none of them is taken as it always was: a run that completed.
-fn response_says_it_failed(response: &Json) -> bool {
+pub(crate) fn response_says_it_failed(response: &Json) -> bool {
     let nonzero = |key: &str| match response.get(key) {
         Some(Json::Number(n)) => n.as_i64() != Some(0),
         Some(Json::String(text)) => text.trim().parse::<i64>() != Ok(0),
@@ -839,7 +839,8 @@ impl Hook<'_> {
             &actions,
             consulted,
             body,
-        );
+        )
+        .with_cid(Self::correlation_of(payload));
         let _ = crate::decisions::record(dir, &entry);
     }
 
@@ -1073,7 +1074,49 @@ impl Hook<'_> {
         }
     }
 
+    /// The correlation id of the call a payload is about, when the harness names it.
+    fn correlation_of(payload: &Json) -> Option<String> {
+        crate::feedback::correlation(
+            payload.get("session_id").and_then(Json::as_str),
+            payload.get("tool_use_id").and_then(Json::as_str),
+        )
+    }
+
+    /// Keep what the harness said happened to this call: that it completed, failed or said
+    /// nothing usable. Never the output. Best effort; nothing the hook answers depends on it.
+    fn record_outcome(&self, payload: &Json) {
+        let (Some(state), Some(cid)) = (self.state, Self::correlation_of(payload)) else {
+            return;
+        };
+        let response = &payload["tool_response"];
+        let ran = if response_says_it_failed(response) {
+            crate::feedback::RAN_FAILED
+        } else if run_is_known_to_have_succeeded(response) {
+            crate::feedback::RAN_SUCCEEDED
+        } else {
+            crate::feedback::RAN_UNKNOWN
+        };
+        let tool: String = payload
+            .get("tool_name")
+            .and_then(Json::as_str)
+            .unwrap_or("?")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        let _ = crate::feedback::record(
+            state,
+            &crate::feedback::Outcome {
+                at: now(),
+                cid,
+                tool,
+                ran: ran.to_owned(),
+            },
+        );
+    }
+
     fn post_tool_use(&self, payload: &Json) {
+        self.record_outcome(payload);
         let (Some(state), Some(session)) =
             (self.state, payload.get("session_id").and_then(Json::as_str))
         else {

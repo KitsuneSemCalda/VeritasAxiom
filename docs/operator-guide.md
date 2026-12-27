@@ -257,6 +257,7 @@ applies nothing and does not touch `constitution/`. Agents have a read-only `lea
 the `knowledge` tool with inline examples and a fixed budget; it stores nothing. Design and limits:
 [`docs/design/learn.md`](design/learn.md); boundaries LR-1 to LR-7 in
 [`docs/security-boundaries.md`](security-boundaries.md). `--list-decisions` and `--export-dataset <labels.json>` turn decisions you labeled into a dataset
-(closed vocabularies only, no recorded text). Not built yet: exporting from the ledger, linking a
-decision to its observed outcome, and any measurement of whether learned rules generalize on real
-projects.
+(closed vocabularies only, no recorded text). `--learned export-reviewed`, `replay` and `follow-up` link decisions to what the hook saw after
+them, turn your reviews into datasets and try a rule on reviewed cases before you adopt it (see
+"Operational feedback" in `docs/design/learn.md`). Not built yet: exporting from the ledger, and any
+measurement of whether learned rules generalize on real projects.

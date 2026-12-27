@@ -30,6 +30,10 @@ are checked the same way.
 - The state directory is protected against writes by agents (the hook's protected paths), so the
   record is the hook's and the server's, not the agent's.
 
+`outcomes.jsonl` beside it keeps, for a call the harness named, an opaque correlation id, the tool and
+whether the harness said the call succeeded, failed or said nothing usable; never the output, the
+arguments, the session id or the call id (see `learn.md`, "Operational feedback").
+
 Limit: the hook records the decision it made, not the answer the person gave. Whether a question was
 approved is not known to the system, and the record does not pretend otherwise.
 

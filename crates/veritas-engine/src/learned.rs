@@ -553,7 +553,7 @@ fn provenance_json(dataset: &Dataset) -> Json {
     })
 }
 
-fn read_dataset(path: &Path) -> Result<Dataset, String> {
+pub(crate) fn read_dataset(path: &Path) -> Result<Dataset, String> {
     let text = read_capped(path, MAX_JSON_BYTES as u64, "dataset")?;
     Dataset::from_json(&text).map_err(|e| e.to_string())
 }

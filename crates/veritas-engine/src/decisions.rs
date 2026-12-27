@@ -50,6 +50,11 @@ pub struct Entry {
     /// `prof:`). Names only; the entity may not (or no longer) exist, and the page says which.
     #[serde(default)]
     pub consulted: Vec<String>,
+    /// The opaque correlation id of the tool call, when the harness named it: what ties this
+    /// decision to the outcome the hook saw afterwards (see `feedback`). Absent otherwise, and
+    /// then no outcome can be matched to the decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
 }
 
 fn clean(text: &str) -> String {
@@ -152,7 +157,15 @@ impl Entry {
                 .take(LIST_LIMIT)
                 .map(|name| clean(name))
                 .collect(),
+            cid: None,
         }
+    }
+
+    /// The same entry with the correlation id of its tool call.
+    #[must_use]
+    pub fn with_cid(mut self, cid: Option<String>) -> Self {
+        self.cid = cid;
+        self
     }
 }
 
@@ -171,23 +184,30 @@ fn entity_name(name: &str) -> bool {
 /// # Errors
 /// When the state directory or the file cannot be used.
 pub fn record(dir: &Path, entry: &Entry) -> Result<(), String> {
+    let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+    append_bounded(dir, FILE, &line)
+}
+
+/// Append one line to `<dir>/<file>` under a lock named after the file, dropping the oldest lines
+/// when the file reaches 2 MiB. Shared by the record of decisions and the record of outcomes.
+pub(crate) fn append_bounded(dir: &Path, name: &str, line: &str) -> Result<(), String> {
     let io = |what: &str, e: std::io::Error| format!("{what}: {e}");
     std::fs::create_dir_all(dir).map_err(|e| io("state directory", e))?;
+    let stem = name.strip_suffix(".jsonl").unwrap_or(name);
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(dir.join("decisions.lock"))
+        .open(dir.join(format!("{stem}.lock")))
         .map_err(|e| io("lock file", e))?;
     lock.lock().map_err(|e| io("lock", e))?;
-    let file = dir.join(FILE);
-    let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+    let file = dir.join(name);
     if std::fs::metadata(&file).is_ok_and(|m| m.len() >= CAP_BYTES) {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         // From the first whole line that starts within the last KEEP_BYTES.
         let from = text.len().saturating_sub(KEEP_BYTES);
         let start = text[from..].find('\n').map_or(text.len(), |n| from + n + 1);
-        let temp = dir.join("decisions.tmp");
+        let temp = dir.join(format!("{stem}.tmp"));
         std::fs::write(&temp, &text.as_bytes()[start..]).map_err(|e| io("compaction", e))?;
         std::fs::rename(&temp, &file).map_err(|e| io("compaction", e))?;
     }
@@ -195,26 +215,36 @@ pub fn record(dir: &Path, entry: &Entry) -> Result<(), String> {
         .create(true)
         .append(true)
         .open(&file)
-        .map_err(|e| io("decisions file", e))?;
+        .map_err(|e| io(name, e))?;
     handle
         .write_all(format!("{line}\n").as_bytes())
         .map_err(|e| io("write", e))
 }
 
-/// The newest `limit` entries, oldest first. Lines that do not parse are skipped, and a file over
-/// 8 MiB reads as empty: this is a view, and a damaged one shows nothing rather than guesses.
-#[must_use]
-pub fn read(dir: &Path, limit: usize) -> Vec<Entry> {
-    let file = dir.join(FILE);
+/// The lines of `<dir>/<file>` that parse, newest `limit` last; a missing, unreadable or over
+/// 8 MiB file reads as empty.
+pub(crate) fn read_lines<T: serde::de::DeserializeOwned>(
+    dir: &Path,
+    name: &str,
+    limit: usize,
+) -> Vec<T> {
+    let file = dir.join(name);
     if std::fs::metadata(&file).map_or(true, |m| m.len() > READ_LIMIT) {
         return Vec::new();
     }
     let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let mut entries: Vec<Entry> = text
+    let mut entries: Vec<T> = text
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let drop = entries.len().saturating_sub(limit);
     entries.drain(..drop);
     entries
+}
+
+/// The newest `limit` entries, oldest first. Lines that do not parse are skipped, and a file over
+/// 8 MiB reads as empty: this is a view, and a damaged one shows nothing rather than guesses.
+#[must_use]
+pub fn read(dir: &Path, limit: usize) -> Vec<Entry> {
+    read_lines(dir, FILE, limit)
 }

@@ -100,7 +100,7 @@ fn operator(
 }
 
 /// The text of the proposal file for `id` and its SHA-256, when `--promote-learned` wrote one.
-fn proposal_digest(state: &Path, id: &str) -> Option<String> {
+pub(crate) fn proposal_digest(state: &Path, id: &str) -> Option<String> {
     let bytes = std::fs::read(state.join("proposals").join(format!("{id}.md"))).ok()?;
     Some(hex(&Sha256::digest(&bytes)))
 }

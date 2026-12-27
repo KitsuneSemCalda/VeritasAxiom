@@ -69,7 +69,7 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --learned <validate|import|audit|status|record|approve|reject|revalidate> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --corpus <corpus.jsonl> [--compare] | --cases <cases.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --learned <validate|import|audit|status|record|approve|reject|revalidate|export-reviewed|replay|follow-up|trace> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --corpus <corpus.jsonl> [--compare] | --cases <cases.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -955,6 +955,22 @@ fn run_learned<'a>(
         "import" => dataset().and_then(|d| learned::import_dataset(state, &d)),
         "audit" => need(&args.report, "--report <id>")
             .and_then(|id| dataset().and_then(|d| learned::audit_stored(state, &id, &d))),
+        "export-reviewed" => dataset().and_then(|reviews| {
+            veritas_engine::export::export_reviewed(model, state, &reviews).map(
+                |(path, version, summary)| {
+                    serde_json::json!({
+                        "dataset": path, "version": version, "reviewed": summary,
+                        "next": "veritas-engine --learn <dataset> --bias <bias.json> on the training part; replay on the validation part with `--learned replay`",
+                    })
+                },
+            )
+        }),
+        "trace" => need(&args.report, "--report <decision id or dataset version>")
+            .and_then(|key| veritas_engine::export::trace(state, &key)),
+        "replay" => need(&args.report, "--report <id>")
+            .and_then(|id| dataset().and_then(|d| veritas_engine::replay::run(state, &id, &d))),
+        "follow-up" => need(&args.report, "--report <id>")
+            .and_then(|id| dataset().and_then(|d| veritas_engine::replay::follow_up(state, &id, &d))),
         "status" => need(&args.report, "--report <id>").and_then(|id| {
             let mut answer = learned::status(state, &id)?;
             if let Some(dir) = args.epistemic.as_deref() {
@@ -984,7 +1000,7 @@ fn run_learned<'a>(
             })
         }
         other => Err(format!(
-            "`--learned` takes validate, import, audit, status, record, approve, reject or revalidate; not `{other}`"
+            "`--learned` takes validate, import, audit, status, record, approve, reject, revalidate, export-reviewed, replay, follow-up or trace; not `{other}`"
         )),
     };
     match result {

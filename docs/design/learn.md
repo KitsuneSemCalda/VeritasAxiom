@@ -431,3 +431,53 @@ In this order, each ending in a commit with its tests and checks:
 6. The agent's read-only `learn` operation. **Done.** `knowledge` op `learn` with `dataset` and `bias` as inline JSON text (64 KiB and 8 KiB). The budget is fixed (2000 candidates, 300 solves, 20 000 steps each) and a bias that sets `max_candidates`, `max_evaluations` or `max_steps` is refused. It takes no store lock, creates no entity and writes no file; the answer carries `persisted: false`.
 7. Export from decisions and the ledger. **Done for decisions; not for the ledger.** `--list-decisions` names recorded decisions (`d` and 12 hex of the SHA-256 of the line, so it survives compaction); `--export-dataset <labels.json>` turns the ones the operator labeled into `<state>/datasets/<version>.json`. A decision carries no reviewed label, so the operator supplies them (`target`, `reviewer`, `positives`, `negatives`). Facts are unary predicates from closed vocabularies (`acts_<action>`, `owes_<check>`, `outcome_<o>`, `tool_<t>`, `source_<s>`), because the learner's bodies have no constants. Ledger entities are not exported: `consulted` is left out on purpose. Linking a decision to what actually ran and its outcome (todo.md item 9) is not built, so a label is a reviewer's judgment, not an observed result.
 8. `docs/security-boundaries.md` rows, benchmarks in `docs/maturity/baseline.md`, final report.
+
+## Operational feedback (todo P6)
+
+From a decision to an outcome to a reviewed example to a rule, and back to a prediction.
+
+1. **Correlation.** The hook gives each tool call an opaque id, `x` and 16 hex digits of a hash of the
+   session and the harness's call id (`tool_use_id`, the same in `PreToolUse` and `PostToolUse`).
+   `decisions.jsonl` keeps it on the decision; `outcomes.jsonl` keeps it on what the hook saw after:
+   the tool and whether the harness said the call `succeeded`, `failed` or said nothing usable. Neither
+   file keeps the session id, the call id, the output or the arguments (a test puts a secret in the
+   output and the command). A harness that names no call id gives no id, and then nothing matches.
+2. **Link.** By id only. A repeated command is a new call with its own id and its own outcome. An id on
+   two decisions or two outcomes is ambiguous and matches nothing; a decision with no id, or with no
+   outcome, matches nothing either.
+3. **Review.** The operator writes, per decision, four separate answers (`semantic` correct, wrong or
+   unknown; `requirements` met, unmet or unknown; `incident` none, observed, not_monitored or
+   unknown; `human` none, approved, corrected, rejected or unknown). The exit status is a fifth,
+   observed, fact and is never a verdict: a zero exit with a wrong result is an error; a success nobody
+   judged, and a run nobody monitored for incidents, stay **unlabeled**. A decision that let a call run
+   needs an outcome to be judged. `human` is recorded and does not decide, because a person approving a
+   question does not say it was right to ask it.
+4. **Export.** `--learned export-reviewed --on reviews.json` writes a versioned dataset. The target
+   holds for a decision that was an error: positives are errors, negatives decisions that held up, and
+   an unlabeled decision is an explicit `unknown` with its reason, never a label. Each example is
+   `observed`, `reviewed`, annotated by the reviewer. Facts are the closed vocabularies of
+   `--export-dataset` plus `ran_succeeded|failed|unknown`. `meta.name` is `operational-<partition>`
+   (`training`, `validation`, `test`), one file per part.
+5. **Replay.** `--learned replay --report <id> --on <dataset>` tries a stored rule on reviewed cases,
+   offline. Against the current rules, which flag nothing, each case is *corrected* (an error the rule
+   flags), a *regression* (a decision that held up, flagged), *unchanged* (an error it misses, or a
+   decision it leaves right) or *insufficient evidence* (unlabeled). Changed cases are listed with the
+   outcome the record holds. A flagged case is one the rule says should not have passed as it did;
+   nothing changes until the operator adds the proposal to the constitution and regenerates the
+   manifest. The replay neither reads nor writes the constitution or the record of decisions, keeps
+   only an estimate under `replays/`, and refuses training cases and datasets that are not operational.
+6. **Sealed test cases.** Validation cases may be replayed freely while a proposal changes. Test cases
+   are refused until `--promote-learned` has written the proposal: a guard against the operator tuning
+   on them by accident, not a boundary against an agent, who cannot run the command.
+7. **After adoption.** `--learned follow-up --report <id> --on <later reviewed dataset>` sets the kept
+   estimate beside the same rule on cases decided afterwards (corrected and regression rates as exact
+   fractions, and whether there were more regressions or fewer corrections than estimated). The later
+   cases are the next dataset version's examples; they come from `export-reviewed` like the first.
+
+8. **Trace.** `--learned trace --report <decision id>` gives the decision, how it links to an outcome and
+   every stored dataset that holds it with its label; `--report <dataset version>` gives the dataset's
+   cases, each with whether its decision is still in the record. Read-only.
+
+Not done: the Observatory does not show these counts (P11); the ledger's evidence (`obs:` entities) is
+not an input to an outcome; the harness's `PostToolUseFailure` event is not handled, so a call that
+failed outright leaves no outcome and reads as *no outcome*, not as *failed*.

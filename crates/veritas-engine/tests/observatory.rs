@@ -680,6 +680,7 @@ fn a_decision_links_to_the_entities_it_consulted_and_says_which_no_longer_exist(
         per_action: vec![],
         owed: vec![],
         consulted: consulted.iter().map(|s| (*s).to_owned()).collect(),
+        cid: None,
     };
     veritas_engine::decisions::record(
         &site.state,

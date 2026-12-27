@@ -229,6 +229,7 @@ fn the_record_is_bounded_and_keeps_the_newest() {
         per_action: vec![],
         owed: vec![],
         consulted: vec![],
+        cid: None,
     };
     for n in 0..16_000 {
         decisions::record(dir.path(), &entry(n)).unwrap();
@@ -258,6 +259,7 @@ fn a_damaged_file_reads_as_far_as_it_can_and_an_oversize_one_as_empty() {
         per_action: vec![],
         owed: vec![],
         consulted: vec![],
+        cid: None,
     })
     .unwrap();
     let file = dir.path().join("decisions.jsonl");

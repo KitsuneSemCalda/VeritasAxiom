@@ -983,33 +983,56 @@ Trace a decision through observed execution, outcome, evidence, review, versione
 induction, candidate replay and operator review. Compare subsequent decisions under the
 approved policy with replay predictions.
 
-- [ ] Define the opaque correlation ID shared with P11 before exporting examples. Record
+- [x] Define the opaque correlation ID shared with P11 before exporting examples. Record
   execution success, semantic correctness, requirements met, observed incidents and human
   intervention separately. Test a zero exit status with a wrong result and a run without
   incident monitoring. Leave ambiguous outcomes unlabeled until supported by evidence.
+  Done 2026-12-27 (`docs/design/learn.md`, "Operational feedback"): the id is `x` and 16 hex digits of a
+  hash of the session and the harness's call id, kept on the decision and on the outcome, nowhere else.
+  Execution success (observed: succeeded, failed, unknown) is recorded apart from semantic correctness,
+  requirements, incidents and human intervention (the operator's review). Tested: a zero exit with a wrong
+  result is an error, a success nobody judged and a run nobody monitored for incidents stay unlabeled.
+  Not done: P11's own use of the id in logs.
 - [ ] **9. Close the feedback loop between decisions and observed outcomes.**
   Build on item 8 and the [dataset export plan](docs/design/learn.md#decisions).
-  - [ ] Link each decision to evidence of what actually ran and its outcome.
+  - [x] Link each decision to evidence of what actually ran and its outcome.
     Test repeated identical calls and missing or ambiguous matches. Keep
     unknown outcomes unlabeled. A successful command alone does not establish
     that the decision was correct.
-  - [ ] Export reviewed positive and negative examples from the decision
+    Done 2026-12-27: `feedback::link`; repeated identical calls match their own outcomes, a duplicated id,
+    a missing id and a missing outcome match nothing (real hooks and library tests). Not done: a call
+    that failed outright (`PostToolUseFailure`, not handled by the hook) reads as no outcome.
+  - [x] Export reviewed positive and negative examples from the decision
     record and ledger into a versioned dataset. Preserve provenance and test
     that secrets stay out under the [Observatory limits](docs/design/observatory.md#slice-1-the-record-of-decisions).
+    Done 2026-12-27: `--learned export-reviewed`; examples are observed, reviewed, annotated; unjudged cases
+    are explicit unknowns; closed vocabularies only (test with a secret in every recorded field).
+    Not done: examples from the epistemic ledger, only from decisions and outcomes.
   - [ ] Before operator review, replay held-out cases offline with the current
     rules and with each proposed change. Specify how the candidate would
     affect a decision. Count errors corrected, regressions, unchanged decisions
     and cases with insufficient evidence to replay. Show the counts and
     changed cases in the read-only Observatory (P11).
-  - [ ] Test the full loop with one correction and one regression. Verify
+    Done 2026-12-27 except the display: `--learned replay` counts corrected, regressions, unchanged and
+    insufficient evidence for current rules and for a proposed rule, with the changed cases and the
+    effect described. Not done: showing the counts in the Observatory (P11).
+  - [x] Test the full loop with one correction and one regression. Verify
     that replay leaves live decisions unchanged. After the operator applies
     a proposal, compare new outcomes against the replay estimates and feed
     reviewed operational examples into the next dataset version. Use validation cases for
     iterative replay. Keep the final test partition sealed until proposals are frozen.
+    Done 2026-12-27: a seeded correction and regression are found, and the record of decisions, outcomes
+    and the constitution are byte-identical after the replay. `follow-up` sets the estimate beside the
+    rule's result on later cases; test cases are sealed until the proposal is frozen (a guard for the
+    operator, not an agent boundary). Not done: no rule has been adopted from real data, so the
+    comparison after adoption was only exercised on seeded cases.
 
 **Exit** — A reviewed case can be traced in both directions from decision to dataset version.
 Repeated commands and missing results cannot create spurious matches. Replay identifies the
 seeded correction and regression without changing live decisions.
+
+Status 2026-12-27: met on seeded cases, except the replay counts are not yet shown in the Observatory (`--learned trace` both ways, `tests/feedback.rs`); there are no real
+reviewed cases yet, and the Observatory display is P11.
 
 ## P7. Project maturity and policy
 

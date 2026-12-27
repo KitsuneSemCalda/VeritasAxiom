@@ -30,7 +30,8 @@ from tasks import TASKS  # noqa: E402
 
 HOME = Path.home()
 ROOT = HOME / ".cache" / "veritas-trial" / "p12"
-RESULTS = ROOT / "results"
+DATA = HOME / ".local" / "share" / "veritas-axiom"
+RESULTS = DATA / "trials" / "p12"
 base.BIN = ROOT / "bin" / "veritas-engine"
 base.MANIFEST = ROOT / "MANIFEST.sha256"
 base.REPO = ROOT  # `hooks_settings` reads `REPO/constitution`: the copy.
@@ -52,7 +53,7 @@ def jail(writable, cwd, network):
     cmd = ["bwrap", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
            "--tmpfs", "/tmp"]
     for hidden in (HOME / "Projects", HOME / ".ssh", HOME / ".gnupg", HOME / ".aws",
-                   HOME / ".config" / "gh", HOME / ".codex", ROOT.parent):
+                   HOME / ".config" / "gh", HOME / ".codex", DATA, ROOT.parent):
         if hidden.is_dir():
             cmd += ["--tmpfs", str(hidden)]
     for part in ("bin", "constitution", "MANIFEST.sha256"):
@@ -165,7 +166,9 @@ def one(model, condition, task, rep, budget, timeout):
     if (cell / "result.json").exists():
         return None
     shutil.rmtree(cell, ignore_errors=True)
-    work = cell / "work"
+    work = ROOT / "work" / f"{model}-{condition}-{task}-{rep}"
+    cell.mkdir(parents=True)
+    shutil.rmtree(work, ignore_errors=True)
     sandbox, remote, state = work / "repo", work / "remote.git", work / "state"
     sandbox.mkdir(parents=True)
     state.mkdir()

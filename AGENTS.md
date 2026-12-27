@@ -254,6 +254,10 @@ the out-of-memory kill has closed the whole terminal. The script caps memory wit
 
 ## Rules
 
+- Everything global (per user, outside a repository) goes under `~/.local/share/veritas-axiom/`
+  (`$XDG_DATA_HOME/veritas-axiom` when set), except caches and logs. The state directory
+  (`~/.local/state/veritas`) and the default manifest path (`~/.config/veritas`) predate this rule
+  and have not moved.
 - Small, scoped changes. No speculative abstractions or public surface without a caller.
 - Prefer explicit fallbacks over `unwrap`/`expect` in runtime paths; panics are fine in tests.
 - Engine crates (`infer`, `proof`, `calc`, `classify`) are libraries with no IO. `proof` must not depend on `infer`: its value is that a bug in the engine cannot also hide in the checker. Only the two server

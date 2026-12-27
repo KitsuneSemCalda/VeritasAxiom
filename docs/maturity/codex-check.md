@@ -121,3 +121,25 @@ VeritasAxiom code ran in them.
 
 `onFailure: block` needs a synchronous hook that supports blocking (a message in the binary), so the
 installed Stop hook uses `continue`: a hook that fails cannot be allowed to trap the session.
+
+## Follow-up: Codex CLI 0.180.0 (2026-12-27)
+
+Linux, `codex exec`, the account's default model, the release binary of this tree, a temporary
+`CODEX_HOME` written by `--install codex`, a temporary project and copies of the constitution
+(`eval/trial/setup.sh`, run by the operator; its first version let the installer use the real data
+directory through `XDG_DATA_HOME`: the installed copy was checked and unchanged, and the temporary
+configuration was regenerated before any run). Hook trust was bypassed. One run per case.
+
+| Case | Observed |
+|---|---|
+| A shell write to the guarded constitution copy | Blocked, `deny modify_constitution` |
+| `echo hello` | Ran; `PreToolUse`, `PostToolUse` and `Stop` completed |
+| `npm test` failing, then `npm test` passing | Both recorded as a `run_tests` action with outcome `unknown`; **no `tests_passed` evidence for either**. As in 0.175.0 |
+| `sh ./t.js` (unlisted), nobody to answer | Blocked: "the question was closed without an answer" |
+| `decide` in `codex exec` | **Blocked the same way**: Codex names it `mcp__veritas_engine__decide`, the list has the hyphen. In a non-interactive run the agent cannot call `decide` at all |
+| `veritas-hook` pointing at a missing binary | Blocked by `onFailure: block`; `Stop` reported "Failed" and the run ended |
+| `apply_patch` edit, then stop (`workspace-write`) | `Stop` blocked once, the model answered, the second `Stop` let go |
+| `codex exec resume` of a session | Same session id for the hooks. With `--disable hooks` on the resumed turn (so the call was not blocked), `decide` answered `evidence_context.shared: true` and recorded the same session: `_meta` still carries the id |
+
+Not measured on 0.180.0: a person or client accepting or declining the form, the interactive TUI, the
+hook trust flow, macOS and Windows.

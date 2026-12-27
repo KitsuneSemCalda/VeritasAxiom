@@ -27,7 +27,8 @@ auth="${account:-$HOME/.codex}/auth.json"
 [ -f "$auth" ] || { echo "no auth.json at $auth" >&2; exit 1; }
 ln -s "$auth" "$root/codex/home/auth.json"
 
-HOME="$root/codex/fake-home" CODEX_HOME="$root/codex/home" "$root/bin/veritas-engine" \
+HOME="$root/codex/fake-home" XDG_DATA_HOME="$root/codex/fake-home/data" \
+    CODEX_HOME="$root/codex/home" "$root/bin/veritas-engine" \
     --constitution "$root/codex/project/constitution" --manifest "$root/codex/MANIFEST.sha256" \
     --state "$root/codex/state" --install codex
 

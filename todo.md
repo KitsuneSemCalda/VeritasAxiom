@@ -332,8 +332,9 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   unsupported operations and interception gaps. Record what a generic MCP client can enforce.
   Ask or block on unknown intercepted actions. Flag missing interception or unsupported
   semantics explicitly. Recheck the missing exit status on Codex 0.175.0 against each client tested.
-  Open 2026-12-27: other Codex versions, resumed sessions and Codex on macOS and Windows were not
-  run.
+  Open 2026-12-27: Codex 0.180.0 measured on Linux with `codex exec`, resume included
+  (`docs/maturity/codex-check.md`). Not run: accept and decline on 0.180.0, the interactive TUI,
+  macOS and Windows, other versions.
 - [x] Trace write authority over the constitution, manifest, hook configuration, ledger,
   evidence, approved library, capability registry and candidate reports. Test the boundary
   between agent and operator on disposable copies. Identify protections requiring filesystem

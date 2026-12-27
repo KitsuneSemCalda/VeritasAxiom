@@ -95,7 +95,7 @@ Bias {
 ```
 Hypothesis { clauses: Vec<Clause> }                // rendered as Datalog text, in a fixed order
 Metrics    { tp, fp, fn_, tn }                     // integers
-Report {                                           // format v3 (v2 lacked background and stages; v1 the last four)
+Report {                                           // format v4 (v3 lacked constraints; v2 background and stages; v1 the last four)
   id: sha256 of the canonical report body,
   dataset: DatasetVersion, bias_digest, learner: crate version,
   hypothesis, train: Metrics, holdout: Metrics,
@@ -105,6 +105,7 @@ Report {                                           // format v3 (v2 lacked backg
   budget: { max_candidates, max_evaluations, max_steps },   // not part of bias_digest
   background: sha256 of the background facts alone,
   stages: { base, recursive, pruning, rescoring, whole },   // every solve, by the stage that asked
+  constraints: count held, and rejected_constraints,       // v4; see "Hard constraints C"
   sources: the dataset's examples counted by their `source` label
 }
 ```
@@ -175,6 +176,52 @@ call that costs about a millisecond for the reference constitution (`docs/maturi
 parsing text per candidate is accepted first. A `Program` built from rule values would avoid the
 parse; add it only if a benchmark of the learner asks for it, and keep the parse-based path as the
 differential reference.
+
+### Hard constraints C (2026-12-26)
+
+A dataset may carry `"constraints": ["violation(X) :- grandparent(X, Y), blocked(Y)."]`: clauses whose
+head is `violation/1..4`. A hypothesis H is acceptable only if the background, H and C together derive
+no `violation` atom, **whatever H scores**. `violation` cannot be the target, a body predicate or a
+background fact. Checked at four places: a candidate before it competes (so a safe candidate can take
+its place), the sum of the chosen clauses in order (a constraint using positive literals of the target
+can be violated by two clauses that are each safe), a recursive clause before it is added, and a
+removal in pruning; a backstop refuses the final hypothesis. `rejected_constraints` counts what was
+dropped and comes first, before the false-positive and support checks. The constraints are in the
+dataset's canonical text (so its version) only when there are some: a dataset without them keeps the
+version it had. Report v4 has a `constraints` line. The search does not use C to prune: it only
+rejects. Two of the five checks (the pruning removal and the final backstop) have no test that fails
+when they are removed: no input reaches them today, since a removal that introduces a violation needs
+the removed clause to have derived an unlabeled atom that a `not` in C relied on. They are kept as
+defense and not claimed as covered.
+
+### Compared with established ILP systems (2026-12-26)
+
+Read for this section: the survey by Cropper, Dumančić, Evans and Muggleton, *Inductive logic
+programming at 30* (Machine Learning, 2022; arXiv 2102.10556), and Cropper and Morel, *Learning
+programs by learning from failures* (Machine Learning, 2021; arXiv 2005.02259). Not read: the
+original papers on FOIL, Progol, Aleph, Metagol or ILASP; what is said of them below is what these
+two papers say. The Popper paper's comparisons with other systems are its authors' own. Lines
+marked *ours* are this project's reading, not a claim of those papers.
+
+| | What the papers say | This learner |
+|---|---|---|
+| Search | Top-down systems specialise from a general hypothesis; bottom-up ones generalise examples; Progol builds a bottom clause from an uncovered example and generalises it with A\*. Meta-level systems (ASPAL, ILASP, Metagol, Popper) pose the search as a declarative problem for a solver. | Top-down over a bounded, canonical list of clauses (bias: predicates, body length, variables). No solver beyond `veritas-infer`. |
+| One clause at a time | The survey: most older systems "learned a single clause at a time, leading to sub-programs that are sub-optimal in program size and coverage", and FOIL "struggles to learn recursive programs because it induces programs one clause at a time". | The same limit: greedy sequential covering, the clause adding most uncovered positives, then fewer literals, then text order. Recursion is a second stage that measures a clause on the whole program, which is what the survey names as the thing missing. It adds at most four recursive clauses and needs the base case first (see "What the limits mean"). |
+| Optimality | Aleph "offers no guarantee of optimality with respect to program size and coverage"; ILASP, Metagol and Popper learn the smallest program (fewest literals or clauses). | Not optimal. A smaller hypothesis can exist. *Ours:* the candidate list is finite and canonical, so for a small bias an exact search for the fewest literals is possible; not built. |
+| Noise | The common strategy is "a program that covers as many positive and as few negative examples as possible", which handles mislabelled examples but not observational noise in general. ILASP3 weights each example with a penalty and minimises length plus penalties of uncovered examples. Popper "cannot currently handle noise". | The common strategy, per clause: `max_false_positives` and `min_support`. No example weights, no penalties. |
+| Hypothesis constraints | Popper learns constraints from failed hypotheses to prune the search; the survey lists them for Popper only. | Hard constraints C are declared by the operator in the dataset and only reject. Nothing is learned from a failure. |
+| Grounding | ILASP3 pre-computes every rule in the hypothesis space and "struggles to learn rules with many body literals"; Popper does not ground. | Candidates are listed before any solve, capped at `max_candidates`, so a long body is limited by the bias rather than by a grounding. Each is solved by semi-naive evaluation. |
+| Dependencies | Popper combines ASP and Prolog; ILASP uses an ASP solver. | None beyond this repository. |
+
+What follows for the language. The decision is **not to expand it** for now. The two things the
+newer systems add that matter here, a guarantee of the smallest program and noise with penalties,
+each need either a solver this project does not carry (an ASP system, which also brings a process
+and a dependency to a crate with no IO) or an exact search of our own. The constraint C and the
+operator's review already cover the reason one wants the smallest rule: a human reads it before it
+is in force. The first thing worth trying if the greedy result proves too long in practice is the
+exact search over the existing candidate list, measured against greedy on the datasets in the
+benchmark; it keeps the crate pure and offline. The papers give no benchmark that applies to this
+learner, and none is claimed.
 
 ### Recursion
 

@@ -47,6 +47,9 @@ pub struct SearchStats {
     /// Candidates judged and dropped because they derived more negatives than
     /// `max_false_positives`, whatever their support. Counted per judgement, as above.
     pub rejected_false_positives: usize,
+    /// Candidates, or sums of clauses, dropped because B, H and C derived a `violation` atom. Checked
+    /// before the score, so a high-scoring rule is dropped all the same.
+    pub rejected_constraints: usize,
     /// True when a limit stopped the search: some candidates were never judged, so a missing rule
     /// does not show that none exists.
     pub exhausted: bool,
@@ -135,6 +138,8 @@ pub struct Report {
     /// SHA-256 of the background facts alone, in hex: two datasets with the same background and
     /// other examples share it, so a reader sees what changed between two reports.
     pub background: String,
+    /// How many hard constraints the dataset carried. Their text is in the dataset version.
+    pub constraints: usize,
     /// SHA-256 of the bias, in hex.
     pub bias_digest: String,
     /// The version of this crate.
@@ -242,7 +247,7 @@ impl Report {
     /// The text the id hashes: every field, in a fixed order.
     #[must_use]
     pub fn canonical(&self) -> String {
-        let mut out = String::from("veritas-learn report v3\n");
+        let mut out = String::from("veritas-learn report v4\n");
         let _ = writeln!(out, "dataset\t{}", self.dataset.as_str());
         let _ = writeln!(out, "bias\t{}", self.bias_digest);
         let _ = writeln!(out, "learner\t{}", self.learner);
@@ -296,6 +301,12 @@ impl Report {
             out,
             "stages\t{}\t{}\t{}\t{}\t{}",
             g.base, g.recursive, g.pruning, g.rescoring, g.whole
+        );
+        // New in v4, after `stages`: the hard constraints held, and the candidates they dropped.
+        let _ = writeln!(
+            out,
+            "constraints\t{}\t{}",
+            self.constraints, s.rejected_constraints
         );
         for line in &self.restrictions {
             let _ = writeln!(out, "restriction\t{line}");

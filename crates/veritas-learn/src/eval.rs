@@ -18,9 +18,18 @@ pub const MAX_CLAUSES: usize = 32;
 pub struct Coverage {
     positives: Vec<bool>,
     negatives: Vec<bool>,
+    violations: usize,
 }
 
 impl Coverage {
+    /// How many `violation` atoms the background, the hypothesis and the dataset's hard
+    /// constraints derive together. Anything above zero is a hypothesis the search must refuse,
+    /// whatever it scores.
+    #[must_use]
+    pub fn violations(&self) -> usize {
+        self.violations
+    }
+
     /// For each positive example, whether the hypothesis derives it.
     #[must_use]
     pub fn positives(&self) -> &[bool] {
@@ -176,7 +185,7 @@ pub(crate) fn build(dataset: &Dataset, clauses: &[Clause]) -> Result<Program, Le
     for fact in dataset.background() {
         let _ = writeln!(source, "{}.", fact.as_str());
     }
-    for clause in clauses {
+    for clause in clauses.iter().chain(dataset.constraints()) {
         let _ = writeln!(source, "{}", clause.as_str());
     }
     Ok(Program::parse(&source)?)
@@ -190,9 +199,29 @@ pub(crate) fn read(dataset: &Dataset, model: &Model) -> Result<Coverage, LearnEr
             .map(|e| Ok(model.holds(e.atom().as_str())?))
             .collect()
     };
+    // One query per arity a constraint head has; the same atom is never counted twice.
+    let mut arities: Vec<usize> = dataset
+        .constraints()
+        .iter()
+        .map(|c| c.rule().head.args.len())
+        .collect();
+    arities.sort_unstable();
+    arities.dedup();
+    let mut violations = 0;
+    for n in arities {
+        let args: Vec<String> = (0..n).map(|i| format!("V{i}")).collect();
+        violations += model
+            .query(&format!(
+                "{}({})",
+                crate::dataset::VIOLATION,
+                args.join(", ")
+            ))?
+            .len();
+    }
     Ok(Coverage {
         positives: holds(dataset.positives())?,
         negatives: holds(dataset.negatives())?,
+        violations,
     })
 }
 

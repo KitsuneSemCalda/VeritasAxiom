@@ -1369,7 +1369,7 @@ fn the_new_lines_come_after_every_v1_line_and_leave_them_where_they_were() {
         .collect();
     let first = |kind: &str| kinds.iter().position(|k| *k == kind).unwrap();
     let last = |kind: &str| kinds.iter().rposition(|k| *k == kind).unwrap();
-    assert_eq!(kinds[0], "veritas-learn report v3");
+    assert_eq!(kinds[0], "veritas-learn report v4");
     assert!(last("clause") < first("train") && first("train") < first("holdout"));
     assert!(first("holdout") < first("search") && first("search") < first("budget"));
     assert!(first("budget") < first("rejected") && first("rejected") < first("background"));
@@ -1425,6 +1425,7 @@ fn the_two_kinds_of_skip_are_kept_apart_and_only_running_out_of_steps_ends_exhau
         skipped_refused: 0,
         rejected_support: 0,
         rejected_false_positives: 0,
+        rejected_constraints: 0,
         exhausted: false,
         stages: crate::Stages::default(),
     };

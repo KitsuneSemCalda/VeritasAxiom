@@ -385,7 +385,7 @@ fn a_stored_report_says_its_restrictions_budget_rejections_and_sources() {
     let stored: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let canonical = stored["canonical"].as_str().unwrap();
     let s = &stored["summary"];
-    assert!(canonical.starts_with("veritas-learn report v3\n"));
+    assert!(canonical.starts_with("veritas-learn report v4\n"));
     // Restrictions: the bias values, not only their hash, and the hash is of exactly these.
     let restrictions: Vec<&str> = s["restrictions"]
         .as_array()

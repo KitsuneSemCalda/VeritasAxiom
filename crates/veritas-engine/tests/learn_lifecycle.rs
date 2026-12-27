@@ -1040,3 +1040,34 @@ fn an_audit_refuses_what_it_cannot_read_by_name() {
     );
     rig_refused(&audit(&rig, &id, &wide));
 }
+
+#[test]
+fn an_audit_and_an_evaluation_report_a_hard_constraint_the_stored_rule_violates() {
+    let rig = Rig::new();
+    let id = rig.learn();
+    // The rule derives grandparent(p, r) here, and the constraint forbids a grandparent whose
+    // grandchild has a child of its own.
+    let mut data = family(
+        &[("p", "q"), ("q", "r"), ("r", "s")],
+        &[("p", "r")],
+        &[("p", "q")],
+    );
+    data["constraints"] = json!(["violation(X) :- grandparent(X, Y), parent(Y, Z)."]);
+    let file = rig.file("constrained.json", &data);
+    let shown = Rig::json(&audit(&rig, &id, &file));
+    assert_eq!(shown["hard_constraints"]["held"], 1, "{shown}");
+    assert_eq!(shown["hard_constraints"]["violations"], 1, "{shown}");
+    assert_eq!(shown["hard_constraints"]["status"], "prohibited");
+    // The same data without the constraint: respected, and nothing else changes.
+    let plain = rig.file(
+        "plain.json",
+        &family(
+            &[("p", "q"), ("q", "r"), ("r", "s")],
+            &[("p", "r")],
+            &[("p", "q")],
+        ),
+    );
+    let calm = Rig::json(&audit(&rig, &id, &plain));
+    assert_eq!(calm["hard_constraints"]["status"], "respected");
+    assert_eq!(calm["metrics"], shown["metrics"]);
+}

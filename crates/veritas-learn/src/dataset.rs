@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::clause::Clause;
 use crate::error::LearnError;
 use crate::fact::{Fact, Label};
 
@@ -78,7 +79,13 @@ pub struct Dataset {
     background: Vec<Fact>,
     positives: Vec<Example>,
     negatives: Vec<Example>,
+    constraints: Vec<Clause>,
 }
+
+/// The predicate a hard constraint derives when it is violated.
+pub const VIOLATION: &str = "violation";
+/// Most hard constraints in one dataset.
+pub const MAX_CONSTRAINTS: usize = 16;
 
 impl Dataset {
     /// Check and order a dataset. Background facts are sorted and deduplicated; examples are sorted
@@ -157,7 +164,68 @@ impl Dataset {
             background,
             positives,
             negatives,
+            constraints: Vec::new(),
         })
+    }
+
+    /// Add hard constraints C: clauses whose head is `violation(...)`, 1 to 4 arguments. A
+    /// hypothesis H is acceptable only if B, H and C together derive no `violation` atom, whatever
+    /// H scores on the examples. Sorted and deduplicated, so order does not matter. A dataset
+    /// without constraints keeps the version it had before they existed.
+    ///
+    /// # Errors
+    /// [`LearnError::Constraint`] for a head that is not `violation/1..4`, a fact where a rule is
+    /// needed (already refused by [`Clause::parse`]), or more than [`MAX_CONSTRAINTS`];
+    /// [`LearnError::Arity`] when a constraint uses a predicate with another arity than the
+    /// background or an example does.
+    pub fn with_constraints(mut self, mut constraints: Vec<Clause>) -> Result<Self, LearnError> {
+        constraints.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        constraints.dedup();
+        if constraints.len() > MAX_CONSTRAINTS {
+            return Err(LearnError::TooLarge {
+                what: "the constraints",
+                limit: MAX_CONSTRAINTS,
+            });
+        }
+        for c in &constraints {
+            let head = &c.rule().head;
+            if head.pred != VIOLATION || !(1..=crate::bias::MAX_ARITY).contains(&head.args.len()) {
+                return Err(LearnError::Constraint(format!(
+                    "the head of {} must be {VIOLATION}/1 to {VIOLATION}/{}",
+                    c.as_str(),
+                    crate::bias::MAX_ARITY
+                )));
+            }
+        }
+        let mut known: BTreeMap<&str, usize> = BTreeMap::new();
+        for fact in &self.background {
+            known.insert(fact.pred(), fact.atom().args.len());
+        }
+        for e in self.positives.iter().chain(&self.negatives) {
+            known.insert(e.atom.pred(), e.atom.atom().args.len());
+        }
+        for c in &constraints {
+            for literal in &c.rule().body {
+                let atom = &literal.atom;
+                if let Some(&arity) = known.get(atom.pred.as_str())
+                    && arity != atom.args.len()
+                {
+                    return Err(LearnError::Arity {
+                        pred: atom.pred.clone(),
+                        first: arity,
+                        second: atom.args.len(),
+                    });
+                }
+            }
+        }
+        self.constraints = constraints;
+        Ok(self)
+    }
+
+    /// The hard constraints, sorted and unique.
+    #[must_use]
+    pub fn constraints(&self) -> &[Clause] {
+        &self.constraints
     }
 
     /// Read the JSON form:
@@ -186,11 +254,17 @@ impl Dataset {
             .iter()
             .map(|text| Fact::parse(text))
             .collect::<Result<Vec<_>, _>>()?;
+        let constraints = file
+            .constraints
+            .iter()
+            .map(|text| Clause::parse(text))
+            .collect::<Result<Vec<_>, _>>()?;
         Self::new(
             background,
             examples(file.positives)?,
             examples(file.negatives)?,
-        )
+        )?
+        .with_constraints(constraints)
     }
 
     /// The background facts, sorted and unique.
@@ -220,6 +294,9 @@ impl Dataset {
         let mut out = String::from("veritas-learn dataset v1\n");
         for fact in &self.background {
             let _ = writeln!(out, "B\t{}", fact.as_str());
+        }
+        for c in &self.constraints {
+            let _ = writeln!(out, "C\t{}", c.as_str());
         }
         for (tag, list) in [("P", &self.positives), ("N", &self.negatives)] {
             for e in list {
@@ -256,6 +333,8 @@ struct File {
     positives: Vec<ExampleFile>,
     #[serde(default)]
     negatives: Vec<ExampleFile>,
+    #[serde(default)]
+    constraints: Vec<String>,
 }
 
 #[derive(Deserialize)]

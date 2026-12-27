@@ -202,7 +202,9 @@ fn stored(report: &Report) -> Json {
                 "over_max_false_positives": report.search.rejected_false_positives,
                 "not_judged_out_of_steps": report.search.skipped_budget,
                 "refused_by_the_evaluator": report.search.skipped_refused,
+                "violating_a_hard_constraint": report.search.rejected_constraints,
             },
+            "constraints": report.constraints,
             "sources": report.sources.iter().map(|(label, positives, negatives)| json!({
                 "source": label, "positives": positives, "negatives": negatives,
             })).collect::<Vec<_>>(),
@@ -677,6 +679,7 @@ pub fn audit_stored(state: &Path, id: &str, dataset: &Path) -> Result<Json, Stri
     let (allowed, _) = crate::candidate::acceptance(&canonical);
     let allowed = usize::try_from(allowed).unwrap_or(usize::MAX);
     let conflicts = metrics_now.false_positives;
+    let violations = coverage.violations();
     let proof_failures = pos_failed.len() + neg_failed.len();
     Ok(json!({
         "report": id,
@@ -689,6 +692,11 @@ pub fn audit_stored(state: &Path, id: &str, dataset: &Path) -> Result<Json, Stri
         "incomplete_coverage": {
             "positives_not_derived": metrics_now.false_negatives,
             "examples": ids(data.positives(), coverage.positives(), false),
+        },
+        "hard_constraints": {
+            "held": data.constraints().len(),
+            "violations": violations,
+            "status": if violations == 0 { "respected" } else { "prohibited" },
         },
         "conflicts_with_labels": {
             "negatives_derived": conflicts,
@@ -867,6 +875,7 @@ pub(crate) fn measure(
         "clauses": texts,
         "examples": {"positives": dataset.positives().len(), "negatives": dataset.negatives().len()},
         "metrics": metrics(&coverage.metrics()),
+        "constraints": {"held": dataset.constraints().len(), "violations": coverage.violations()},
         "next": "a measurement for you to read; nothing was written, promoted or added to the constitution",
     }))
 }

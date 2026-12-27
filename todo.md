@@ -635,14 +635,16 @@ proposes hypotheses. Semi-naive evaluation computes their consequences. Use admi
 background knowledge B, explicit examples E+ and E− and hard constraints C. An exact fit H
 satisfies C, entails E+ with B and derives none of E−. Test generalization separately.
 
-- [ ] Document the current greedy sequential covering strategy, tie breaks and limits of base-first
+- [x] Document the current greedy sequential covering strategy, tie breaks and limits of base-first
   recursion. Compare established ILP alternatives before expanding the language. Prefer the
   simplest interpretable hypothesis that generalizes. Keep search offline, pure and independent
   of any LLM, service or probabilistic backend.
   Progress (2026-12-25): `learn.md` now states what the limits mean, the greedy and base-first
-  limits, and the cap's reach ("What the limits mean"). Not done: the comparison with established
-  ILP systems, which needs reading their papers and is not something to write from memory.
-- [ ] Validate examples and authorized predicates, arities, variable safety, body size,
+  limits, and the cap's reach ("What the limits mean"). Done (2026-12-26): the comparison with established ILP systems is in
+  `learn.md`, from the two papers named there (the 2022 survey and the Popper paper). The original
+  FOIL, Progol, Aleph, Metagol and ILASP papers were not read, and the section says so. Decision:
+  the language is not expanded; exact search over the existing candidates is the first thing to try.
+- [x] Validate examples and authorized predicates, arities, variable safety, body size,
   stratification, recursion patterns, candidate and evaluation counts, solve steps and memory.
   Check aggregate limits across candidates. Test hostile inputs, zero budgets and boundary
   sizes. Reject violations of C regardless of score. Exclude unknowns from negative labels.
@@ -706,7 +708,7 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   pins it (two clauses, each with one negative, limit one: two negatives in the report). Whether the
   plain clauses should be held to the total: the operator decided on 2026-12-25 to keep the limit per
   clause. Closed on that decision: the scope is documented and pinned by a test.
-- [ ] Evaluate with `veritas-infer`. Use the engine to check applicable derivations with
+- [x] Evaluate with `veritas-infer`. Use the engine to check applicable derivations with
   `veritas-proof` and exact reference values with `veritas-calc`. Test contradictory labels,
   incomplete coverage and explicit noise allowances. Report every unresolved conflict and
   distinguish permitted training errors from prohibited outcomes. Preserve hard constraints.
@@ -722,9 +724,16 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   checker's verdict with success, and a missing derivation passing, were NOT: the model is built from
   the stored clauses, so no input makes either branch fire. They are defensive and not claimed as
   covered. Contradictory labels were already refused at load (`Contradiction`). Hard constraints:
-  the library has no constraint set C beyond `max_false_positives` and the reserved heads; a
-  design decision for the operator.
-- [ ] Reproduce byte-identical candidate reports across repeated runs and input reorderings.
+  the library had no constraint set C beyond `max_false_positives` and the reserved heads; the
+  operator asked for one the same day, and it is the item "Reject violations of C" above.
+  Done (2026-12-26, operator asked for it): hard constraints C. A dataset may carry
+  `constraints`, clauses with a `violation/1..4` head; B, H and C deriving a `violation` atom makes
+  H unacceptable whatever it scores. Enforced for a candidate, the sum of chosen clauses, a
+  recursive clause and a pruning removal, with a backstop on the result; `rejected_constraints` in
+  report v4; `audit` and `--evaluate-learned` report violations. Details, and the two checks no
+  test fails without (pruning removal, backstop), in `learn.md` and boundary row LR-15 (COVERED, no
+  runner entries).
+- [x] Reproduce byte-identical candidate reports across repeated runs and input reorderings.
   Record dataset and background hashes, constitution version, learner and inference versions,
   bias, training configuration, seed if used, limits, usage, completion status, hypotheses and
   bounded rejection reasons with counts. Keep runtime measurements separate. Report
@@ -746,6 +755,15 @@ satisfies C, entails E+ with B and derives none of E−. Test generalization sep
   measurement is `--evaluate-learned` and `--learned revalidate`, a separate record), an
   "indeterminate rate" (the item does not define it and the evaluator has no third value), and a
   seed (the search has no randomness).
+  Closed (2026-12-26) with those four stated as not applicable rather than done: the constitution
+  contributes only the reserved predicate names, which are in `restrictions` and so in the id (a
+  report does not read or hash the constitution; recording its digest would change `learned::run`'s
+  signature for a value no decision reads); the independent measurement is a separate, repeatable
+  record (`--evaluate-learned`, `--learned audit`, `revalidate`), not a field of the report, because
+  a report that contained numbers on data it did not learn from would not be reproducible from its
+  inputs; "indeterminate rate" has no meaning while the evaluator returns held or not held; and the
+  search is deterministic, so there is no seed to record. Report v4 adds the hard-constraint count
+  and what they rejected.
 
 - [x] **4. Recheck coverage cost and bounds across the whole search.**
   Repeat `cargo run --release -p veritas-learn --example bench_learn` with seven runs per case.

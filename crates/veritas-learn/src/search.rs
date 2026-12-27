@@ -45,6 +45,7 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         skipped_refused: 0,
         rejected_support: 0,
         rejected_false_positives: 0,
+        rejected_constraints: 0,
         exhausted: truncated,
         stages: Stages::default(),
     };
@@ -68,7 +69,10 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
                     .filter_map(|(i, &c)| c.then_some(i))
                     .collect();
                 let negatives = coverage.negatives().iter().filter(|&&c| c).count();
-                if negatives > bias.max_false_positives {
+                if coverage.violations() > 0 {
+                    // A hard constraint outranks the score, and is checked first.
+                    stats.rejected_constraints += 1;
+                } else if negatives > bias.max_false_positives {
                     stats.rejected_false_positives += 1;
                 } else if positives.len() < bias.min_support {
                     stats.rejected_support += 1;
@@ -88,7 +92,23 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         }
     }
 
-    let chosen = cover(&kept, train.positives().len());
+    let mut chosen = cover(&kept, train.positives().len());
+    if !train.constraints().is_empty() {
+        // Each clause was safe alone; together they may not be (a constraint can use `not`), so
+        // the clauses are added in the order chosen, each only if the sum still violates nothing.
+        let mut accepted: Vec<usize> = Vec::new();
+        for &i in &chosen {
+            let mut trial: Vec<Clause> = accepted.iter().map(|&a| kept[a].clause.clone()).collect();
+            trial.push(kept[i].clause.clone());
+            stats.count(Stage::Whole);
+            if evaluate(&train, &trial, limits.solve)?.violations() > 0 {
+                stats.rejected_constraints += 1;
+            } else {
+                accepted.push(i);
+            }
+        }
+        chosen = accepted;
+    }
     let mut hypothesis: Vec<LearnedClause> = chosen
         .iter()
         .map(|&i| LearnedClause {
@@ -105,11 +125,16 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
     // The two measurements of the result: counted as whole-hypothesis solves, not capped.
     stats.count(Stage::Whole);
     stats.count(Stage::Whole);
-    let train_metrics = evaluate(&train, &clauses, limits.solve)?.metrics();
+    let final_train = evaluate(&train, &clauses, limits.solve)?;
+    if final_train.violations() > 0 {
+        return Err(LearnError::ConstraintViolated);
+    }
+    let train_metrics = final_train.metrics();
     let holdout_metrics = evaluate(&holdout, &clauses, limits.solve)?.metrics();
     Ok(Report {
         dataset: dataset.version(),
         background: background_digest(dataset),
+        constraints: dataset.constraints().len(),
         bias_digest: bias.digest(),
         learner: env!("CARGO_PKG_VERSION"),
         train_examples: (train.positives().len(), train.negatives().len()),
@@ -181,7 +206,9 @@ fn add_recursive(
                 Ok(now) => {
                     let gain = count(now.positives()).saturating_sub(had_positives);
                     let negatives = count(now.negatives());
-                    if negatives > bias.max_false_positives {
+                    if now.violations() > 0 {
+                        stats.rejected_constraints += 1;
+                    } else if negatives > bias.max_false_positives {
                         stats.rejected_false_positives += 1;
                     } else if gain < bias.min_support {
                         stats.rejected_support += 1;
@@ -242,7 +269,7 @@ fn prune(
         rest.remove(at);
         stats.count(Stage::Pruning);
         match evaluate(train, &rest, limits.solve) {
-            Ok(now) if now.positives() == whole.positives() => {
+            Ok(now) if now.positives() == whole.positives() && now.violations() == 0 => {
                 hypothesis.remove(at);
             }
             Ok(_) => at += 1,
@@ -311,6 +338,26 @@ fn background_digest(dataset: &Dataset) -> String {
 
 fn check_dataset(dataset: &Dataset, bias: &Bias) -> Result<(), LearnError> {
     let target = &bias.target;
+    if target.pred == crate::dataset::VIOLATION
+        || bias
+            .body
+            .iter()
+            .any(|b| b.pred == crate::dataset::VIOLATION)
+    {
+        return Err(LearnError::Constraint(format!(
+            "`{}` is the constraints' predicate and cannot be the target or a body predicate",
+            crate::dataset::VIOLATION
+        )));
+    }
+    if dataset
+        .background()
+        .iter()
+        .any(|f| f.pred() == crate::dataset::VIOLATION)
+    {
+        return Err(LearnError::Constraint(
+            "the background has a `violation` fact, so every hypothesis would violate".to_owned(),
+        ));
+    }
     if dataset.background().iter().any(|f| f.pred() == target.pred) {
         return Err(LearnError::TargetDefined(target.pred.clone()));
     }
@@ -360,7 +407,8 @@ pub(crate) fn split(dataset: &Dataset, one_in: usize) -> Result<(Dataset, Datase
             dataset.background().to_vec(),
             pick(dataset.positives()),
             pick(dataset.negatives()),
-        )
+        )?
+        .with_constraints(dataset.constraints().to_vec())
     };
     Ok((part(false)?, part(true)?))
 }

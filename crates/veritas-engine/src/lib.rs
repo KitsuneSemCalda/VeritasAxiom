@@ -10,9 +10,11 @@
 
 pub mod candidate;
 pub mod capability;
+pub mod cases;
 pub mod cli;
 mod codex_hook;
 mod constitution_copy;
+pub mod corpus_compare;
 pub mod corpus_report;
 mod decide;
 pub mod decisions;

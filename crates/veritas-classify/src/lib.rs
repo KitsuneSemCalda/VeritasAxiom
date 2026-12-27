@@ -39,10 +39,10 @@ use veritas_infer::{Model, Value};
 pub use compose::{Plan, Request, Rules, Selected, compose};
 pub use corpus::{
     Corpus, Leak, MAX_FIELD, MAX_RECORDS, Origin, Partition, Record, Residual, Review,
-    SPLIT_TEST_PER_MILLE, SPLIT_VALIDATION_PER_MILLE, Summary, Tuning, assign,
+    SPLIT_TEST_PER_MILLE, SPLIT_VALIDATION_PER_MILLE, Summary, Tuning, assign, words,
 };
 pub use eval::{Example, Mismatch, Report, Thresholds, Verdict, evaluate, parse_examples};
-pub use scoring::{Scores, SkillScore, score};
+pub use scoring::{Scores, SkillScore, score, score_with};
 
 /// Longest text accepted, in bytes.
 pub const MAX_TEXT_BYTES: usize = 20_000;

@@ -42,7 +42,9 @@ macro_rules! name_enum {
             /// The spelling in the file.
             #[must_use]
             pub fn name(self) -> &'static str { match self { $(Self::$variant => $text),+ } }
-            fn parse(text: &str) -> Option<Self> { match text { $($text => Some(Self::$variant),)+ _ => None } }
+            /// The value spelled `text` in a file, if there is one.
+            #[must_use]
+            pub fn parse(text: &str) -> Option<Self> { match text { $($text => Some(Self::$variant),)+ _ => None } }
         }
     };
 }
@@ -494,10 +496,13 @@ fn fold(c: char) -> char {
 
 /// Lowercase, accents folded, punctuation dropped, spaces collapsed.
 fn normalize(text: &str) -> String {
-    tokens(text).join(" ")
+    words(text).join(" ")
 }
 
-fn tokens(text: &str) -> Vec<String> {
+/// The words of a text as the leak checks and the learned comparison see them: lowercase, accents
+/// folded to ASCII, split on anything that is not a letter or a digit.
+#[must_use]
+pub fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .chars()
         .map(fold)
@@ -509,7 +514,7 @@ fn tokens(text: &str) -> Vec<String> {
 }
 
 fn token_set(text: &str) -> Vec<u64> {
-    let mut hashes: Vec<u64> = tokens(text).iter().map(|t| fnv(t)).collect();
+    let mut hashes: Vec<u64> = words(text).iter().map(|t| fnv(t)).collect();
     hashes.sort_unstable();
     hashes.dedup();
     hashes

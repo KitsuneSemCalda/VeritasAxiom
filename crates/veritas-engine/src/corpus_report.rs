@@ -100,11 +100,41 @@ fn timed(classifier: &Classifier, records: &[&Record]) -> Result<Json, String> {
     Ok(out)
 }
 
+/// The text of a corpus: one file, or every `.jsonl` file of a directory in name order, so a corpus
+/// can be kept as one file per source.
+///
+/// # Errors
+/// The path cannot be read.
+pub fn read_corpus(path: &std::path::Path) -> Result<String, String> {
+    if !path.is_dir() {
+        return std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    let mut files: Vec<_> = std::fs::read_dir(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    files.sort();
+    let mut text = String::new();
+    for file in files {
+        text.push_str(
+            &std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?,
+        );
+        text.push('\n');
+    }
+    Ok(text)
+}
+
 /// The report and whether the partitions are free of leaks (the only thing that fails the run).
 ///
 /// # Errors
 /// The corpus does not parse, or a text is over the classifier's limit.
-pub fn corpus_report(classifier: &Classifier, source: &str) -> Result<(Json, bool), String> {
+pub fn corpus_report(
+    classifier: &Classifier,
+    source: &str,
+    compare: bool,
+) -> Result<(Json, bool), String> {
     let corpus = Corpus::parse(source).map_err(|e| e.to_string())?;
     let summary = corpus.summary();
     let leaks = corpus.leaks();
@@ -212,6 +242,15 @@ pub fn corpus_report(classifier: &Classifier, source: &str) -> Result<(Json, boo
             "all_by_language": by_group(&corpus.records().iter().collect::<Vec<_>>(), &|r| r.lang.clone())?,
             "all_by_origin": by_group(&corpus.records().iter().collect::<Vec<_>>(), &|r| r.origin.name().to_owned())?,
             "model_written_records": corpus.records().iter().filter(|r| matches!(r.origin, Origin::Synthetic | Origin::AgentProposed)).count(),
+        },
+        "learned_comparison": if compare {
+            crate::corpus_compare::compare(
+                classifier,
+                &corpus.tuning(),
+                &crate::corpus_compare::evaluation_sets(&corpus),
+            )?
+        } else {
+            Json::Null
         },
         "peak_memory_kib": peak_kib(),
         "note": "only the independent records count against the targets; a regression set the classifier was tuned on, and anything a model wrote, is reported beside them and never in their place",

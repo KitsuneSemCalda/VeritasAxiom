@@ -24,6 +24,8 @@ struct Args {
     manifest: PathBuf,
     eval: Option<PathBuf>,
     corpus: Option<PathBuf>,
+    cases: Option<PathBuf>,
+    compare: bool,
     hook: Option<Event>,
     codex_hook_server: bool,
     guard_codex_home: Option<PathBuf>,
@@ -67,7 +69,7 @@ veritas-engine install <claude|codex>\n  veritas-engine uninstall <claude|codex>
 veritas-engine doctor [<claude|codex>]\n  each also takes --constitution <dir> --manifest <file> --state <dir>\n";
 
 const USAGE: &str = "usage: veritas-engine --constitution <dir> --manifest <file> \
-[--epistemic <dir> [--attest]] [--check | --learned <validate|import|audit|status|record|approve|reject|revalidate> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --corpus <corpus.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
+[--epistemic <dir> [--attest]] [--check | --learned <validate|import|audit|status|record|approve|reject|revalidate> [--report <id>] [--on <dataset.json>] [--authority <who>] [--reason <text>] | --scan | --capabilities | --promotions | --learn <dataset.json> --bias <bias.json> | --promote-learned <report id> | --list-decisions | --export-dataset <labels.json> | --explain <command> | --refresh | --observatory [--port <n>] | --inspect <program> | --print-config | --apply <settings.json> | --install <claude-code|codex> | --uninstall <claude-code|codex> | --doctor <settings.json> | --eval <examples.jsonl> | --corpus <corpus.jsonl> [--compare] | --cases <cases.jsonl> | --hook <pre-tool-use|post-tool-use|user-prompt-submit|stop>] \
 [--state <dir> | --no-state] [--skills <dir>] [--library <dir> [--author <name>]] [--codex-hook-server]  (evidence directory; default $XDG_STATE_HOME/veritas, ~/.local/state/veritas, or %LOCALAPPDATA%\\veritas)";
 
 fn parse_args() -> Result<Args, String> {
@@ -75,6 +77,8 @@ fn parse_args() -> Result<Args, String> {
     let mut manifest = None;
     let mut eval = None;
     let mut corpus = None;
+    let mut cases = None;
+    let mut compare = false;
     let mut hook = None;
     let mut codex_hook_server = false;
     let mut guard_codex_home: Option<PathBuf> = None;
@@ -114,6 +118,10 @@ fn parse_args() -> Result<Args, String> {
     while let Some(flag) = args.next() {
         if flag == "--check" {
             check = true;
+            continue;
+        }
+        if flag == "--compare" {
+            compare = true;
             continue;
         }
         if flag == "--attest" {
@@ -179,6 +187,7 @@ fn parse_args() -> Result<Args, String> {
             "--manifest" => manifest = Some(PathBuf::from(value)),
             "--eval" => eval = Some(PathBuf::from(value)),
             "--corpus" => corpus = Some(PathBuf::from(value)),
+            "--cases" => cases = Some(PathBuf::from(value)),
             "--apply" => apply = Some(PathBuf::from(value)),
             "--install" => install = Some(veritas_engine::Agent::parse(&value)?),
             "--uninstall" => uninstall = Some(veritas_engine::Agent::parse(&value)?),
@@ -209,6 +218,7 @@ fn parse_args() -> Result<Args, String> {
     if [
         eval.is_some(),
         corpus.is_some(),
+        cases.is_some(),
         hook.is_some(),
         check,
         attest,
@@ -237,7 +247,7 @@ fn parse_args() -> Result<Args, String> {
         > 1
     {
         return Err(
-            "`--check`, `--eval`, `--corpus`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
+            "`--check`, `--eval`, `--corpus`, `--cases`, `--hook`, `--attest`, `--print-config`, `--apply`, `--install`, `--uninstall`, `--doctor`, `--scan`, `--capabilities`, `--promotions`, `--learn`, `--promote-learned`, `--evaluate-learned`, `--learned`, `--list-decisions`, `--export-dataset`, `--explain`, `--refresh`, `--observatory` and `--inspect` cannot be combined"
                 .to_owned(),
         );
     }
@@ -260,12 +270,16 @@ fn parse_args() -> Result<Args, String> {
     if evaluate_learned.is_some() && on.is_none() {
         return Err("`--evaluate-learned` needs `--on <dataset.json>`".to_owned());
     }
+    if compare && corpus.is_none() {
+        return Err("`--compare` needs `--corpus <corpus.jsonl>`".to_owned());
+    }
     if port.is_some() && !observatory {
         return Err("`--port` needs `--observatory`".to_owned());
     }
     if codex_hook_server
         && (eval.is_some()
             || corpus.is_some()
+            || cases.is_some()
             || hook.is_some()
             || check
             || attest
@@ -319,6 +333,8 @@ fn parse_args() -> Result<Args, String> {
             manifest,
             eval,
             corpus,
+            cases,
+            compare,
             hook,
             codex_hook_server,
             guard_codex_home,
@@ -1388,7 +1404,7 @@ async fn main() -> ExitCode {
     }
     // The tables are enumerated cell by cell when a server starts or on request, not in a hook:
     // a hook starts a process per tool call, and the loader already checked the declarations.
-    if args.hook.is_none() && args.eval.is_none() && args.corpus.is_none() {
+    if args.hook.is_none() && args.eval.is_none() && args.corpus.is_none() && args.cases.is_none() {
         match check_cells(server.model()) {
             Ok(report) if args.check => {
                 println!("ok: {} cells checked, no violations", report.cells);
@@ -1403,12 +1419,33 @@ async fn main() -> ExitCode {
             }
         }
     }
+    if let Some(path) = args.cases.as_deref() {
+        let result = veritas_engine::corpus_report::read_corpus(path).and_then(|text| {
+            veritas_engine::cases::cases_report(server.model(), server.classifier(), &text)
+        });
+        return match result {
+            Ok((report, well_formed)) => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+                if well_formed {
+                    ExitCode::SUCCESS
+                } else {
+                    eprintln!("veritas-engine: the case set has problems (see `set_problems`)");
+                    ExitCode::FAILURE
+                }
+            }
+            Err(error) => {
+                eprintln!("veritas-engine: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if let Some(path) = args.corpus.as_deref() {
-        let result = std::fs::read_to_string(path)
-            .map_err(|error| error.to_string())
-            .and_then(|text| {
-                veritas_engine::corpus_report::corpus_report(server.classifier(), &text)
-            });
+        let result = veritas_engine::corpus_report::read_corpus(path).and_then(|text| {
+            veritas_engine::corpus_report::corpus_report(server.classifier(), &text, args.compare)
+        });
         return match result {
             Ok((report, clean)) => {
                 println!(

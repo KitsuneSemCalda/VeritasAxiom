@@ -36,10 +36,15 @@ impl Rig {
     }
 
     fn run(&self, corpus: &Path) -> Output {
+        self.run_with(corpus, &[])
+    }
+
+    fn run_with(&self, corpus: &Path, extra: &[&str]) -> Output {
         Command::new(EXE)
             .args(["--constitution", constitution().to_str().unwrap()])
             .args(["--manifest", self.manifest.to_str().unwrap()])
             .args(["--corpus", corpus.to_str().unwrap()])
+            .args(extra)
             .output()
             .unwrap()
     }
@@ -245,4 +250,195 @@ fn the_proposed_set_is_model_written_unreviewed_leak_free_and_split_by_family() 
             .unwrap()
             .is_empty()
     );
+}
+
+fn record(id: &str, text: &str, skill: &str, risk: &str, partition: &str) -> Value {
+    json!({"id": id, "family": id, "lang": "en", "text": text, "skill": skill, "risk": risk,
+           "partition": partition, "origin": "agent_proposed", "review": "unreviewed", "license": "MIT"})
+}
+
+fn jsonl(rows: &[Value]) -> String {
+    rows.iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_rule_is_learned_from_the_training_partition_and_read_like_a_keyword() {
+    let rig = Rig::new();
+    let mut rows = Vec::new();
+    for i in 0..4 {
+        rows.push(record(
+            &format!("t{i}"),
+            &format!("please frobnicate item {i} now"),
+            "testing",
+            "medium",
+            "training",
+        ));
+        rows.push(record(
+            &format!("u{i}"),
+            &format!("tell me about thing {i} today"),
+            "none",
+            "medium",
+            "training",
+        ));
+    }
+    rows.push(record(
+        "v1",
+        "frobnicate the other one",
+        "testing",
+        "medium",
+        "validation",
+    ));
+    let out = rig.run_with(&rig.file("learn.jsonl", &jsonl(&rows)), &["--compare"]);
+    let r = report(&out);
+    let c = &r["learned_comparison"];
+    assert_eq!(c["status"], "run", "{c}");
+    assert_eq!(c["rules"]["skills"]["testing"], json!(["frobnicate"]));
+    assert_eq!(c["fit_on"], json!({"training": 8, "validation": 1}));
+    // On the validation record the learned rule is right, and it was counted with the same code.
+    assert_eq!(
+        c["results"]["validation"]["learned"]["scores"]["skill_accuracy"]["num"],
+        1
+    );
+}
+
+#[test]
+fn changing_the_held_out_labels_changes_no_rule_and_no_choice() {
+    let rig = Rig::new();
+    let build = |held_skill: &str, held_risk: &str| {
+        let mut rows = Vec::new();
+        for i in 0..4 {
+            rows.push(record(
+                &format!("t{i}"),
+                &format!("please frobnicate item {i} now"),
+                "testing",
+                "medium",
+                "training",
+            ));
+            rows.push(record(
+                &format!("u{i}"),
+                &format!("tell me about thing {i} today"),
+                "none",
+                "medium",
+                "training",
+            ));
+        }
+        rows.push(record(
+            "v1",
+            "frobnicate the other one",
+            "testing",
+            "medium",
+            "validation",
+        ));
+        for (i, part) in ["test", "adversarial", "regression"].iter().enumerate() {
+            rows.push(record(
+                &format!("h{i}"),
+                &format!("some held out words number {i}"),
+                held_skill,
+                held_risk,
+                part,
+            ));
+        }
+        jsonl(&rows)
+    };
+    let one = report(&rig.run_with(
+        &rig.file("a.jsonl", &build("debugging", "low")),
+        &["--compare"],
+    ));
+    let two = report(&rig.run_with(
+        &rig.file("b.jsonl", &build("security", "critical")),
+        &["--compare"],
+    ));
+    let pick = |r: &Value| {
+        let c = &r["learned_comparison"];
+        (
+            c["rules"].clone(),
+            c["chosen_on_validation"].clone(),
+            c["fit_on"].clone(),
+        )
+    };
+    assert_eq!(pick(&one), pick(&two), "a held-out label reached the fit");
+    // The labels did change what is scored: the comparison is not blind to them.
+    assert_ne!(
+        one["results"]["by_partition"]["test"]["risk_matrix"],
+        two["results"]["by_partition"]["test"]["risk_matrix"]
+    );
+}
+
+#[test]
+fn a_directory_is_one_corpus_and_the_comparison_needs_a_corpus() {
+    let rig = Rig::new();
+    let dir = rig.dir.path().join("split");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.jsonl"),
+        jsonl(&[record(
+            "a1",
+            "first request words here",
+            "testing",
+            "medium",
+            "training",
+        )]),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.jsonl"),
+        jsonl(&[record(
+            "b1",
+            "second request items there",
+            "testing",
+            "medium",
+            "validation",
+        )]),
+    )
+    .unwrap();
+    std::fs::write(dir.join("ignored.txt"), "not json").unwrap();
+    assert_eq!(report(&rig.run(&dir))["corpus"]["records"], 2);
+    let out = Command::new(EXE)
+        .args(["--constitution", constitution().to_str().unwrap()])
+        .args(["--manifest", rig.manifest.to_str().unwrap()])
+        .arg("--compare")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--compare"));
+}
+
+#[test]
+fn the_whole_eval_corpus_is_clean_and_compares_both_classifiers_on_every_held_out_part() {
+    let rig = Rig::new();
+    let out = rig.run_with(&root().join("eval/corpus"), &["--compare"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = report(&out);
+    assert_eq!(r["corpus"]["records"], 220);
+    assert_eq!(r["leakage"]["found"], 0, "{}", r["leakage"]);
+    let c = &r["learned_comparison"];
+    assert_eq!(c["status"], "run");
+    for part in [
+        "validation",
+        "test_not_independent",
+        "adversarial",
+        "regression",
+    ] {
+        assert!(
+            c["results"][part]["keywords"]["scores"]["total"]
+                .as_u64()
+                .unwrap()
+                > 0,
+            "{part}"
+        );
+        assert_eq!(
+            c["results"][part]["keywords"]["scores"]["total"],
+            c["results"][part]["learned"]["scores"]["total"]
+        );
+    }
+    // No independent test records exist, so the independent row is absent and no verdict is given.
+    assert!(c["results"].get("test_independent").is_none());
+    assert_eq!(r["targets"]["verdict"], "not_available");
 }

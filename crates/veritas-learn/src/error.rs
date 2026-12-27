@@ -80,6 +80,9 @@ pub enum LearnError {
     /// hypothesis the search checked; a backstop that says the checks have a hole.
     #[error("the final hypothesis violates a hard constraint")]
     ConstraintViolated,
+    /// An example's provenance does not hold together.
+    #[error("provenance: {0}")]
+    Provenance(String),
     /// The JSON is malformed or has a field the format does not define.
     #[error("dataset JSON: {0}")]
     Json(String),

@@ -496,9 +496,61 @@ pub fn validate_dataset(path: &Path) -> Result<Json, String> {
         "background": dataset.background().len(),
         "positives": dataset.positives().len(),
         "negatives": dataset.negatives().len(),
+        "unknowns": dataset.unknowns().len(),
+        "constraints": dataset.constraints().len(),
+        "meta": meta_json(dataset.meta()),
+        "provenance": provenance_json(&dataset),
         "sources": sources.iter().map(|(s, (p, n))| json!({"source": s, "positives": p, "negatives": n})).collect::<Vec<_>>(),
         "next": "nothing was written; --import-dataset keeps it in the state directory, --learn trains on it",
     }))
+}
+
+fn meta_json(meta: &veritas_learn::Meta) -> Json {
+    let mut out = serde_json::Map::new();
+    for (key, value) in [
+        ("name", &meta.name),
+        ("version", &meta.version),
+        ("domain", &meta.domain),
+        ("task", &meta.task),
+        ("license", &meta.license),
+        ("background_version", &meta.background_version),
+    ] {
+        if let Some(v) = value {
+            out.insert(key.to_owned(), json!(v.as_str()));
+        }
+    }
+    Json::Object(out)
+}
+
+/// Examples by origin and review, and how many a person other than the author stands behind. All
+/// of it is the dataset's own claim.
+fn provenance_json(dataset: &Dataset) -> Json {
+    let mut by_origin: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let (mut independent, mut stated, mut disputed) = (0usize, 0usize, 0usize);
+    let all = dataset
+        .positives()
+        .iter()
+        .chain(dataset.negatives())
+        .chain(dataset.unknowns());
+    let mut total = 0usize;
+    for e in all {
+        total += 1;
+        if let Some(p) = e.provenance() {
+            stated += 1;
+            *by_origin.entry(p.origin.name()).or_default() += 1;
+            independent += usize::from(p.independent());
+            disputed += usize::from(p.review == veritas_learn::Review::Disputed);
+        }
+    }
+    json!({
+        "examples": total,
+        "with_provenance": stated,
+        "without_provenance": total - stated,
+        "by_origin": by_origin,
+        "independent": independent,
+        "disputed": disputed,
+        "claim": "provenance is what the author of the dataset wrote; the learner records it and nothing decides on it",
+    })
 }
 
 fn read_dataset(path: &Path) -> Result<Dataset, String> {
@@ -675,6 +727,12 @@ pub fn audit_stored(state: &Path, id: &str, dataset: &Path) -> Result<Json, Stri
             .take(AUDIT_IDS)
             .collect()
     };
+    let derived_unknowns: Vec<String> = data
+        .unknowns()
+        .iter()
+        .filter(|u| model.holds(u.atom().as_str()).unwrap_or(false))
+        .map(|u| u.id().as_str().to_owned())
+        .collect();
     let metrics_now = coverage.metrics();
     let (allowed, _) = crate::candidate::acceptance(&canonical);
     let allowed = usize::try_from(allowed).unwrap_or(usize::MAX);
@@ -692,6 +750,12 @@ pub fn audit_stored(state: &Path, id: &str, dataset: &Path) -> Result<Json, Stri
         "incomplete_coverage": {
             "positives_not_derived": metrics_now.false_negatives,
             "examples": ids(data.positives(), coverage.positives(), false),
+        },
+        "unknowns": {
+            "declared": data.unknowns().len(),
+            "derived": derived_unknowns.len(),
+            "examples": derived_unknowns.iter().take(AUDIT_IDS).collect::<Vec<_>>(),
+            "meaning": "atoms the dataset calls unknown, not negative: a rule deriving one is an open question for the author, and no count above includes it",
         },
         "hard_constraints": {
             "held": data.constraints().len(),

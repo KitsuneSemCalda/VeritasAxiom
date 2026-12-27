@@ -20,8 +20,9 @@ pub use bias::{
 };
 pub use clause::{Clause, MAX_CLAUSE_BYTES};
 pub use dataset::{
-    Dataset, DatasetVersion, Example, MAX_BACKGROUND, MAX_CONSTRAINTS, MAX_EXAMPLES,
-    MAX_JSON_BYTES, VIOLATION,
+    DATASET_FIELDS, Dataset, DatasetVersion, EXAMPLE_FIELDS, Example, MAX_BACKGROUND,
+    MAX_CONSTRAINTS, MAX_EXAMPLES, MAX_JSON_BYTES, META_FIELDS, Meta, Origin, Provenance, Review,
+    VIOLATION,
 };
 pub use error::LearnError;
 pub use eval::{Coverage, MAX_CLAUSES, Metrics, Ratio, evaluate};
@@ -37,6 +38,8 @@ mod constraints_tests;
 mod eval_tests;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod provenance_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "corpus-record.schema.json",
+  "title": "One labeled request (one line of a .jsonl file)",
+  "description": "Checked by veritas-classify's Corpus::parse; an unknown field is refused. Only a record in the test partition that a person reviewed, with a human, observed or independently_verified origin, is independent and counts against the targets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "family",
+    "lang",
+    "text",
+    "skill",
+    "risk",
+    "partition",
+    "origin",
+    "review",
+    "license"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9_.-]{1,64}$"
+    },
+    "family": {
+      "type": "string",
+      "pattern": "^[a-z0-9_.-]{1,64}$",
+      "description": "Cases that must never be split share it: variants, translations, reformulations, a case and its counterexample."
+    },
+    "lang": {
+      "enum": [
+        "en",
+        "pt"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "skill": {
+      "type": "string",
+      "description": "a skill name, or none"
+    },
+    "risk": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "critical"
+      ]
+    },
+    "partition": {
+      "enum": [
+        "training",
+        "validation",
+        "test",
+        "adversarial",
+        "regression"
+      ]
+    },
+    "origin": {
+      "enum": [
+        "synthetic",
+        "agent_proposed",
+        "human_curated",
+        "observed",
+        "independently_verified"
+      ]
+    },
+    "review": {
+      "enum": [
+        "unreviewed",
+        "reviewed",
+        "disputed"
+      ]
+    },
+    "annotator": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "required for human_curated, independently_verified and any reviewed record"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "pair": {
+      "type": "string",
+      "pattern": "^[a-z0-9_.-]{1,64}$",
+      "description": "the id of its counterexample; it must name this record back and share its partition"
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "required when review is disputed"
+    }
+  }
+}

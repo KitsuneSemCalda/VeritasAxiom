@@ -177,6 +177,16 @@ parsing text per candidate is accepted first. A `Program` built from rule values
 parse; add it only if a benchmark of the learner asks for it, and keep the parse-based path as the
 differential reference.
 
+### Provenance, unknowns and meta (2026-12-26)
+
+An example may carry `origin`, `review`, `annotator` and `uncertainty` (the same vocabulary as the
+request corpus; see [`corpus.md`](corpus.md)), a dataset may list `unknowns` (atoms that are neither
+positive nor negative: never counted for or against a rule, and `--learned audit` names those a rule
+derives) and a `meta` block (`name`, `version`, `domain`, `task`, `license`, `background_version`).
+The schema is [`docs/schemas/learn-dataset.schema.json`](../schemas/learn-dataset.schema.json).
+`--learned validate` reports the counts by origin, how many examples a person other than the
+author stands behind, and the unknowns. All of it is the author's claim and nothing decides on it.
+
 ### Hard constraints C (2026-12-26)
 
 A dataset may carry `"constraints": ["violation(X) :- grandparent(X, Y), blocked(Y)."]`: clauses whose

@@ -66,27 +66,34 @@ fn bad(line: usize, message: impl Into<String>) -> String {
     format!("case line {line}: {}", message.into())
 }
 
+/// The fields of one case, as `docs/schemas/decision-case.schema.json` lists them.
+pub const CASE_FIELDS: &[&str] = &[
+    "id",
+    "family",
+    "partition",
+    "origin",
+    "review",
+    "annotator",
+    "license",
+    "domain",
+    "pair",
+    "note",
+    "kind",
+    "change",
+    "text",
+    "actions",
+    "claimed",
+    "observed",
+    "expected",
+    "expected_missing",
+];
+/// The kinds a case may be.
+pub const CASE_KINDS: &[&str] = KINDS;
+/// The outcomes a case may expect, mildest first.
+pub const CASE_OUTCOMES: &[&str] = OUTCOMES;
+
 fn parse_case(line: usize, raw: &str) -> Result<Case, String> {
-    const KNOWN: &[&str] = &[
-        "id",
-        "family",
-        "partition",
-        "origin",
-        "review",
-        "annotator",
-        "license",
-        "domain",
-        "pair",
-        "note",
-        "kind",
-        "change",
-        "text",
-        "actions",
-        "claimed",
-        "observed",
-        "expected",
-        "expected_missing",
-    ];
+    const KNOWN: &[&str] = CASE_FIELDS;
     let Json::Object(f) = serde_json::from_str(raw).map_err(|e| bad(line, e.to_string()))? else {
         return Err(bad(line, "expected a JSON object"));
     };

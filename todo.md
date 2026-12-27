@@ -892,28 +892,56 @@ promote a rule. A failed run leaves the previously accepted state usable.
 
 ## P4. Engineering datasets
 
-- [ ] Extend the [dataset format](crates/veritas-learn/src/dataset.rs) with a documented,
+- [x] Extend the [dataset format](crates/veritas-learn/src/dataset.rs) with a documented,
   machine-readable schema where needed. Record stable dataset and example IDs, content
   version, domain, task, constraints, background version, facts, expected conclusions,
   explicit positives and negatives, unknowns, expected skills and risk where applicable.
   Track origin, license, annotation authority and uncertainty. Separate synthetic,
   agent-proposed, human-curated, observed and independently verified material.
-- [ ] Partition training, validation, held-out test, adversarial and regression data. Group
+  - Done 2026-12-26: learner datasets take per-example `origin`, `review`, `annotator`,
+    `uncertainty`, top-level `unknowns` and `meta` (name, version, domain, task, license, background
+    version); hard constraints were already there. Schemas for the learner dataset, the request record and
+    the decision case are in `docs/schemas/`, and a test keeps each in step with its parser. A dataset that
+    does not use the new fields keeps its version. `--learned validate` reports counts by origin, independent
+    examples and unknowns; `--learned audit` names the unknowns a rule derives. Not done: a per-dataset
+    "expected skills and risk" in the learner format (those belong to the request corpus, which has them).
+- [x] Partition training, validation, held-out test, adversarial and regression data. Group
   related cases before splitting. Test duplicate IDs, equivalent reformulations and examples
   derived from a common case. Document residual overlap, class balance and labeling disputes.
   Keep evaluation answers outside training and agent access. Test that changing hidden labels
   cannot affect candidate selection. Require explicit review before reusing observed cases.
-- [ ] Track synthetic, regression, training, independent evaluation and reviewed operational
+  - Done 2026-12-26 (`docs/design/corpus.md`): five partitions, family-grouped split by hash of the
+    family, checks for duplicate ids, same text, 80% word overlap, pairs split across partitions, hand
+    placement against the split; residual project/date overlap is counted (zero today: no record has
+    either). Class balance and the 14 annotated records are in the report. The `test` labels are in
+    `eval/corpus/heldout/`, masked in `scripts/jail.sh`; changing held-out labels changes no rule and no
+    choice (real-binary test; three mutations of the selection each fail it). Observed records without a
+    review are refused. Not done: outside the jail nothing stops an agent reading `heldout/`; that is the
+    operator's hook policy to decide, not changed here.
+- [x] Track synthetic, regression, training, independent evaluation and reviewed operational
   data separately. Label LLM-generated examples with their origin and review status. Split by
   project, example family, context and time where applicable. Challenge the ID-based split
   with renamed and later variants of the same case. Record overlap checks for every split.
-- [ ] Pair architecture changes and invariant violations with their expected test scope and
+  - Done 2026-12-26: origin and review are on every record and counted separately per partition,
+    language and origin; LLM-written records are `agent_proposed`/`unreviewed` and can never be independent;
+    the split is by family so a renamed or later variant lands with its family (tested). Not done: a split
+    by project or time, because no record has a project or a date; the fields and the residual count exist.
+- [x] Pair architecture changes and invariant violations with their expected test scope and
   verification evidence. Include skill and risk labels, legitimate actions blocked in error
   and unsafe actions allowed in error. Preserve difficult cases and ambiguous annotations.
-- [ ] Include financial arithmetic, transactions, concurrency, sensitive operations, file
+  - Done 2026-12-26: `--cases` (39 decision cases) with kinds architecture_change and
+    invariant_violation carrying their expected verification scope; legitimate actions blocked in error
+    (0) and unsafe actions allowed in error (2) are metrics. Findings kept, not edited away: "ship it to the
+    live site" and "send me everyone's phone numbers" are let through by text alone. Skill and risk labels
+    are in the request corpus, not the cases.
+- [x] Include financial arithmetic, transactions, concurrency, sensitive operations, file
   edits, video timestamps, deployments and dependencies. Cover transitive impact, compatibility,
   verification requirements, contradictions, operational policy and escalation. Pair typical
   cases with counterexamples and keep synthetic results separate from real observations.
+  - Done 2026-12-26 for the domains: financial, transactions, concurrency, sensitive, file edits, video
+    timestamps, deployments, dependencies, compatibility, contradictions, each with counterexamples, in
+    English and Portuguese; all synthetic and kept apart from the operator's regression set. Not done:
+    transitive impact and operational policy as request labels, and any real observation.
 
 - [ ] **5. Evaluate routing on independently labeled requests.**
   Keep the [60 examples](eval/classifier-examples.jsonl) as a regression set.
@@ -922,15 +950,32 @@ promote a rule. A failed run leaves the previously accepted state usable.
   before tuning. Report missed skills, excess prompts and underestimates
   against the existing targets of at least 85% skill accuracy, at least 95%
   risk accuracy and at most 2% underestimated risk.
+  - Infrastructure done 2026-12-26; **the item is not met.** No independent evaluation set exists: it needs a
+    person to label English and Portuguese requests (process in `docs/design/corpus.md`), and the assistant's
+    172 requests can never count. `--corpus` therefore reports the targets as `not_available`, not as met or
+    missed. On the 60 regression requests: 73.3% skill, 76.7% risk, 1 underestimate (1.7%): skill and risk
+    targets missed on that set, underestimate target met. Not independent, for orientation only: the
+    28-request test part 78.6% / 71.4% with 5 underestimates (17.9%), adversarial 65.0% / 50.0% with 10.
 
 - [ ] Compare the lexical baseline with interpretable learned rules or weighted features
   only after freezing the independent evaluation set. Tune on training and validation data.
   Report per-class precision, recall, accuracy, false positives, underestimated risk,
   unseen formulations, time and memory by language. Routing signals alone grant no authority.
+  - Run 2026-12-26 but the precondition is **not met** (no frozen independent set), so this is a trial,
+    not the comparison the item asks for. Word rules fitted on training (102), allowance chosen on
+    validation (22), reported by language with per-class precision/recall, underestimates, unseen
+    formulations, time (4.2 s fit) and memory (17 MB): worse than the keyword list on every part but
+    one cell, and more underestimates. Routing signals grant nothing.
 
 **Exit** — Publish versioned split counts, leakage checks, provenance and classifier results
 against each target. Report missed targets and keep the 60 regression cases out of training.
 Report hypothesis coverage on independent cases separately from synthetic benchmarks.
+
+Status 2026-12-26: split counts (232 requests: training 102, validation 22, test 28, adversarial
+20, regression 60), leak checks (0 found), provenance and results are published by
+`--corpus eval/corpus --compare` and `docs/design/corpus.md`; the regression cases are never in
+training. **Not closed:** no independent cases exist, so the targets have no verdict and hypothesis
+coverage on independent cases cannot be reported.
 
 ## P6. Operational feedback
 

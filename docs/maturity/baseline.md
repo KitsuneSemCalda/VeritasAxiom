@@ -93,6 +93,18 @@ reopened by this pass.
 Not measured: Windows and macOS for the changes made after that run; the `--eval` accuracy against
 an independent labeling; any comparison with and without VeritasAxiom beyond `eval/trial`.
 
+## Routing and decisions on labeled data (2026-12-26, todo P4)
+
+Method and the full tables are in [`docs/design/corpus.md`](../design/corpus.md). **There is no
+independent evaluation set, so there is no verdict against the 85% / 95% / 2% targets.** What was
+measured: the operator's 60 requests (regression) 73.3% skill, 76.7% risk, 1 underestimate; 172
+model-written English and Portuguese requests (not independent) 22 of 28 skills and 20 of 28 risks
+on the test part with 5 underestimates, 13 of 20 and 10 of 20 on the adversarial part with 10
+underestimates; 39 decision cases, 37 as the constitution says, none blocked in error, two
+adversarial requests let through by text alone. Learned word rules (102 training requests) are worse
+than the keyword list on every part but one cell of one request. Peak memory of the largest
+report run was 17 MB.
+
 ## Test quality (mutation testing, `cargo-mutants`)
 
 Counting tests says little: the commit that added `tests/{unit,integration,e2e}.rs` to every

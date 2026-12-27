@@ -559,25 +559,28 @@ pub fn assign(family: &str, validation_per_mille: u64, test_per_mille: u64) -> P
     }
 }
 
+/// The fields of one record, as `docs/schemas/corpus-record.schema.json` lists them.
+pub const RECORD_FIELDS: &[&str] = &[
+    "id",
+    "family",
+    "lang",
+    "text",
+    "skill",
+    "risk",
+    "partition",
+    "origin",
+    "review",
+    "annotator",
+    "license",
+    "domain",
+    "project",
+    "date",
+    "pair",
+    "note",
+];
+
 fn parse_record(line: usize, raw: &str) -> Result<Record, ClassifyError> {
-    const KNOWN: &[&str] = &[
-        "id",
-        "family",
-        "lang",
-        "text",
-        "skill",
-        "risk",
-        "partition",
-        "origin",
-        "review",
-        "annotator",
-        "license",
-        "domain",
-        "project",
-        "date",
-        "pair",
-        "note",
-    ];
+    const KNOWN: &[&str] = RECORD_FIELDS;
     let Json::Object(fields) = serde_json::from_str(raw).map_err(|e| bad(line, e.to_string()))?
     else {
         return Err(bad(line, "expected a JSON object"));

@@ -361,7 +361,12 @@ fn check_dataset(dataset: &Dataset, bias: &Bias) -> Result<(), LearnError> {
     if dataset.background().iter().any(|f| f.pred() == target.pred) {
         return Err(LearnError::TargetDefined(target.pred.clone()));
     }
-    for example in dataset.positives().iter().chain(dataset.negatives()) {
+    for example in dataset
+        .positives()
+        .iter()
+        .chain(dataset.negatives())
+        .chain(dataset.unknowns())
+    {
         let atom = example.atom();
         if atom.pred() != target.pred || atom.atom().args.len() != target.arity {
             return Err(LearnError::ExampleNotTarget(atom.as_str().to_owned()));

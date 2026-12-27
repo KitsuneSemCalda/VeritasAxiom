@@ -100,21 +100,39 @@ fn timed(classifier: &Classifier, records: &[&Record]) -> Result<Json, String> {
     Ok(out)
 }
 
-/// The text of a corpus: one file, or every `.jsonl` file of a directory in name order, so a corpus
-/// can be kept as one file per source.
+/// The text of a corpus: one file, or every `.jsonl` file of a directory and of its
+/// sub-directories in path order, so a corpus can be kept as one file per source and the held-out
+/// part in a directory of its own that an agent's jail can hide.
 ///
 /// # Errors
-/// The path cannot be read.
+/// The path cannot be read, or the directories are nested deeper than three levels.
 pub fn read_corpus(path: &std::path::Path) -> Result<String, String> {
+    fn walk(
+        dir: &std::path::Path,
+        depth: usize,
+        out: &mut Vec<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        if depth > 3 {
+            return Err(format!("{}: directories nested too deep", dir.display()));
+        }
+        for entry in std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .flatten()
+        {
+            let p = entry.path();
+            if p.is_dir() {
+                walk(&p, depth + 1, out)?;
+            } else if p.extension().is_some_and(|x| x == "jsonl") {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
     if !path.is_dir() {
         return std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
     }
-    let mut files: Vec<_> = std::fs::read_dir(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .collect();
+    let mut files = Vec::new();
+    walk(path, 0, &mut files)?;
     files.sort();
     let mut text = String::new();
     for file in files {

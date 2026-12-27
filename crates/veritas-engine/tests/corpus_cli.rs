@@ -193,18 +193,18 @@ fn a_missing_file_is_refused() {
 }
 
 #[test]
-fn the_proposed_set_is_model_written_unreviewed_leak_free_and_split_by_family() {
+fn the_corpus_is_model_written_where_it_says_so_leak_free_and_split_by_family() {
     let rig = Rig::new();
-    let out = rig.run(&root().join("eval/corpus/proposed.jsonl"));
+    let out = rig.run(&root().join("eval/corpus"));
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let r = report(&out);
-    assert_eq!(r["corpus"]["records"], 160);
-    assert_eq!(r["corpus"]["by_origin"], json!({"agent_proposed": 160}));
-    assert_eq!(r["corpus"]["by_review"], json!({"unreviewed": 160}));
+    assert_eq!(r["corpus"]["records"], 232);
+    assert_eq!(r["corpus"]["by_origin"]["agent_proposed"], 172);
+    assert_eq!(r["corpus"]["by_review"]["unreviewed"], 172);
     assert_eq!(r["corpus"]["independent"], 0);
     assert_eq!(r["targets"]["verdict"], "not_available");
     assert_eq!(r["leakage"]["found"], 0, "{}", r["leakage"]);
@@ -235,6 +235,8 @@ fn the_proposed_set_is_model_written_unreviewed_leak_free_and_split_by_family() 
         "video timestamps",
         "deployments",
         "dependencies",
+        "compatibility",
+        "contradictions",
         "general",
         "adversarial",
     ] {
@@ -333,9 +335,11 @@ fn changing_the_held_out_labels_changes_no_rule_and_no_choice() {
             "validation",
         ));
         for (i, part) in ["test", "adversarial", "regression"].iter().enumerate() {
+            // A request the learned rule gets right when the label says testing: so the score of
+            // the held-out records moves with their labels, and a choice made on them would too.
             rows.push(record(
                 &format!("h{i}"),
-                &format!("some held out words number {i}"),
+                &format!("frobnicate number {i}"),
                 held_skill,
                 held_risk,
                 part,
@@ -344,7 +348,7 @@ fn changing_the_held_out_labels_changes_no_rule_and_no_choice() {
         jsonl(&rows)
     };
     let one = report(&rig.run_with(
-        &rig.file("a.jsonl", &build("debugging", "low")),
+        &rig.file("a.jsonl", &build("testing", "medium")),
         &["--compare"],
     ));
     let two = report(&rig.run_with(
@@ -416,7 +420,7 @@ fn the_whole_eval_corpus_is_clean_and_compares_both_classifiers_on_every_held_ou
         String::from_utf8_lossy(&out.stderr)
     );
     let r = report(&out);
-    assert_eq!(r["corpus"]["records"], 220);
+    assert_eq!(r["corpus"]["records"], 232);
     assert_eq!(r["leakage"]["found"], 0, "{}", r["leakage"]);
     let c = &r["learned_comparison"];
     assert_eq!(c["status"], "run");
@@ -441,4 +445,99 @@ fn the_whole_eval_corpus_is_clean_and_compares_both_classifiers_on_every_held_ou
     // No independent test records exist, so the independent row is absent and no verdict is given.
     assert!(c["results"].get("test_independent").is_none());
     assert_eq!(r["targets"]["verdict"], "not_available");
+}
+
+#[test]
+fn the_held_out_labels_are_in_a_directory_of_their_own_that_the_jail_hides() {
+    // No record of the test partition sits outside `heldout/`, and the jail script masks it.
+    for entry in std::fs::read_dir(root().join("eval/corpus"))
+        .unwrap()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().is_some_and(|x| x == "jsonl") {
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let record: Value = serde_json::from_str(line).unwrap();
+                assert_ne!(record["partition"], "test", "{}", path.display());
+            }
+        }
+    }
+    let held = std::fs::read_dir(root().join("eval/corpus/heldout"))
+        .unwrap()
+        .count();
+    assert!(held >= 1);
+    let jail = std::fs::read_to_string(root().join("scripts/jail.sh")).unwrap();
+    assert!(
+        jail.contains("--mask 'eval/corpus/heldout'"),
+        "the jail does not hide the held-out labels"
+    );
+}
+
+#[test]
+fn the_vocabulary_is_chosen_by_what_separates_the_classes_not_by_what_is_common() {
+    let rig = Rig::new();
+    let common: String = (0..20).map(|i| format!("common{i} ")).collect();
+    let mut rows = Vec::new();
+    for i in 0..4 {
+        rows.push(record(
+            &format!("p{i}"),
+            &format!("{common}frob case{i}"),
+            "testing",
+            "medium",
+            "training",
+        ));
+        rows.push(record(
+            &format!("n{i}"),
+            &format!("{common}other case{i}"),
+            "none",
+            "medium",
+            "training",
+        ));
+    }
+    let r = report(&rig.run_with(&rig.file("vocab.jsonl", &jsonl(&rows)), &["--compare"]));
+    assert_eq!(
+        r["learned_comparison"]["rules"]["skills"]["testing"],
+        json!(["frob"]),
+        "{}",
+        r["learned_comparison"]["rules"]
+    );
+}
+
+#[test]
+fn two_skills_that_both_fire_are_no_skill_as_in_the_keyword_classifier() {
+    let rig = Rig::new();
+    let mut rows = Vec::new();
+    for i in 0..4 {
+        rows.push(record(
+            &format!("a{i}"),
+            &format!("alpha word{i} here"),
+            "testing",
+            "medium",
+            "training",
+        ));
+        rows.push(record(
+            &format!("b{i}"),
+            &format!("beta thing{i} there"),
+            "debugging",
+            "medium",
+            "training",
+        ));
+        rows.push(record(
+            &format!("n{i}"),
+            &format!("plain text{i} only"),
+            "none",
+            "medium",
+            "training",
+        ));
+    }
+    rows.push(record(
+        "v1",
+        "alpha beta together",
+        "none",
+        "medium",
+        "validation",
+    ));
+    let r = report(&rig.run_with(&rig.file("tie.jsonl", &jsonl(&rows)), &["--compare"]));
+    let learned = &r["learned_comparison"]["results"]["validation"]["learned"]["scores"];
+    assert_eq!(learned["skill_accuracy"]["num"], 1, "{learned}");
 }

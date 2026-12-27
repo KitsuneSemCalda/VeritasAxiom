@@ -1071,3 +1071,72 @@ fn an_audit_and_an_evaluation_report_a_hard_constraint_the_stored_rule_violates(
     assert_eq!(calm["hard_constraints"]["status"], "respected");
     assert_eq!(calm["metrics"], shown["metrics"]);
 }
+
+#[test]
+fn validation_and_audit_report_provenance_unknowns_and_meta_without_counting_unknowns() {
+    let rig = Rig::new();
+    let id = rig.learn();
+    let mut data = family(
+        &[("p", "q"), ("q", "r"), ("r", "s")],
+        &[("p", "r")],
+        &[("p", "q")],
+    );
+    data["positives"][0]["origin"] = json!("human_curated");
+    data["positives"][0]["review"] = json!("reviewed");
+    data["positives"][0]["annotator"] = json!("ana");
+    data["negatives"][0]["origin"] = json!("agent_proposed");
+    data["negatives"][0]["review"] = json!("unreviewed");
+    // grandparent(q, s) is derived by the stored rule and is declared unknown, not negative.
+    data["unknowns"] = json!([example("u0".into(), "q", "s")]);
+    data["meta"] = json!({"name": "kin", "domain": "kinship", "license": "CC0-1.0"});
+    let file = rig.file("rich.json", &data);
+    let validated = Rig::json(&rig.run(&["--learned", "validate", "--on", file.to_str().unwrap()]));
+    assert_eq!(validated["unknowns"], 1, "{validated}");
+    assert_eq!(validated["meta"]["domain"], "kinship");
+    let p = &validated["provenance"];
+    assert_eq!(
+        (
+            p["examples"].clone(),
+            p["with_provenance"].clone(),
+            p["independent"].clone()
+        ),
+        (json!(3), json!(2), json!(1))
+    );
+    assert_eq!(
+        p["by_origin"],
+        json!({"agent_proposed": 1, "human_curated": 1})
+    );
+
+    let shown = Rig::json(&audit(&rig, &id, &file));
+    assert_eq!(shown["unknowns"]["declared"], 1);
+    assert_eq!(shown["unknowns"]["derived"], 1, "{shown}");
+    assert_eq!(shown["unknowns"]["examples"], json!(["u0"]));
+    // The unknown is in no count: the one negative is not derived, the one positive is.
+    assert_eq!(
+        shown["metrics"],
+        json!({"true_positives": 1, "false_positives": 0, "false_negatives": 0, "true_negatives": 1,
+               "precision": {"num": 1, "den": 1}, "recall": {"num": 1, "den": 1}})
+    );
+}
+
+#[test]
+fn the_learner_and_the_classifier_spell_origins_and_reviews_the_same_way() {
+    let learn: Vec<&str> = veritas_learn::Origin::ALL
+        .iter()
+        .map(|o| o.name())
+        .collect();
+    let classify: Vec<&str> = veritas_classify::Origin::ALL
+        .iter()
+        .map(|o| o.name())
+        .collect();
+    assert_eq!(learn, classify);
+    let learn: Vec<&str> = veritas_learn::Review::ALL
+        .iter()
+        .map(|o| o.name())
+        .collect();
+    let classify: Vec<&str> = veritas_classify::Review::ALL
+        .iter()
+        .map(|o| o.name())
+        .collect();
+    assert_eq!(learn, classify);
+}

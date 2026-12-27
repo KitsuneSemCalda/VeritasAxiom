@@ -476,14 +476,14 @@ fn hostile_log_lines_and_links_are_counted_and_not_shown() {
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str("{\"at\":1,\"crate\":\"<img src=x onerror=alert(1)>\"}\n\u{0}\nnot json\n");
     std::fs::write(&path, text).unwrap();
-    let mut skipped = 3;
+    // A link where a crate's log should be is one more line skipped; only Unix makes one here.
     #[cfg(unix)]
     {
         let private = rig.root.path().join("private.jsonl");
         std::fs::write(&private, SECRET).unwrap();
         std::os::unix::fs::symlink(&private, rig.log.join("veritas-learn.jsonl")).unwrap();
-        skipped += 1;
     }
+    let skipped = if cfg!(unix) { 4 } else { 3 };
     std::fs::write(rig.log.join("other.jsonl"), SECRET).unwrap();
     rig.observe(true, |get| {
         for path in ["timeline", "health", "inventory"] {

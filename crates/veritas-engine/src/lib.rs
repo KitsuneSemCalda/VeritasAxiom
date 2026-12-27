@@ -13,6 +13,7 @@ pub mod capability;
 pub mod cli;
 mod codex_hook;
 mod constitution_copy;
+pub mod corpus_report;
 mod decide;
 pub mod decisions;
 mod derive;

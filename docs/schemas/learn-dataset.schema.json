@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "learn-dataset.schema.json",
+  "title": "A veritas-learn dataset (JSON)",
+  "description": "Checked by Dataset::from_json. Provenance, meta and unknowns are claims by whoever wrote the dataset: the learner records them and nothing decides on them. They are part of the dataset's version only when present.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "background": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "string"
+      }
+    },
+    "positives": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "atom",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "atom": {
+            "type": "string",
+            "description": "one ground atom, at most 512 bytes"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "origin": {
+            "enum": [
+              "synthetic",
+              "agent_proposed",
+              "human_curated",
+              "observed",
+              "independently_verified"
+            ],
+            "description": "giving any of origin, review, annotator, uncertainty requires origin and review"
+          },
+          "review": {
+            "enum": [
+              "unreviewed",
+              "reviewed",
+              "disputed"
+            ]
+          },
+          "annotator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "uncertainty": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "required when review is disputed"
+          }
+        }
+      }
+    },
+    "negatives": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "atom",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "atom": {
+            "type": "string",
+            "description": "one ground atom, at most 512 bytes"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "origin": {
+            "enum": [
+              "synthetic",
+              "agent_proposed",
+              "human_curated",
+              "observed",
+              "independently_verified"
+            ],
+            "description": "giving any of origin, review, annotator, uncertainty requires origin and review"
+          },
+          "review": {
+            "enum": [
+              "unreviewed",
+              "reviewed",
+              "disputed"
+            ]
+          },
+          "annotator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "uncertainty": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "required when review is disputed"
+          }
+        }
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "description": "a rule whose head is violation/1 to violation/4; a hypothesis whose background, rules and constraints derive a violation is never adopted"
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "atom",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "atom": {
+            "type": "string",
+            "description": "one ground atom, at most 512 bytes"
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "origin": {
+            "enum": [
+              "synthetic",
+              "agent_proposed",
+              "human_curated",
+              "observed",
+              "independently_verified"
+            ],
+            "description": "giving any of origin, review, annotator, uncertainty requires origin and review"
+          },
+          "review": {
+            "enum": [
+              "unreviewed",
+              "reviewed",
+              "disputed"
+            ]
+          },
+          "annotator": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "uncertainty": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "required when review is disputed"
+          }
+        }
+      },
+      "description": "atoms that are neither positive nor negative; never counted for or against a rule"
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "license": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "background_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      }
+    }
+  }
+}

@@ -211,8 +211,7 @@ pub(crate) fn revalidate(model: &Model, store: &mut Store) -> Result<Vec<String>
     if allowed.retained.is_empty() {
         return Ok(Vec::new());
     }
-    let base = model
-        .with_task_facts(&facts(&allowed.premises, None))
+    let base = crate::boundary::with_task_facts(model, &facts(&allowed.premises, None))
         .map_err(|e| e.to_string())?;
     let lost: Vec<&(String, String)> = allowed
         .retained
@@ -285,8 +284,7 @@ pub(crate) fn derive(
 ) -> Result<Json, String> {
     let atom = parse_query_atom(query).map_err(|e| e.to_string())?;
     let allowed = admissible(model, store);
-    let base = model
-        .with_task_facts(&facts(&allowed.premises, None))
+    let base = crate::boundary::with_task_facts(model, &facts(&allowed.premises, None))
         .map_err(|e| e.to_string())?;
     let answers = base.query(query).map_err(|e| e.to_string())?;
     let version = store.version.clone();
@@ -326,7 +324,9 @@ pub(crate) fn derive(
                 break;
             }
             // An error here (a budget, say) is not "no other way": the search is incomplete.
-            let Ok(without) = model.with_task_facts(&facts(&allowed.premises, Some(leave))) else {
+            let Ok(without) =
+                crate::boundary::with_task_facts(model, &facts(&allowed.premises, Some(leave)))
+            else {
                 search_cut = true;
                 continue;
             };

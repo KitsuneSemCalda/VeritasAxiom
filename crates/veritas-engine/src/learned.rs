@@ -19,7 +19,7 @@ use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use veritas_infer::{Limits, Model};
 use veritas_learn::{
-    Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, evaluate, learn,
+    Bias, Clause, Dataset, MAX_JSON_BYTES, Metrics, Report, SearchLimits, evaluate,
 };
 
 /// The folder of reports inside the state directory.
@@ -150,9 +150,13 @@ fn read_capped(path: &Path, cap: u64, what: &str) -> Result<String, String> {
 }
 
 fn metrics(m: &Metrics) -> Json {
+    // A ratio is its two integers, never a float, and `null` where 0/0 has no value.
+    let ratio =
+        |r: Option<veritas_learn::Ratio>| r.map(|r| json!({"num": r.num(), "den": r.den()}));
     json!({
         "true_positives": m.true_positives, "false_positives": m.false_positives,
         "false_negatives": m.false_negatives, "true_negatives": m.true_negatives,
+        "precision": ratio(m.precision()), "recall": ratio(m.recall()),
     })
 }
 
@@ -165,7 +169,9 @@ fn stored(report: &Report) -> Json {
         "canonical": report.canonical(),
         "summary": {
             "dataset": report.dataset.as_str(),
+            "background": report.background,
             "bias": report.bias_digest,
+            "complexity": {"clauses": report.complexity().0, "body_literals": report.complexity().1},
             "learner": report.learner,
             "train_examples": [report.train_examples.0, report.train_examples.1],
             "holdout_examples": [report.holdout_examples.0, report.holdout_examples.1],
@@ -175,9 +181,16 @@ fn stored(report: &Report) -> Json {
             })).collect::<Vec<_>>(),
             "train": metrics(&report.train),
             "holdout": metrics(&report.holdout),
+            // Derived from the counts when written; a reader trusts `canonical`, not this.
+            "holdout_warning": report.holdout_reading().warning(),
+            "stages": {
+                "base": report.search.stages.base, "recursive": report.search.stages.recursive,
+                "pruning": report.search.stages.pruning, "rescoring": report.search.stages.rescoring,
+                "whole": report.search.stages.whole,
+            },
             "generated": report.search.generated, "evaluated": report.search.evaluated,
             "skipped": report.search.skipped, "exhausted": report.search.exhausted,
-            // Since report v2. A v1 report on disk has none of these, and says so by lacking them.
+            // Since report v2 (`stages`, v3). A v1 report on disk has none of these, and says so by lacking them.
             "restrictions": report.restrictions,
             "budget": {
                 "max_candidates": report.budget.max_candidates,
@@ -189,7 +202,9 @@ fn stored(report: &Report) -> Json {
                 "over_max_false_positives": report.search.rejected_false_positives,
                 "not_judged_out_of_steps": report.search.skipped_budget,
                 "refused_by_the_evaluator": report.search.skipped_refused,
+                "violating_a_hard_constraint": report.search.rejected_constraints,
             },
+            "constraints": report.constraints,
             "sources": report.sources.iter().map(|(label, positives, negatives)| json!({
                 "source": label, "positives": positives, "negatives": negatives,
             })).collect::<Vec<_>>(),
@@ -207,8 +222,9 @@ pub fn run(model: &Model, dataset: &Path, bias: &Path, state: &Path) -> Result<R
     let data = read_capped(dataset, MAX_JSON_BYTES as u64, "dataset")?;
     let dataset = Dataset::from_json(&data).map_err(|e| e.to_string())?;
     let (bias, limits) = parse_bias(&read_capped(bias, BIAS_BYTES, "bias")?, model, true)?;
-    let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
-    write(state, &report)?;
+    let started = std::time::Instant::now();
+    let report = crate::boundary::learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
+    write(state, &report, started.elapsed())?;
     Ok(report)
 }
 
@@ -231,7 +247,7 @@ pub fn run_inline(model: &Model, dataset: &str, bias: &str) -> Result<Json, Stri
     }
     let dataset = Dataset::from_json(dataset).map_err(|e| e.to_string())?;
     let (bias, limits) = parse_bias(bias, model, false)?;
-    let report = learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
+    let report = crate::boundary::learn(&dataset, &bias, &limits).map_err(|e| e.to_string())?;
     let mut answer = stored(&report);
     answer["persisted"] = Json::Bool(false);
     answer["meaning"] = Json::String(
@@ -241,12 +257,19 @@ pub fn run_inline(model: &Model, dataset: &str, bias: &str) -> Result<Json, Stri
     Ok(answer)
 }
 
-fn write(state: &Path, report: &Report) -> Result<(), String> {
+fn write(state: &Path, report: &Report, took: std::time::Duration) -> Result<(), String> {
     let dir = state.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let id = report.id();
     let target = dir.join(format!("{id}.json"));
-    let text = serde_json::to_string_pretty(&stored(report)).map_err(|e| e.to_string())?;
+    let mut shown = stored(report);
+    // Not part of the canonical text and so not of the id: it is how long this run took on this
+    // machine, and the engine that wrote it. The same report from another run differs only here.
+    shown["runtime"] = json!({
+        "millis": u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+        "engine": env!("CARGO_PKG_VERSION"),
+    });
+    let text = serde_json::to_string_pretty(&shown).map_err(|e| e.to_string())?;
     // The name is the content: a report that is already there is the same report.
     let temporary = dir.join(format!("{id}.json.tmp"));
     std::fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
@@ -303,7 +326,27 @@ fn read_one(dir: &Path, name: &str) -> Json {
 
 /// The canonical text of a stored report that passes its id check, and its clauses, each checked to
 /// be in canonical single-line form and not to define a predicate the constitution uses.
-fn stored_clauses(model: &Model, state: &Path, id: &str) -> Result<(String, Vec<String>), String> {
+pub(crate) fn stored_clauses(
+    model: &Model,
+    state: &Path,
+    id: &str,
+) -> Result<(String, Vec<String>), String> {
+    let (canonical, clauses) = checked_clauses(state, id)?;
+    for text in &clauses {
+        let clause = Clause::parse(text).map_err(|e| format!("a stored clause: {e}"))?;
+        if model.knows(&clause.rule().head.pred) {
+            return Err(format!(
+                "the constitution now uses `{}`; a learned rule for it is refused",
+                clause.rule().head.pred
+            ));
+        }
+    }
+    Ok((canonical, clauses))
+}
+
+/// As [`stored_clauses`] without the collision check: the id check and the canonical form only.
+/// For a rule the operator already adopted, whose head the constitution of course uses.
+pub(crate) fn checked_clauses(state: &Path, id: &str) -> Result<(String, Vec<String>), String> {
     if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("a report id is 64 lowercase hex digits".to_owned());
     }
@@ -322,12 +365,6 @@ fn stored_clauses(model: &Model, state: &Path, id: &str) -> Result<(String, Vec<
         let clause = Clause::parse(text).map_err(|e| format!("a stored clause: {e}"))?;
         if clause.as_str() != text || text.contains(['\n', '\r']) {
             return Err("a stored clause is not in canonical single-line form".to_owned());
-        }
-        if model.knows(&clause.rule().head.pred) {
-            return Err(format!(
-                "the constitution now uses `{}`; a learned rule for it is refused",
-                clause.rule().head.pred
-            ));
         }
         clauses.push(text.to_owned());
     }
@@ -427,6 +464,426 @@ fn patch(file: &str, text: &str) -> String {
     out
 }
 
+/// What `--validate-dataset` says about a dataset file: nothing is written.
+///
+/// # Errors
+/// A file that cannot be read, is over the cap, or that the learner refuses (rule syntax in an atom,
+/// a control character, a duplicate id, a contradiction, an arity clash).
+pub fn validate_dataset(path: &Path) -> Result<Json, String> {
+    let dataset = read_dataset(path)?;
+    let sources: std::collections::BTreeMap<&str, (usize, usize)> = dataset
+        .positives()
+        .iter()
+        .map(|e| (e.source().as_str(), (1, 0)))
+        .chain(
+            dataset
+                .negatives()
+                .iter()
+                .map(|e| (e.source().as_str(), (0, 1))),
+        )
+        .fold(
+            std::collections::BTreeMap::new(),
+            |mut acc, (source, (p, n))| {
+                let entry = acc.entry(source).or_insert((0, 0));
+                entry.0 += p;
+                entry.1 += n;
+                acc
+            },
+        );
+    Ok(json!({
+        "valid": true,
+        "version": dataset.version().as_str(),
+        "background": dataset.background().len(),
+        "positives": dataset.positives().len(),
+        "negatives": dataset.negatives().len(),
+        "unknowns": dataset.unknowns().len(),
+        "constraints": dataset.constraints().len(),
+        "meta": meta_json(dataset.meta()),
+        "provenance": provenance_json(&dataset),
+        "sources": sources.iter().map(|(s, (p, n))| json!({"source": s, "positives": p, "negatives": n})).collect::<Vec<_>>(),
+        "next": "nothing was written; --import-dataset keeps it in the state directory, --learn trains on it",
+    }))
+}
+
+fn meta_json(meta: &veritas_learn::Meta) -> Json {
+    let mut out = serde_json::Map::new();
+    for (key, value) in [
+        ("name", &meta.name),
+        ("version", &meta.version),
+        ("domain", &meta.domain),
+        ("task", &meta.task),
+        ("license", &meta.license),
+        ("background_version", &meta.background_version),
+    ] {
+        if let Some(v) = value {
+            out.insert(key.to_owned(), json!(v.as_str()));
+        }
+    }
+    Json::Object(out)
+}
+
+/// Examples by origin and review, and how many a person other than the author stands behind. All
+/// of it is the dataset's own claim.
+fn provenance_json(dataset: &Dataset) -> Json {
+    let mut by_origin: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let (mut independent, mut stated, mut disputed) = (0usize, 0usize, 0usize);
+    let all = dataset
+        .positives()
+        .iter()
+        .chain(dataset.negatives())
+        .chain(dataset.unknowns());
+    let mut total = 0usize;
+    for e in all {
+        total += 1;
+        if let Some(p) = e.provenance() {
+            stated += 1;
+            *by_origin.entry(p.origin.name()).or_default() += 1;
+            independent += usize::from(p.independent());
+            disputed += usize::from(p.review == veritas_learn::Review::Disputed);
+        }
+    }
+    json!({
+        "examples": total,
+        "with_provenance": stated,
+        "without_provenance": total - stated,
+        "by_origin": by_origin,
+        "independent": independent,
+        "disputed": disputed,
+        "claim": "provenance is what the author of the dataset wrote; the learner records it and nothing decides on it",
+    })
+}
+
+pub(crate) fn read_dataset(path: &Path) -> Result<Dataset, String> {
+    let text = read_capped(path, MAX_JSON_BYTES as u64, "dataset")?;
+    Dataset::from_json(&text).map_err(|e| e.to_string())
+}
+
+/// Keep a validated dataset as `<state>/datasets/<version>.json`, the place `--export-dataset`
+/// writes to. The name is the content's version, so importing the same dataset twice is the same
+/// file. Only the bytes of the operator's own file are copied after the learner accepted them.
+///
+/// # Errors
+/// As [`validate_dataset`], or a file that cannot be written.
+pub fn import_dataset(state: &Path, path: &Path) -> Result<Json, String> {
+    let text = read_capped(path, MAX_JSON_BYTES as u64, "dataset")?;
+    let dataset = Dataset::from_json(&text).map_err(|e| e.to_string())?;
+    let version = dataset.version().as_str().to_owned();
+    let dir = state.join("datasets");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let target = dir.join(format!("{version}.json"));
+    let existed = target.is_file();
+    if !existed {
+        write_atomic(&target, &text)?;
+    }
+    Ok(json!({
+        "version": version,
+        "path": target.display().to_string(),
+        "already_there": existed,
+        "positives": dataset.positives().len(),
+        "negatives": dataset.negatives().len(),
+    }))
+}
+
+/// A stored report as an operator reads it, and as an agent may be shown it: the id check, the
+/// clauses, aggregate metrics and what has been done with it (a proposal written). It carries no
+/// example, id or atom: a report keeps counts, so the held-out answers are not in it.
+///
+/// # Errors
+/// An id that is not 64 hex digits, or a report that is missing or fails its id check.
+pub fn status(state: &Path, id: &str) -> Result<Json, String> {
+    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("a report id is 64 lowercase hex digits".to_owned());
+    }
+    let report = read_one(&state.join(DIR), &format!("{id}.json"));
+    if report["valid"] != true {
+        return Err(format!(
+            "report {id} is not a valid stored report: {}",
+            report["why"].as_str().unwrap_or("not found")
+        ));
+    }
+    let summary = &report["summary"];
+    let proposals = state.join(PROPOSALS);
+    Ok(json!({
+        "report": id,
+        "valid": true,
+        "dataset": summary["dataset"],
+        "clauses": summary["hypothesis"],
+        "train": summary["train"],
+        "holdout": summary["holdout"],
+        "holdout_warning": summary["holdout_warning"],
+        "exhausted": summary["exhausted"],
+        "rejected": summary["rejected"],
+        "proposal_written": proposals.join(format!("{id}.md")).is_file(),
+        "next": "a reading of a stored report; nothing was written, promoted or added to the constitution",
+    }))
+}
+
+/// Most derivations of each kind checked by `audit`; the rest are counted, not checked.
+const AUDIT_PROOFS: usize = 500;
+/// Most example ids listed in an audit, per list.
+const AUDIT_IDS: usize = 20;
+
+/// Greatest common divisor, to put a ratio in lowest terms the way `veritas-calc` does.
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// A ratio from the metrics against the same ratio computed by `veritas-calc`. They are two
+/// implementations of one number, so a disagreement is a defect in one of them.
+fn exact(num: usize, den: usize) -> Json {
+    if den == 0 {
+        return Json::Null;
+    }
+    let by_calc = veritas_calc::call("rational.div", &[num.to_string(), den.to_string()])
+        .ok()
+        .and_then(|got| got.first().cloned());
+    let (n, d) = (num as u64, den as u64);
+    let g = gcd(n, d).max(1);
+    // `veritas-calc` writes a whole number without its denominator.
+    let by_hand = if d / g == 1 {
+        (n / g).to_string()
+    } else {
+        format!("{}/{}", n / g, d / g)
+    };
+    json!({"calc": by_calc, "counts": by_hand, "agree": by_calc.as_deref() == Some(by_hand.as_str())})
+}
+
+/// Look at a stored report's hypothesis on a dataset, example by example, and check what it
+/// derives. Nothing is written.
+///
+/// - Every positive example the hypothesis derives, and every negative it also derives, has its
+///   derivation taken from `veritas-infer` and checked by `veritas-proof`, which shares no code
+///   with the engine (up to `AUDIT_PROOFS` of each kind; the rest are counted as not checked).
+/// - Positives it does not derive are the incomplete coverage; negatives it does derive are the
+///   conflicts between the rule and a label, each listed by id (up to `AUDIT_IDS`). The count of
+///   conflicts is set beside the allowance the search ran under: within it they are permitted
+///   training errors, past it the outcome is one the search did not accept (`prohibited`).
+/// - Precision and recall are computed twice, from the counts and by `veritas-calc`, and the two
+///   must agree.
+///
+/// This is an operator's command: ids of examples appear in the answer, which a report itself
+/// never keeps.
+///
+/// # Errors
+/// As [`evaluate_stored`], without the collision check on heads (a rule already adopted is
+/// audited too), and a dataset the program built from it cannot be solved within the default
+/// budget.
+pub fn audit_stored(state: &Path, id: &str, dataset: &Path) -> Result<Json, String> {
+    let (canonical, texts) = checked_clauses(state, id)?;
+    if texts.is_empty() {
+        return Err("the report learned no clause; there is nothing to audit".to_owned());
+    }
+    let data = read_dataset(dataset)?;
+    let clauses = texts
+        .iter()
+        .map(|t| Clause::parse(t).map_err(|e| format!("a stored clause: {e}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let limits = SearchLimits::default().solve;
+    // Arity and budget problems are refused here, by name, before anything is read as coverage.
+    let coverage = evaluate(&data, &clauses, limits).map_err(|e| e.to_string())?;
+    let mut source = String::new();
+    for fact in data.background() {
+        source.push_str(fact.as_str());
+        source.push_str(".\n");
+    }
+    for text in &texts {
+        source.push_str(text);
+        source.push('\n');
+    }
+    let model = veritas_infer::Program::parse(&source)
+        .and_then(|program| program.solve(limits))
+        .map_err(|e| e.to_string())?;
+
+    let derived = |examples: &[veritas_learn::Example], held: &[bool]| {
+        let (mut checked, mut skipped) = (0usize, 0usize);
+        let mut failures: Vec<Json> = Vec::new();
+        for (example, _) in examples.iter().zip(held).filter(|(_, held)| **held) {
+            if checked >= AUDIT_PROOFS {
+                skipped += 1;
+                continue;
+            }
+            checked += 1;
+            let verdict = match model.explain(example.atom().as_str()) {
+                Ok(Some(graph)) => crate::check_proof(&model, &graph).map(|_| ()),
+                Ok(None) => Err(
+                    "the model has no derivation of what the coverage says it derives".to_owned(),
+                ),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(why) = verdict {
+                failures.push(json!({"example": example.id().as_str(), "why": why}));
+            }
+        }
+        (checked, skipped, failures)
+    };
+    let (pos_checked, pos_skipped, pos_failed) = derived(data.positives(), coverage.positives());
+    let (neg_checked, neg_skipped, neg_failed) = derived(data.negatives(), coverage.negatives());
+    let ids = |examples: &[veritas_learn::Example], held: &[bool], want: bool| -> Vec<String> {
+        examples
+            .iter()
+            .zip(held)
+            .filter(|(_, h)| **h == want)
+            .map(|(e, _)| e.id().as_str().to_owned())
+            .take(AUDIT_IDS)
+            .collect()
+    };
+    let derived_unknowns: Vec<String> = data
+        .unknowns()
+        .iter()
+        .filter(|u| model.holds(u.atom().as_str()).unwrap_or(false))
+        .map(|u| u.id().as_str().to_owned())
+        .collect();
+    let metrics_now = coverage.metrics();
+    let (allowed, _) = crate::candidate::acceptance(&canonical);
+    let allowed = usize::try_from(allowed).unwrap_or(usize::MAX);
+    let conflicts = metrics_now.false_positives;
+    let violations = coverage.violations();
+    let proof_failures = pos_failed.len() + neg_failed.len();
+    Ok(json!({
+        "report": id,
+        "dataset": data.version().as_str(),
+        "metrics": metrics(&metrics_now),
+        "exact": {
+            "precision": exact(metrics_now.true_positives, metrics_now.true_positives + metrics_now.false_positives),
+            "recall": exact(metrics_now.true_positives, metrics_now.true_positives + metrics_now.false_negatives),
+        },
+        "incomplete_coverage": {
+            "positives_not_derived": metrics_now.false_negatives,
+            "examples": ids(data.positives(), coverage.positives(), false),
+        },
+        "unknowns": {
+            "declared": data.unknowns().len(),
+            "derived": derived_unknowns.len(),
+            "examples": derived_unknowns.iter().take(AUDIT_IDS).collect::<Vec<_>>(),
+            "meaning": "atoms the dataset calls unknown, not negative: a rule deriving one is an open question for the author, and no count above includes it",
+        },
+        "hard_constraints": {
+            "held": data.constraints().len(),
+            "violations": violations,
+            "status": if violations == 0 { "respected" } else { "prohibited" },
+        },
+        "conflicts_with_labels": {
+            "negatives_derived": conflicts,
+            "allowed_by_the_search": allowed,
+            "status": if conflicts <= allowed { "permitted_training_errors" } else { "prohibited" },
+            "examples": ids(data.negatives(), coverage.negatives(), true),
+        },
+        "derivations": {
+            "positives_checked": pos_checked, "positives_not_checked": pos_skipped,
+            "negatives_derived_checked": neg_checked, "negatives_derived_not_checked": neg_skipped,
+            "rejected_by_veritas_proof": pos_failed.into_iter().chain(neg_failed).collect::<Vec<_>>(),
+            "all_checked_ok": proof_failures == 0,
+            "independence": "each derivation was checked by veritas-proof, which shares no code with the engine; negated premises were confirmed only against the model that produced them",
+        },
+        "next": "a reading for you; nothing was written, promoted or added to the constitution",
+    }))
+}
+
+/// What `doctor` says about learning: reports and datasets in the state directory, proposals, and
+/// learned files in the constitution. Each line is `(level, text)` with level `ok`, `note` or
+/// `WARN`. Learning is optional, so none of this fails `doctor` or a server: a damaged report or
+/// dataset is named, never trusted, and the required checks go on without it.
+#[must_use]
+pub fn health(state: Option<&Path>, constitution: &Path) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let Some(state) = state else {
+        out.push((
+            "note",
+            "no state directory: no reports, datasets or proposals".to_owned(),
+        ));
+        return out;
+    };
+    let reports = list(state);
+    let invalid: Vec<&str> = reports
+        .iter()
+        .filter(|r| r["valid"] != true)
+        .filter_map(|r| r["file"].as_str())
+        .collect();
+    out.push((
+        if invalid.is_empty() { "ok" } else { "WARN" },
+        format!(
+            "reports: {} valid, {} invalid{}",
+            reports.len() - invalid.len(),
+            invalid.len(),
+            if invalid.is_empty() {
+                String::new()
+            } else {
+                format!(" ({}); they are never read as reports", invalid.join(", "))
+            }
+        ),
+    ));
+    let datasets = state.join("datasets");
+    let mut names: Vec<String> = std::fs::read_dir(&datasets)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".json"))
+        .collect();
+    names.sort();
+    names.truncate(LIST_LIMIT);
+    let bad: Vec<&String> = names
+        .iter()
+        .filter(|name| {
+            let path = datasets.join(name);
+            let version_ok = read_dataset(&path)
+                .map(|d| format!("{}.json", d.version().as_str()) == **name)
+                .unwrap_or(false);
+            !version_ok
+        })
+        .collect();
+    out.push((
+        if bad.is_empty() { "ok" } else { "WARN" },
+        format!(
+            "datasets: {} stored, {} not valid or not under their version{}",
+            names.len(),
+            bad.len(),
+            if bad.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " ({})",
+                    bad.iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        ),
+    ));
+    let proposals = std::fs::read_dir(state.join(PROPOSALS))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".md"))
+        .count();
+    out.push(("note", format!("proposals written: {proposals}")));
+    let adopted = std::fs::read_dir(constitution)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("LEARNED_") && name.ends_with(".md")
+        })
+        .count();
+    out.push((
+        "note",
+        format!(
+            "learned files in the constitution: {adopted} (only the operator adds or removes them)"
+        ),
+    ));
+    let budget = agent_limits();
+    out.push((
+        "note",
+        format!(
+            "the agent's `learn` budget is fixed: {} candidates, {} solves, {} steps each; it reads no file and writes nothing",
+            budget.max_candidates, budget.max_evaluations, budget.solve.max_steps
+        ),
+    ));
+    out
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -449,6 +906,16 @@ pub fn evaluate_stored(
     dataset: &Path,
 ) -> Result<Json, String> {
     let (canonical, texts) = stored_clauses(model, state, id)?;
+    measure(id, &canonical, &texts, dataset)
+}
+
+/// The measurement itself, for clauses already checked by the caller.
+pub(crate) fn measure(
+    id: &str,
+    canonical: &str,
+    texts: &[String],
+    dataset: &Path,
+) -> Result<Json, String> {
     if texts.is_empty() {
         return Err("the report learned no clause; there is nothing to evaluate".to_owned());
     }
@@ -472,6 +939,7 @@ pub fn evaluate_stored(
         "clauses": texts,
         "examples": {"positives": dataset.positives().len(), "negatives": dataset.negatives().len()},
         "metrics": metrics(&coverage.metrics()),
+        "constraints": {"held": dataset.constraints().len(), "violations": coverage.violations()},
         "next": "a measurement for you to read; nothing was written, promoted or added to the constitution",
     }))
 }

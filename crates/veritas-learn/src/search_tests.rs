@@ -612,7 +612,9 @@ fn a_candidate_is_written_in_an_order_that_is_cheap_to_join() {
 
 #[test]
 fn a_clause_is_generated_once_however_its_literals_were_reached() {
-    for (max_body, expected) in [(1, 2), (2, 28)] {
+    // 28 clauses of two literals over one binary predicate, minus the four whose second literal
+    // adds nothing (`p(V0, V1), p(V0, V2)` and its three mirror images).
+    for (max_body, expected) in [(1, 2), (2, 24)] {
         let mut bias = Bias::new(("t", 2), &[("p", 2)]);
         bias.max_body = max_body;
         let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
@@ -1367,10 +1369,12 @@ fn the_new_lines_come_after_every_v1_line_and_leave_them_where_they_were() {
         .collect();
     let first = |kind: &str| kinds.iter().position(|k| *k == kind).unwrap();
     let last = |kind: &str| kinds.iter().rposition(|k| *k == kind).unwrap();
-    assert_eq!(kinds[0], "veritas-learn report v2");
+    assert_eq!(kinds[0], "veritas-learn report v4");
     assert!(last("clause") < first("train") && first("train") < first("holdout"));
     assert!(first("holdout") < first("search") && first("search") < first("budget"));
-    assert!(first("budget") < first("rejected") && first("rejected") < first("restriction"));
+    assert!(first("budget") < first("rejected") && first("rejected") < first("background"));
+    assert!(first("background") < first("stages"));
+    assert!(first("stages") < first("restriction"));
     assert!(last("restriction") < first("source"));
     // What `--promote-learned` reads keeps its shape: five fields on a `clause` and a `search` line,
     // the last of `search` being `exhausted`.
@@ -1421,7 +1425,9 @@ fn the_two_kinds_of_skip_are_kept_apart_and_only_running_out_of_steps_ends_exhau
         skipped_refused: 0,
         rejected_support: 0,
         rejected_false_positives: 0,
+        rejected_constraints: 0,
         exhausted: false,
+        stages: crate::Stages::default(),
     };
     s.skip_refused();
     assert_eq!(
@@ -1433,4 +1439,381 @@ fn the_two_kinds_of_skip_are_kept_apart_and_only_running_out_of_steps_ends_exhau
         (s.skipped, s.skipped_budget, s.skipped_refused, s.exhausted),
         (2, 1, 1, true)
     );
+}
+
+// ---- P4: clauses that mean the same as a shorter one -----------------------------------------------
+
+#[test]
+fn a_literal_that_adds_nothing_does_not_make_a_new_candidate() {
+    let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+    bias.max_body = 2;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    for redundant in [
+        "t(V0, V1) :- p(V0, V1), p(V0, V2).",
+        "t(V0, V1) :- p(V0, V1), p(V2, V1).",
+        "t(V0, V1) :- p(V1, V0), p(V1, V2).",
+        "t(V0, V1) :- p(V1, V0), p(V2, V0).",
+    ] {
+        assert!(
+            !all.contains(&redundant.to_owned()),
+            "{redundant} was generated"
+        );
+    }
+    // The clause each one means is still there, and a join that is not redundant is too.
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V1).".to_owned()));
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V2), p(V2, V1).".to_owned()));
+    // A literal that repeats a variable the other does not is not redundant: `p(V0, V0)` is stricter.
+    assert!(all.contains(&"t(V0, V1) :- p(V0, V0), p(V0, V1).".to_owned()));
+}
+
+/// An independent check of redundancy, written over the clause text and not over the generator's
+/// own literal lists: every body literal of `text` is tried as the one to leave out.
+fn has_removable_literal(text: &str) -> bool {
+    type Lit = (String, Vec<String>);
+    fn lit(s: &str) -> Lit {
+        let (pred, rest) = s.split_once('(').unwrap();
+        (
+            pred.trim().to_owned(),
+            rest.trim_end_matches(')')
+                .split(',')
+                .map(|a| a.trim().to_owned())
+                .collect(),
+        )
+    }
+    fn go(i: usize, from: &[Lit], into: &[Lit], map: &mut Vec<(String, String)>) -> bool {
+        let Some((pred, args)) = from.get(i) else {
+            return true;
+        };
+        for (p2, a2) in into {
+            if p2 != pred || a2.len() != args.len() {
+                continue;
+            }
+            let mark = map.len();
+            let mut ok = true;
+            for (a, b) in args.iter().zip(a2) {
+                match map.iter().find(|(x, _)| x == a) {
+                    Some((_, to)) if to != b => {
+                        ok = false;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => map.push((a.clone(), b.clone())),
+                }
+            }
+            if ok && go(i + 1, from, into, map) {
+                return true;
+            }
+            map.truncate(mark);
+        }
+        false
+    }
+    let (head, body) = text.trim_end_matches('.').split_once(" :- ").unwrap();
+    let head = lit(head);
+    let literals: Vec<Lit> = body
+        .split("), ")
+        .map(|l| lit(&format!("{})", l.trim_end_matches(')'))))
+        .collect();
+    (0..literals.len()).any(|k| {
+        let rest: Vec<Lit> = literals
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != k)
+            .map(|(_, l)| l.clone())
+            .collect();
+        // Keep the head's variables; the rest is a valid body only if it still binds them.
+        let binds = head
+            .1
+            .iter()
+            .all(|v| rest.iter().any(|(_, a)| a.contains(v)));
+        let mut map: Vec<(String, String)> =
+            head.1.iter().map(|v| (v.clone(), v.clone())).collect();
+        !rest.is_empty() && binds && go(0, &literals, &rest, &mut map)
+    })
+}
+
+#[test]
+fn no_generated_candidate_has_a_literal_that_could_be_left_out_and_the_counts_match_the_oracle() {
+    // Counts measured before the filter by an independent script (1566 and 111 candidates), less the
+    // ones it found equivalent to a shorter candidate (344 and 56).
+    for (bias, expected) in [
+        (Bias::new(("t", 2), &[("p", 2), ("q", 2)]), 1566 - 344),
+        (Bias::new(("t", 1), &[("p", 2), ("u", 1)]), 111 - 56),
+    ] {
+        let (all, cut) = generate(&bias.checked().unwrap(), 1_000_000);
+        assert!(!cut);
+        assert_eq!(all.len(), expected);
+        for text in &all {
+            assert!(
+                !has_removable_literal(text),
+                "{text} has a literal that adds nothing"
+            );
+        }
+    }
+}
+
+#[test]
+fn leaving_out_the_redundant_clauses_changes_no_hypothesis_only_the_work() {
+    // The learner picks the shorter of two clauses that cover the same, so a redundant one could
+    // never have been chosen. The search still finds the same rules, in fewer solves.
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let rules: Vec<&str> = report
+        .hypothesis
+        .iter()
+        .map(|l| l.clause.as_str())
+        .collect();
+    assert_eq!(
+        rules,
+        ["grandparent(V0, V1) :- parent(V0, V2), parent(V2, V1)."]
+    );
+    let (all, _) = generate(&grandparent_bias().checked().unwrap(), 20_000);
+    assert_eq!(report.search.generated, all.len());
+    assert!(all.iter().all(|t| !has_removable_literal(t)));
+}
+
+#[test]
+fn recursive_and_negated_candidates_have_no_literal_that_adds_nothing_either() {
+    let mut bias = Bias::new(("t", 2), &[("p", 2), ("u", 1)]);
+    bias.max_body = 3;
+    bias.negation = true;
+    bias.recursion = true;
+    let bias = bias.checked().unwrap();
+    let (plain, _) = generate(&bias, 1_000_000);
+    let (recursive, _) = crate::search::generate_in(&bias, 1_000_000, true);
+    assert!(!plain.is_empty() && !recursive.is_empty());
+    for text in plain.iter().chain(&recursive) {
+        assert!(
+            !has_removable_literal(text),
+            "{text} has a literal that adds nothing"
+        );
+    }
+    // A negated literal that restates what the positive part already requires is not free to drop,
+    // and one that filters something is kept.
+    assert!(plain.iter().any(|t| t.contains("not ")));
+}
+
+#[test]
+fn a_clause_that_needs_two_literals_left_out_at_once_is_still_redundant() {
+    // `p(V0, V2), not u(V2)` is `p(V0, V1), not u(V1)` again. Leaving out `p(V0, V2)` alone would leave
+    // `not u(V2)` with nothing to bind it, so the clause is only redundant as a pair.
+    let mut bias = Bias::new(("t", 1), &[("p", 2), ("u", 1)]);
+    bias.max_body = 4;
+    bias.negation = true;
+    let (all, cut) = generate(&bias.checked().unwrap(), 1_000_000);
+    assert!(!cut);
+    assert!(all.contains(&"t(V0) :- p(V0, V1), not u(V1).".to_owned()));
+    for text in &all {
+        assert!(
+            !has_removable_literal(text),
+            "{text} has a literal that adds nothing"
+        );
+    }
+    assert!(
+        !all.iter().any(|t| t.matches("not u(").count() == 2
+            && t.matches("p(V0, V").count() == 2
+            && t.matches(", ").count() == 4),
+        "the doubled clause was generated"
+    );
+}
+
+#[test]
+fn a_negated_literal_is_never_redundant_because_of_a_positive_one() {
+    // `p(V0, V1), not p(V0, V1)` is a clause nothing satisfies; it is not `p(V0, V1)`.
+    let mut bias = Bias::new(("t", 2), &[("p", 2)]);
+    bias.max_body = 2;
+    bias.negation = true;
+    let (all, _) = generate(&bias.checked().unwrap(), 1_000_000);
+    assert!(
+        all.contains(&"t(V0, V1) :- p(V0, V1), not p(V0, V1).".to_owned()),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn the_holdout_reading_follows_the_class_sizes_at_their_edges() {
+    use crate::{HOLDOUT_MIN_PER_CLASS as MIN, HoldoutReading};
+    let base = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    // No holdout was asked for: zeros that are not a measurement.
+    assert_eq!(base.holdout_examples, (0, 0));
+    assert_eq!(base.holdout_reading(), HoldoutReading::Empty);
+    assert!(base.holdout_reading().warning().is_some());
+
+    let with = |p: usize, n: usize| {
+        let mut r = base.clone();
+        r.holdout_examples = (p, n);
+        r.holdout_reading()
+    };
+    assert_eq!(with(MIN, MIN), HoldoutReading::Sized);
+    assert_eq!(with(MIN - 1, MIN), HoldoutReading::Thin);
+    assert_eq!(with(MIN, MIN - 1), HoldoutReading::Thin);
+    assert_eq!(with(0, 500), HoldoutReading::Thin);
+    assert_eq!(with(500, 0), HoldoutReading::Thin);
+    assert_eq!(with(1, 0), HoldoutReading::Thin);
+    assert_eq!(HoldoutReading::Sized.warning(), None);
+    assert!(HoldoutReading::Thin.warning().is_some());
+}
+
+#[test]
+fn a_small_dataset_with_a_holdout_is_read_as_thin_not_as_a_verdict() {
+    // Twelve labeled examples, one in three held out: the holdout cannot reach ten per class.
+    let mut bias = Bias::new(("grandparent", 2), &[("parent", 2)]);
+    bias.holdout_one_in = 3;
+    let report = learn(&family_dataset(&[]), &bias, &SearchLimits::default()).unwrap();
+    assert_ne!(report.holdout_reading(), crate::HoldoutReading::Sized);
+}
+
+// ---- P3: every solve, by stage, against a counter the search does not write -------------------
+
+fn calls() -> usize {
+    crate::eval::CALLS.with(std::cell::Cell::get)
+}
+
+/// One search with `cap` evaluations, and the number of solves the evaluator was really asked for.
+fn counted(cap: usize, dataset: &Dataset, bias: &Bias) -> Option<(crate::Report, usize)> {
+    let limits = SearchLimits {
+        max_evaluations: cap,
+        ..SearchLimits::default()
+    };
+    let before = calls();
+    let report = learn(dataset, bias, &limits).ok()?;
+    Some((report, calls() - before))
+}
+
+#[test]
+fn the_reported_solves_by_stage_equal_the_calls_the_evaluator_received() {
+    let data = chain_ancestors(8);
+    let bias = ancestor_bias();
+    let (mut base_stop, mut recursive_stop, mut pruning_stop, mut complete) = (0, 0, 0, 0);
+    // The whole search needs 122 solves of the capped kinds; the sweep goes past that.
+    for cap in 0..130 {
+        let Some((report, asked)) = counted(cap, &data, &bias) else {
+            continue;
+        };
+        let (s, g) = (report.search, report.search.stages);
+        // The independent counter and the report agree, whichever stage the budget ended in.
+        assert_eq!(g.total(), asked, "cap {cap}: {g:?}");
+        // `evaluated` is what the cap bounds, plus the rescoring that is counted and not cut.
+        assert_eq!(
+            s.evaluated,
+            g.base + g.recursive + g.pruning + g.rescoring,
+            "cap {cap}"
+        );
+        assert!(g.whole <= 4, "cap {cap}: {g:?}");
+        assert!(g.base + g.recursive + g.pruning <= cap, "cap {cap}: {g:?}");
+        // Where the budget ended the search: the stages after it did not start.
+        if s.exhausted && g.recursive == 0 {
+            base_stop += 1;
+            assert_eq!((g.pruning, g.rescoring), (0, 0), "cap {cap}");
+        } else if s.exhausted && g.pruning == 0 {
+            recursive_stop += 1;
+        } else if s.exhausted {
+            pruning_stop += 1;
+        } else {
+            complete += 1;
+        }
+    }
+    assert!(
+        base_stop > 0 && recursive_stop > 0 && pruning_stop > 0 && complete > 0,
+        "the sweep did not end in every stage: {base_stop} {recursive_stop} {pruning_stop} {complete}"
+    );
+}
+
+#[test]
+fn the_solves_of_a_search_without_recursion_are_all_base_and_the_final_measurements() {
+    let before = calls();
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let g = report.search.stages;
+    assert_eq!(g.total(), calls() - before);
+    assert_eq!((g.recursive, g.pruning, g.rescoring), (0, 0, 0));
+    assert_eq!(g.whole, 2, "the train and the held-out measurement");
+    assert_eq!(g.base, report.search.evaluated);
+}
+
+#[test]
+fn a_stage_count_survives_into_the_canonical_text_and_changes_the_id() {
+    let data = chain_ancestors(8);
+    let bias = ancestor_bias();
+    let (low, _) = counted(30, &data, &bias).unwrap();
+    let (high, _) = counted(60, &data, &bias).unwrap();
+    let line = |r: &crate::Report| lines_starting(&r.canonical(), "stages\t")[0].to_owned();
+    let g = low.search.stages;
+    assert_eq!(
+        line(&low),
+        format!(
+            "stages\t{}\t{}\t{}\t{}\t{}",
+            g.base, g.recursive, g.pruning, g.rescoring, g.whole
+        )
+    );
+    assert_ne!(line(&low), line(&high));
+    assert_ne!(low.id(), high.id());
+}
+
+#[test]
+fn the_background_hash_follows_the_background_alone() {
+    let run =
+        |dataset: &Dataset| learn(dataset, &grandparent_bias(), &SearchLimits::default()).unwrap();
+    let base = run(&family_dataset(&[]));
+    // Another example, the same background: the dataset version moves, the background hash does not.
+    let plain = family_dataset(&[]);
+    let mut negatives = plain.negatives().to_vec();
+    negatives.push(example("extra", "grandparent(b, a)"));
+    let more = Dataset::new(
+        plain.background().to_vec(),
+        plain.positives().to_vec(),
+        negatives,
+    )
+    .unwrap();
+    let other = run(&more);
+    assert_ne!(other.dataset, base.dataset);
+    assert_eq!(other.background, base.background);
+    // Another background fact: the hash moves, and it is in the text the id hashes.
+    let plain = family_dataset(&[]);
+    let mut background = plain.background().to_vec();
+    background.push(fact("parent(z, y)"));
+    let changed = Dataset::new(
+        background,
+        plain.positives().to_vec(),
+        plain.negatives().to_vec(),
+    )
+    .unwrap();
+    let after = run(&changed);
+    assert_ne!(after.background, base.background);
+    assert_eq!(base.background.len(), 64);
+    assert!(
+        base.canonical()
+            .contains(&format!("background\t{}", base.background))
+    );
+    assert_ne!(base.id(), after.id());
+}
+
+#[test]
+fn complexity_counts_clauses_and_body_literals() {
+    let report = learn(
+        &family_dataset(&[]),
+        &grandparent_bias(),
+        &SearchLimits::default(),
+    )
+    .unwrap();
+    let (clauses, literals) = report.complexity();
+    assert_eq!(clauses, report.hypothesis.len());
+    let by_hand: usize = report
+        .hypothesis
+        .iter()
+        .map(|l| l.clause.as_str().matches("), ").count() + 1)
+        .sum();
+    assert_eq!(literals, by_hand);
 }

@@ -134,6 +134,18 @@ fn a_learn_run_writes_a_report_and_leaves_the_constitution_alone() {
             .unwrap()
             .starts_with("grandparent(")
     );
+    // A dataset this small cannot give a holdout worth reading, and the output says so, both
+    // when printed and in the stored summary.
+    let warning = printed["holdout_warning"].as_str().expect("a warning");
+    assert!(warning.contains("held-out"), "{warning}");
+    let stored: Value = serde_json::from_slice(
+        &std::fs::read(rig.state().join("learned").join(format!("{id}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        stored["summary"]["holdout_warning"],
+        printed["holdout_warning"]
+    );
     let after = (
         snapshot(&constitution()),
         std::fs::read(&rig.manifest).unwrap(),
@@ -302,6 +314,9 @@ fn decisions_are_listed_labeled_exported_and_learned_from_with_the_real_binary()
         per_action: vec![],
         owed: vec![],
         consulted: vec![],
+        cid: None,
+        rid: None,
+        unlisted: vec![],
     };
     let (mut yes, mut no) = (vec![], vec![]);
     for i in 0..4 {

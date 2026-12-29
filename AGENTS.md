@@ -192,7 +192,7 @@ crate in the design is written. Not ported from ai-memory because they depend on
 `git.rs`, `markdown.rs`, `okf_index.rs`, `ids.rs`, `trust.rs`. Its `fts_query.rs` and `WriterHandle`
 actor were replaced by the library's own word quoting and a `Mutex`.
 `.gitleaks.toml` and `.gitleaksignore` cover the history inherited from the fork and are run by a secret-scan workflow. `.github/` and `deny.toml`
-were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny, a secret scan and a short fuzz run per target) was green on all three platforms for the merge of pull request 2 (run 50428639915) and for the merge of pull request 4, release 0.1.2 (run 50630299937). Capability discovery (`--scan`, `--inspect`, `--capabilities`, `--refresh`, `--explain`, `--promotions`; profiles run only in a bubblewrap sandbox and are recorded as `prof:` and `cap:` entities; nothing that decides reads them) is described in [`docs/design/capability-discovery.md`](docs/design/capability-discovery.md) and measured in [`docs/maturity/capability-comparison.md`](docs/maturity/capability-comparison.md). The Observatory (`--observatory`, a read-only page on loopback with a token in its address) and the record of decisions it shows are described in [`docs/design/observatory.md`](docs/design/observatory.md); its page may only insert stored text with `textContent`, and a test fails if `innerHTML`, `eval` or an inline script appears. `veritas-engine` is the one MCP server (it also serves `constitution_get` and, with `--library`, the library tools); `veritas-knowledge` remains as the standalone subset. `scripts/jail.sh` runs an agent in ai-jail with `constitution/` read-only (a second layer under the hook, described in [`docs/design/ai-jail.md`](docs/design/ai-jail.md); a committed `.ai-jail` would be deleted by ai-jail on first use). Measured state, commands and open findings are in [`docs/maturity/baseline.md`](docs/maturity/baseline.md).
+were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-deny, a secret scan and a short fuzz run per target) was green on all three platforms for the merge of pull request 2 (run 50428639915) and for the merge of pull request 4, release 0.1.2 (run 50630299937). Since 2026-12-27 CI runs on Linux and Windows only (the owner removed macOS): macOS builds are untested. Capability discovery (`--scan`, `--inspect`, `--capabilities`, `--refresh`, `--explain`, `--promotions`; profiles run only in a bubblewrap sandbox and are recorded as `prof:` and `cap:` entities; nothing that decides reads them) is described in [`docs/design/capability-discovery.md`](docs/design/capability-discovery.md) and measured in [`docs/maturity/capability-comparison.md`](docs/maturity/capability-comparison.md). The Observatory (`--observatory`, a read-only page on loopback with a token in its address), the record of decisions and their explanations, and the activity log (one closed-vocabulary file per crate, written by the servers; `--log <dir>`, `--no-log`) are described in [`docs/design/observatory.md`](docs/design/observatory.md); its page may only insert stored text with `textContent`, and a test fails if `innerHTML`, `eval` or an inline script appears. `veritas-engine` is the one MCP server (it also serves `constitution_get` and, with `--library`, the library tools); `veritas-knowledge` remains as the standalone subset. `scripts/jail.sh` runs an agent in ai-jail with `constitution/` read-only (a second layer under the hook, described in [`docs/design/ai-jail.md`](docs/design/ai-jail.md); a committed `.ai-jail` would be deleted by ai-jail on first use). Measured state, commands and open findings are in [`docs/maturity/baseline.md`](docs/maturity/baseline.md), and what the backlog's audits came to in [`docs/maturity/closing-audit.md`](docs/maturity/closing-audit.md).
 
 ## Testing layers
 
@@ -219,6 +219,11 @@ were rewritten; CI (fmt, clippy, test on Linux, macOS and Windows, plus cargo-de
   git work trees: what a hook records, `decide` reads (same session, same directory, same tree);
   edits outside the hooks, partial runs, other projects and sessions, a missing session id and a
   forged write to the state directory are each a test.
+- `crates/veritas-engine/tests/activity.rs` covers the activity log and the way from a log line to a
+  decision; `tests/adapters.rs` holds the hook, `--explain` and `decide` to one answer and a
+  constitution change to one version; `tests/proposals.rs` loads the blocks of `docs/proposals/` on a
+  copy, so a proposal is tested as written. `scripts/observatory-browser.mjs` drives the Observatory in
+  headless Chromium (by hand, after `cargo build -p veritas-engine`).
 - `fuzz/` holds `cargo-fuzz` targets (nightly, Linux or macOS, outside the workspace):
   `cargo +nightly fuzz run <target>` from the repository root. `.github/workflows/fuzz.yml` runs each
   target for a short time on pull requests. Seed inputs are in `fuzz/corpus/`.
@@ -249,6 +254,10 @@ the out-of-memory kill has closed the whole terminal. The script caps memory wit
 
 ## Rules
 
+- Everything global (per user, outside a repository) goes under `~/.local/share/veritas-axiom/`
+  (`$XDG_DATA_HOME/veritas-axiom` when set), except caches and logs. The state directory
+  (`~/.local/state/veritas`) and the default manifest path (`~/.config/veritas`) predate this rule
+  and have not moved.
 - Small, scoped changes. No speculative abstractions or public surface without a caller.
 - Prefer explicit fallbacks over `unwrap`/`expect` in runtime paths; panics are fine in tests.
 - Engine crates (`infer`, `proof`, `calc`, `classify`) are libraries with no IO. `proof` must not depend on `infer`: its value is that a bug in the engine cannot also hide in the checker. Only the two server

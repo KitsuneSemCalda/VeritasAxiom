@@ -6,7 +6,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
-args=(--no-save-config --map constitution --mask '*.pem' --mask '.env' --mask '.env.*')
+# The held-out evaluation labels are hidden from the agent: a classifier tuned by someone who has
+# read them reports a number that means nothing (docs/design/corpus.md).
+args=(--no-save-config --map constitution --mask '*.pem' --mask '.env' --mask '.env.*' --mask 'eval/corpus/heldout')
 # The operator's manifest lives outside the tree. The engine and the hook read it, so it is
 # mounted read-only (denying it would make the engine refuse to start inside the jail).
 manifest_dir="${VERITAS_MANIFEST:+$(dirname "$VERITAS_MANIFEST")}"

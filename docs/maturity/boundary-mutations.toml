@@ -429,7 +429,7 @@ what = "a second server on the same ledger directory is not refused"
 file = "crates/veritas-engine/src/store.rs"
 old = "        lock.try_lock()\n            .map_err(|_| StoreError::InUse(dir.to_owned()))?;"
 new = "        let _ = lock.try_lock();"
-test = ["test", "-p", "veritas-engine", "--lib", "store::tests::"]
+test = ["test", "-p", "veritas-engine", "--test", "knowledge_e2e"]
 
 [[mutation]]
 id = "LR-10.1"
@@ -494,3 +494,286 @@ file = "crates/veritas-engine/src/learned.rs"
 old = "    let (canonical, texts) = stored_clauses(model, state, id)?;\n    if texts.is_empty() {"
 new = "    let (canonical, texts) = stored_clauses(model, state, id)?;\n    let _ = std::fs::write(state.join(\"evaluated\"), \"\");\n    if texts.is_empty() {"
 test = ["test", "-p", "veritas-engine", "--lib", "learned::tests::"]
+
+[[mutation]]
+id = "LQ-1.2"
+boundary = "LQ-1"
+what = "the proposal's declared label becomes the author"
+file = "crates/veritas-library/src/lib.rs"
+old = "            author: Some(self.author.clone()),\n            declared_by: proposal.declared_by,"
+new = "            author: Some(proposal.declared_by.clone().unwrap_or_else(|| self.author.clone())),\n            declared_by: proposal.declared_by,"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-2.3"
+boundary = "LQ-2"
+what = "a directory component that is a link is followed by a confined write"
+file = "crates/veritas-docs/src/confinement.rs"
+old = "fn require_directory(path: &Path, metadata: &std::fs::Metadata) -> DocsResult<()> {\n    if is_link_like(metadata) {"
+new = "fn require_directory(path: &Path, metadata: &std::fs::Metadata) -> DocsResult<()> {\n    if true {\n        return Ok(());\n    }\n    if is_link_like(metadata) {"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-3.2"
+boundary = "LQ-3"
+what = "a title or label may contain control characters and line separators"
+file = "crates/veritas-library/src/entry.rs"
+old = "    let bad = |c: char| c.is_control() || matches!(c, '\\u{2028}' | '\\u{2029}');"
+new = "    let bad = |_c: char| false;"
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "LQ-2.4"
+boundary = "LQ-2"
+what = "a name may start with a dot or a dash (hidden file, option-like name)"
+file = "crates/veritas-library/src/entry.rs"
+old = "        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())\n"
+new = ""
+test = ["test", "-p", "veritas-library"]
+
+[[mutation]]
+id = "EV-2.4"
+boundary = "EV-2"
+what = "a server with no session id from the harness reads the evidence of a made-up session instead of saying nothing is shared"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "    let Some(session) = session else {\n        return unbound(\n            \"the harness gave this server no session id"
+new = "    let Some(session) = session.or(Some(\"anonymous\")) else {\n        return unbound(\n            \"the harness gave this server no session id"
+test = ["test", "-p", "veritas-engine", "--test", "shared_evidence"]
+
+[[mutation]]
+id = "EV-2.5"
+boundary = "EV-2"
+what = "a second, different session named in a call replaces the first instead of being a conflict"
+file = "crates/veritas-engine/src/evidence.rs"
+old = "            Self::Session(_) | Self::Conflict => Self::Conflict,"
+new = "            Self::Session(_) => Self::Session(said),\n            Self::Conflict => Self::Conflict,"
+test = ["test", "-p", "veritas-engine"]
+
+[[mutation]]
+id = "EV-4.2"
+boundary = "EV-4"
+what = "an observation supports a claim that states something broader than what was observed"
+file = "crates/veritas-engine/src/knowledge.rs"
+old = "        let proposition = format!(\"observed(\\\"{check}\\\")\");\n        if store.graph.statement_of(claim) != Some(proposition.as_str()) {"
+new = "        let proposition = format!(\"observed(\\\"{check}\\\")\");\n        if false {"
+test = ["test", "-p", "veritas-engine", "--test", "shared_evidence"]
+
+[[mutation]]
+id = "PC-1.2"
+boundary = "PC-1"
+what = "a line whose hash does not match its content is accepted"
+file = "crates/veritas-engine/src/store.rs"
+old = "                    || s.hash != seal_hash(s.seq, &s.prev, &s.line)?\n"
+new = ""
+test = ["test", "-p", "veritas-engine"]
+
+[[mutation]]
+id = "PC-1.3"
+boundary = "PC-1"
+what = "a line that does not chain to the previous one is accepted"
+file = "crates/veritas-engine/src/store.rs"
+old = "                    || s.prev != self.tip\n"
+new = ""
+test = ["test", "-p", "veritas-engine"]
+
+[[mutation]]
+id = "LR-11.1"
+boundary = "LR-11"
+what = "approve does not require a valid candidate (stale, contradicted or refuted)"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''            require_valid(model, &store, &candidate)?;'''
+new = '''            let _ = require_valid;'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.2"
+boundary = "LR-11"
+what = "approve does not require a written proposal"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''            let digest = proposal_digest(ctx.state, id)
+                .ok_or("there is no proposal for this report; run `--promote-learned` first")?;'''
+new = '''            let digest = proposal_digest(ctx.state, id).unwrap_or_default();'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.3"
+boundary = "LR-11"
+what = "a candidate is recorded with an origin the constitution trusts"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''                    origin: "agent_declared",
+                    rule: RULE_RUN,'''
+new = '''                    origin: "human",
+                    rule: RULE_RUN,'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.4"
+boundary = "LR-11"
+what = "revalidation accepts the dataset the rule was learned from"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''    if measured["same_dataset"] == true {'''
+new = '''    if false {'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.5"
+boundary = "LR-11"
+what = "revalidation ignores the false-positive limit the search used"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''    if false_positives > max_false_positives {'''
+new = '''    if false {'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.6"
+boundary = "LR-11"
+what = "record and approve skip the dry run of adopting the rules"
+file = "crates/veritas-engine/src/candidate.rs"
+old = '''        if matches!(action, "record" | "approve") {'''
+new = '''        if false {'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-11.7"
+boundary = "LR-11"
+what = "an agent may declare the entity names only the operator records"
+file = "crates/veritas-engine/src/knowledge.rs"
+old = '''                        .chain(&crate::candidate::RESERVED)
+'''
+new = ""
+test = ["test", "-p", "veritas-engine", "--test", "learn_lifecycle"]
+
+[[mutation]]
+id = "LR-12.1"
+boundary = "LR-12"
+what = "any number of agent learn searches run at once"
+file = "crates/veritas-engine/src/lib.rs"
+old = "pub const LEARN_AT_ONCE: usize = 1;"
+new = "pub const LEARN_AT_ONCE: usize = 100;"
+test = ["test", "-p", "veritas-engine", "--test", "learn_load"]
+
+[[mutation]]
+id = "LR-12.2"
+boundary = "LR-12"
+what = "the agent's learn search runs on the async worker instead of a blocking thread"
+file = "crates/veritas-engine/src/lib.rs"
+old = '''            let answer = tokio::task::spawn_blocking(move || {
+                let _slot = slot;
+                server.run_knowledge(&args)
+            })
+            .await
+            .map_err(|error| {
+                McpError::internal_error(format!("the search failed: {error}"), None)
+            })?;'''
+new = '''            let _slot = slot;
+            let answer: Result<Json, McpError> = server.run_knowledge(&args);'''
+test = ["test", "-p", "veritas-engine", "--test", "learn_load"]
+
+[[mutation]]
+id = "OB-6.1"
+boundary = "OB-6"
+what = "log into a directory everyone can write to"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "if meta.permissions().mode() & 0o002 != 0 {"
+new = "if meta.permissions().mode() & 0o002 != 0 && false {"
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.2"
+boundary = "OB-6"
+what = "accept a log directory that is a link"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = '''    let meta = std::fs::symlink_metadata(dir).map_err(|e| io("the log directory", &e))?;'''
+new = '''    let meta = std::fs::metadata(dir).map_err(|e| io("the log directory", &e))?;'''
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.3"
+boundary = "OB-6"
+what = "leave a torn line when the disk fills"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "        let _ = file.cut(end);\n"
+new = ''
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.4"
+boundary = "OB-6"
+what = "read back a line with a field that is not an event's"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "#[serde(deny_unknown_fields)]\npub struct Event {"
+new = "pub struct Event {"
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.5"
+boundary = "OB-6"
+what = "read back an id that is not an id"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "                            && id_ok(&event.id) =>"
+new = "                            =>"
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-6.6"
+boundary = "OB-6"
+what = "say a logging failure on stdout, where the hook's answer and the protocol are"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "                std::io::stderr(),"
+new = "                std::io::stdout(),"
+test = ["test", "-p", "veritas-engine", "--test", "activity", "a_log_that_cannot"]
+
+[[mutation]]
+id = "OB-6.7"
+boundary = "OB-6"
+what = "never rotate"
+file = "crates/veritas-knowledge/src/activity.rs"
+old = "            rotate(&path)?;\n"
+new = ''
+test = ["test", "-p", "veritas-knowledge", "--lib", "activity::"]
+
+[[mutation]]
+id = "OB-5.1"
+boundary = "OB-5"
+what = "keep the arguments of a proof's facts in the explanation"
+file = "crates/veritas-engine/src/explanation.rs"
+old = '''    let name = atom.trim_start_matches("not ").split('(').next();'''
+new = '''    let name = Some(atom);'''
+test = ["test", "-p", "veritas-engine", "--lib", "explanation::"]
+
+[[mutation]]
+id = "OB-5.2"
+boundary = "OB-5"
+what = "record the words of a command instead of its shape"
+file = "crates/veritas-engine/src/hook.rs"
+old = "        commands.dedup();\n        let actions"
+new = '''        commands.extend(payload["tool_input"]["command"].as_str().map(str::to_owned));
+        let actions'''
+test = ["test", "-p", "veritas-engine", "--test", "decisions"]
+
+[[mutation]]
+id = "OB-7.1"
+boundary = "OB-7"
+what = "let lines written meanwhile shift the pages"
+file = "crates/veritas-engine/src/observatory/trace.rs"
+old = '''        let to = number("to").unwrap_or(u64::MAX).min(until);'''
+new = '''        let to = number("to").unwrap_or(u64::MAX);'''
+test = ["test", "-p", "veritas-engine", "--test", "activity", "pages_do_not_shift"]
+
+[[mutation]]
+id = "OB-7.2"
+boundary = "OB-7"
+what = "show which test cases a rule got right"
+file = "crates/veritas-engine/src/replay.rs"
+old = '''            let sealed = kept["partition"] != "validation";'''
+new = '''            let sealed = false;'''
+test = ["test", "-p", "veritas-engine", "--test", "feedback", "the_observatory_shows"]
+
+[[mutation]]
+id = "OB-1.1"
+boundary = "OB-1"
+what = "accept any Host"
+file = "crates/veritas-engine/src/observatory.rs"
+old = "        if !head.host.as_ref().is_some_and(|h| allowed.contains(h)) {"
+new = "        if head.host.as_ref().is_none_or(|_| allowed.is_empty()) {"
+test = ["test", "-p", "veritas-engine", "--test", "observatory", "a_wrong_token"]

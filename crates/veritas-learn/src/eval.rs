@@ -18,9 +18,18 @@ pub const MAX_CLAUSES: usize = 32;
 pub struct Coverage {
     positives: Vec<bool>,
     negatives: Vec<bool>,
+    violations: usize,
 }
 
 impl Coverage {
+    /// How many `violation` atoms the background, the hypothesis and the dataset's hard
+    /// constraints derive together. Anything above zero is a hypothesis the search must refuse,
+    /// whatever it scores.
+    #[must_use]
+    pub fn violations(&self) -> usize {
+        self.violations
+    }
+
     /// For each positive example, whether the hypothesis derives it.
     #[must_use]
     pub fn positives(&self) -> &[bool] {
@@ -137,6 +146,13 @@ impl std::fmt::Display for Ratio {
     }
 }
 
+// Calls of `evaluate` on this thread: the independent counter that tests compare the report's
+// per-stage totals with. It does not exist outside tests.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Solve the background plus `clauses` and report which examples hold.
 ///
 /// # Errors
@@ -149,6 +165,8 @@ pub fn evaluate(
     clauses: &[Clause],
     limits: Limits,
 ) -> Result<Coverage, LearnError> {
+    #[cfg(test)]
+    CALLS.with(|calls| calls.set(calls.get() + 1));
     let program = build(dataset, clauses)?;
     let model = program.solve(limits)?;
     read(dataset, &model)
@@ -167,7 +185,7 @@ pub(crate) fn build(dataset: &Dataset, clauses: &[Clause]) -> Result<Program, Le
     for fact in dataset.background() {
         let _ = writeln!(source, "{}.", fact.as_str());
     }
-    for clause in clauses {
+    for clause in clauses.iter().chain(dataset.constraints()) {
         let _ = writeln!(source, "{}", clause.as_str());
     }
     Ok(Program::parse(&source)?)
@@ -181,9 +199,29 @@ pub(crate) fn read(dataset: &Dataset, model: &Model) -> Result<Coverage, LearnEr
             .map(|e| Ok(model.holds(e.atom().as_str())?))
             .collect()
     };
+    // One query per arity a constraint head has; the same atom is never counted twice.
+    let mut arities: Vec<usize> = dataset
+        .constraints()
+        .iter()
+        .map(|c| c.rule().head.args.len())
+        .collect();
+    arities.sort_unstable();
+    arities.dedup();
+    let mut violations = 0;
+    for n in arities {
+        let args: Vec<String> = (0..n).map(|i| format!("V{i}")).collect();
+        violations += model
+            .query(&format!(
+                "{}({})",
+                crate::dataset::VIOLATION,
+                args.join(", ")
+            ))?
+            .len();
+    }
     Ok(Coverage {
         positives: holds(dataset.positives())?,
         negatives: holds(dataset.negatives())?,
+        violations,
     })
 }
 

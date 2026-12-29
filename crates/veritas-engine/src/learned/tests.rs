@@ -385,7 +385,7 @@ fn a_stored_report_says_its_restrictions_budget_rejections_and_sources() {
     let stored: Json = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let canonical = stored["canonical"].as_str().unwrap();
     let s = &stored["summary"];
-    assert!(canonical.starts_with("veritas-learn report v2\n"));
+    assert!(canonical.starts_with("veritas-learn report v4\n"));
     // Restrictions: the bias values, not only their hash, and the hash is of exactly these.
     let restrictions: Vec<&str> = s["restrictions"]
         .as_array()
@@ -525,7 +525,7 @@ fn a_stored_hypothesis_is_measured_on_another_dataset_and_nothing_is_written() {
     assert_eq!(got["examples"], json!({"positives": 2, "negatives": 2}));
     assert_eq!(
         got["metrics"],
-        json!({"true_positives": 2, "false_positives": 0, "false_negatives": 0, "true_negatives": 2})
+        json!({"true_positives": 2, "false_positives": 0, "false_negatives": 0, "true_negatives": 2, "precision": {"num": 2, "den": 2}, "recall": {"num": 2, "den": 2}})
     );
     assert_eq!(
         got["clauses"],
@@ -546,7 +546,7 @@ fn a_rule_that_does_not_carry_over_is_measured_as_wrong_not_as_fine() {
     let got = evaluate_stored(&model(), &d.state(), &id, &other).unwrap();
     assert_eq!(
         got["metrics"],
-        json!({"true_positives": 0, "false_positives": 1, "false_negatives": 1, "true_negatives": 0})
+        json!({"true_positives": 0, "false_positives": 1, "false_negatives": 1, "true_negatives": 0, "precision": {"num": 0, "den": 1}, "recall": {"num": 0, "den": 1}})
     );
 }
 
@@ -650,4 +650,43 @@ fn a_report_with_no_clause_has_nothing_to_evaluate() {
     let id = run(&model(), &data, &bias, &d.state()).unwrap().id();
     let error = evaluate_stored(&model(), &d.state(), &id, &data).unwrap_err();
     assert!(error.contains("nothing to evaluate"), "{error}");
+}
+
+#[test]
+fn a_stored_report_gives_the_usage_the_quality_and_the_size_and_keeps_the_clock_apart() {
+    let d = Dir::new();
+    let id = learned(&d);
+    let file = d.state().join(DIR).join(format!("{id}.json"));
+    let stored: Json = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let s = &stored["summary"];
+    // Inputs, size, per-stage usage and the two ratios, each also readable from the canonical text.
+    let canonical = stored["canonical"].as_str().unwrap();
+    assert_eq!(s["background"].as_str().unwrap().len(), 64);
+    assert!(canonical.contains(&format!(
+        "background\t{}",
+        s["background"].as_str().unwrap()
+    )));
+    assert_eq!(s["complexity"]["clauses"], 1);
+    assert_eq!(s["complexity"]["body_literals"], 2);
+    let stages = &s["stages"];
+    let spent: u64 = ["base", "recursive", "pruning", "rescoring"]
+        .iter()
+        .map(|k| stages[k].as_u64().unwrap())
+        .sum();
+    assert_eq!(spent, s["evaluated"].as_u64().unwrap());
+    let train = &s["train"];
+    assert_eq!(train["precision"], json!({"num": 5, "den": 5}));
+    assert_eq!(train["recall"], json!({"num": 5, "den": 5}));
+    // No example in the held-out part: precision and recall have no value, and say so with null
+    // instead of 0 or 1.
+    assert!(s["holdout"]["precision"].is_null() && s["holdout"]["recall"].is_null());
+    // The clock and the engine's version are beside the summary, not in it and not in the id.
+    assert!(stored["runtime"]["millis"].is_u64());
+    assert_eq!(stored["runtime"]["engine"], env!("CARGO_PKG_VERSION"));
+    assert!(!canonical.contains("millis") && s.get("runtime").is_none());
+    // Rewriting the same report with another duration changes nothing the id covers: the file is
+    // still the one named by its id.
+    let again = learned(&d);
+    assert_eq!(again, id);
+    assert_eq!(list(&d.state())[0]["valid"], true);
 }

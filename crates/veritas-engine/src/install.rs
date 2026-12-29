@@ -722,6 +722,27 @@ pub fn doctor(
     Ok(lines)
 }
 
+/// Claude Code settings of the project `dir` is in that also hold this program's hooks, besides
+/// `installed`. The client runs every one, so each call is judged, asked about and recorded twice.
+#[must_use]
+pub fn also_installed_in(dir: &Path, installed: &Path) -> Vec<PathBuf> {
+    dir.ancestors()
+        .flat_map(|d| {
+            ["settings.json", "settings.local.json"].map(|name| d.join(".claude").join(name))
+        })
+        .filter(|file| file != installed)
+        .filter(|file| {
+            read_json(file).is_ok_and(|settings| {
+                EVENTS.iter().any(|(event, _)| {
+                    settings["hooks"][*event]
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().any(is_ours))
+                })
+            })
+        })
+        .collect()
+}
+
 fn read_text(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),

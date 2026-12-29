@@ -14,8 +14,9 @@ Hooks are not a complete security boundary: the second layer is `scripts/jail.sh
 | Codex 0.175.0, Linux | PreToolUse | MCP tool `codex_pre_tool_use`, `onFailure: block` | deny; ask through elicitation; decline, cancel and no form all deny | measured once + tested |
 | Codex 0.175.0 | PostToolUse | command hook | records the call; **cannot** tell success from failure (no exit status), so `tests_passed` stays owed | measured |
 | Codex 0.175.0 | Stop | MCP tool `codex_stop`, `onFailure: continue` | asks a person once; `stop_hook_active` lets it go | measured with a stand-in server; tested |
+| Codex 0.180.0, Linux, `codex exec` | PreToolUse, PostToolUse, Stop, resume | as above | deny, block on a missing hook server and on an unanswered question, Stop blocks once, resumed session keeps its id; no exit status, so `tests_passed` stays owed; accept, decline, cancel and `approve: false` answered by an app-server client (`eval/codex-appserver`): only accept with `approve: true` ran the call; policy `never` refuses without asking; the interactive TUI was not run | measured once |
 | Codex, other versions | all | | `onFailure: block` is not assumed to work | unmeasured |
-| Windows, macOS | all | | | unmeasured for Codex; CI covers the Rust tests only |
+| Windows, macOS | all | | | unmeasured for Codex; CI covers the Rust tests on Windows and nothing on macOS |
 
 ## Intentional exceptions (not gaps)
 
@@ -33,8 +34,11 @@ Hooks are not a complete security boundary: the second layer is `scripts/jail.sh
    until trusted). The operator must check trust.
 3. MCP names differ: the constitution lists `mcp__veritas-engine__route`, Codex emits
    `mcp__veritas_engine__route`. Effect: extra prompts, not a bypass. Collisions between similarly named
-   servers were not tested.
-4. Resumed Codex sessions: whether `_meta` still carries the session id is unmeasured.
+   servers were not tested. On 0.180.0 in `codex exec` the prompt cannot be answered, so `decide` is
+   blocked: the agent cannot ask the engine. Accepting the underscore name is a change to the
+   constitution's command lists, which only the operator makes.
+4. Resumed Codex sessions keep the session id (measured on 0.180.0, `codex exec resume`); the
+   interactive resume was not run.
 5. A real person answering the approval form was not tested (a simulated key press and a test client
    were).
 6. Evidence authenticity: when the working tree cannot be fingerprinted, check EV-3 in

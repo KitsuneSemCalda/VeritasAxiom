@@ -230,6 +230,23 @@ fn load(dir: &Path) -> Result<(BTreeMap<String, Entry>, Vec<Problem>), LibraryEr
     Ok((entries, problems))
 }
 
+/// The approved entries at `root` and the files that were skipped, without an index: nothing is
+/// created or written, for a reader that must leave the library as it found it.
+///
+/// # Errors
+/// [`LibraryError::Invalid`] when `root` is not a plain directory, [`LibraryError::Docs`] for a
+/// symbolic link anywhere in the tree, and I/O errors.
+pub fn read_approved(root: &Path) -> Result<(Vec<Entry>, Vec<Problem>), LibraryError> {
+    if !std::fs::symlink_metadata(root)?.is_dir() {
+        return Err(LibraryError::Invalid(
+            "the library is not a plain directory".to_owned(),
+        ));
+    }
+    veritas_docs::validate_tree(root)?;
+    let (entries, problems) = load(&root.join("entries"))?;
+    Ok((entries.into_values().collect(), problems))
+}
+
 impl Library {
     /// Open the library at `root`, which must already be a directory, and build the index.
     /// `author` is stamped on every proposal.

@@ -47,12 +47,71 @@ pub struct SearchStats {
     /// Candidates judged and dropped because they derived more negatives than
     /// `max_false_positives`, whatever their support. Counted per judgement, as above.
     pub rejected_false_positives: usize,
+    /// Candidates, or sums of clauses, dropped because B, H and C derived a `violation` atom. Checked
+    /// before the score, so a high-scoring rule is dropped all the same.
+    pub rejected_constraints: usize,
     /// True when a limit stopped the search: some candidates were never judged, so a missing rule
     /// does not show that none exists.
     pub exhausted: bool,
+    /// The solves of each stage; see [`Stages`].
+    pub stages: Stages,
+}
+
+/// Every solve the search made, by the stage that asked for it. `evaluated` in [`SearchStats`] is
+/// the sum of the first four and is what `max_evaluations` bounds (all but `rescoring`, which is
+/// counted and not cut). `whole` are the solves of the whole hypothesis that open a stage or
+/// measure the result: they are neither counted in `evaluated` nor capped. There are at most four
+/// of them, whatever the budget: one to open the recursive stage, one to open pruning, and one each
+/// for the training and held-out measurements.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stages {
+    /// One solve per candidate of the plain search.
+    pub base: usize,
+    /// One solve per recursive candidate tried.
+    pub recursive: usize,
+    /// One solve per clause tried for removal.
+    pub pruning: usize,
+    /// One solve per kept clause to count what each adds.
+    pub rescoring: usize,
+    /// Solves of the whole hypothesis that open a stage or measure the result.
+    pub whole: usize,
+}
+
+impl Stages {
+    /// All the solves, counted or not.
+    #[must_use]
+    pub fn total(&self) -> usize {
+        self.base + self.recursive + self.pruning + self.rescoring + self.whole
+    }
+}
+
+/// Which stage asks for a solve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Base,
+    Recursive,
+    Pruning,
+    Rescoring,
+    Whole,
 }
 
 impl SearchStats {
+    /// Count one solve about to be made for `stage`. Everything but a whole-hypothesis solve is
+    /// also what `evaluated` counts.
+    pub(crate) fn count(&mut self, stage: Stage) {
+        let slot = match stage {
+            Stage::Base => &mut self.stages.base,
+            Stage::Recursive => &mut self.stages.recursive,
+            Stage::Pruning => &mut self.stages.pruning,
+            Stage::Rescoring => &mut self.stages.rescoring,
+            Stage::Whole => &mut self.stages.whole,
+        };
+        *slot += 1;
+        if stage != Stage::Whole {
+            self.evaluated += 1;
+        }
+    }
+
     /// A candidate whose solve ran out of steps: not judged, and the search is not exhaustive.
     pub(crate) fn skip_budget(&mut self) {
         self.skipped += 1;
@@ -76,6 +135,11 @@ impl SearchStats {
 pub struct Report {
     /// The dataset searched.
     pub dataset: DatasetVersion,
+    /// SHA-256 of the background facts alone, in hex: two datasets with the same background and
+    /// other examples share it, so a reader sees what changed between two reports.
+    pub background: String,
+    /// How many hard constraints the dataset carried. Their text is in the dataset version.
+    pub constraints: usize,
     /// SHA-256 of the bias, in hex.
     pub bias_digest: String,
     /// The version of this crate.
@@ -116,7 +180,64 @@ pub struct Budget {
     pub max_steps: u64,
 }
 
+/// How far the held-out counts can be trusted. Derived from the counts; not part of the id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldoutReading {
+    /// No held-out example at all: the holdout counts are zeros that say nothing.
+    Empty,
+    /// A class has fewer than [`HOLDOUT_MIN_PER_CLASS`] examples. Even with no error on them the
+    /// true error rate of that class may be near `3/n` (rule of three, 95%): 30% at ten, 60% at
+    /// five. A good holdout score is then not evidence of generalization.
+    Thin,
+    /// Each class has at least [`HOLDOUT_MIN_PER_CLASS`] examples. Still one sample from the same
+    /// dataset, not an independent one.
+    Sized,
+}
+
+/// Fewest held-out examples per class for [`HoldoutReading::Sized`].
+pub const HOLDOUT_MIN_PER_CLASS: usize = 10;
+
+impl HoldoutReading {
+    /// One line a reader sees beside the counts; `None` when there is nothing to warn about.
+    #[must_use]
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Self::Empty => Some("no held-out example: the holdout counts are not a measurement"),
+            Self::Thin => Some(
+                "held-out set under 10 examples in a class: a good score is weak evidence (error may still be near 3/n)",
+            ),
+            Self::Sized => None,
+        }
+    }
+}
+
 impl Report {
+    /// How far the holdout counts can be trusted.
+    #[must_use]
+    pub fn holdout_reading(&self) -> HoldoutReading {
+        let (p, n) = self.holdout_examples;
+        if p + n == 0 {
+            HoldoutReading::Empty
+        } else if p < HOLDOUT_MIN_PER_CLASS || n < HOLDOUT_MIN_PER_CLASS {
+            HoldoutReading::Thin
+        } else {
+            HoldoutReading::Sized
+        }
+    }
+
+    /// The size of the hypothesis: clauses, and body literals over all of them. A smaller one that
+    /// fits as well is the one to prefer.
+    #[must_use]
+    pub fn complexity(&self) -> (usize, usize) {
+        (
+            self.hypothesis.len(),
+            self.hypothesis
+                .iter()
+                .map(|l| l.clause.rule().body.len())
+                .sum(),
+        )
+    }
+
     /// The clauses alone, as the evaluator takes them.
     #[must_use]
     pub fn clauses(&self) -> Vec<Clause> {
@@ -126,7 +247,7 @@ impl Report {
     /// The text the id hashes: every field, in a fixed order.
     #[must_use]
     pub fn canonical(&self) -> String {
-        let mut out = String::from("veritas-learn report v2\n");
+        let mut out = String::from("veritas-learn report v4\n");
         let _ = writeln!(out, "dataset\t{}", self.dataset.as_str());
         let _ = writeln!(out, "bias\t{}", self.bias_digest);
         let _ = writeln!(out, "learner\t{}", self.learner);
@@ -172,6 +293,20 @@ impl Report {
             out,
             "rejected\t{}\t{}\t{}\t{}",
             s.rejected_support, s.rejected_false_positives, s.skipped_budget, s.skipped_refused
+        );
+        // New in v3, after the v2 `rejected` line: the background's hash and the solves of each stage.
+        let _ = writeln!(out, "background\t{}", self.background);
+        let g = &s.stages;
+        let _ = writeln!(
+            out,
+            "stages\t{}\t{}\t{}\t{}\t{}",
+            g.base, g.recursive, g.pruning, g.rescoring, g.whole
+        );
+        // New in v4, after `stages`: the hard constraints held, and the candidates they dropped.
+        let _ = writeln!(
+            out,
+            "constraints\t{}\t{}",
+            self.constraints, s.rejected_constraints
         );
         for line in &self.restrictions {
             let _ = writeln!(out, "restriction\t{line}");

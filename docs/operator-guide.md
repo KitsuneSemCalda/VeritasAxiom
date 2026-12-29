@@ -178,6 +178,10 @@ the agent never calls an MCP tool.
   clears it. Claude Code does not report the exit code in the Bash response, and `PostToolUse`
   only fires on success, so success is what is observed.
 - `user-prompt-submit` adds the keyword routing of the prompt to the context.
+- A message says what the call would do, what is missing and what to do next. The outcome and the rule
+  names are at the end, in brackets.
+- Install the hooks in one place only. If a project repeats them, every message and every recorded
+  decision is doubled; `veritas-engine doctor claude`, run in the project, says so.
 - `stop` sends the agent back once if the constitution still owes a check the hook can observe.
 
 Hooks and server share what the hooks observed through one state directory. Without `--state` both
@@ -239,6 +243,23 @@ With `--library <dir>` the knowledge server also serves `library_query`, `skill_
 `entries/` yourself, and it is searchable on the next call. The agent's `declared_by` label is never
 verified, and `--author` (default `agent`) is stamped by the server.
 
+## Activity log (main only)
+
+Off until you provide the directory. The servers run as you, never create it and never need root:
+
+```bash
+sudo install -d -m 0750 -o "$USER" -g "$USER" /var/log/VeritasAxiom
+```
+
+It is then used by default; `--log <dir>` names another (on macOS and Windows there is no default) and
+`--no-log` turns it off. Do not make it writable by others: the engine refuses such a directory, and
+a link. Files are created readable by you only, rotated at 1 MiB with three kept, so no logrotate rule
+is needed; delete the directory to stop. Logging failures are said once on stderr and change no answer.
+
+What it holds, and the Observatory's timeline over it, are in
+[`docs/design/observatory.md`](design/observatory.md). `veritas-engine ... --interventions` prints how
+often a person was stopped and what for, from the record of decisions.
+
 ## Learned rules (main only)
 
 `veritas-learn` looks for rules that explain examples. It evaluates every candidate with
@@ -257,6 +278,7 @@ applies nothing and does not touch `constitution/`. Agents have a read-only `lea
 the `knowledge` tool with inline examples and a fixed budget; it stores nothing. Design and limits:
 [`docs/design/learn.md`](design/learn.md); boundaries LR-1 to LR-7 in
 [`docs/security-boundaries.md`](security-boundaries.md). `--list-decisions` and `--export-dataset <labels.json>` turn decisions you labeled into a dataset
-(closed vocabularies only, no recorded text). Not built yet: exporting from the ledger, linking a
-decision to its observed outcome, and any measurement of whether learned rules generalize on real
-projects.
+(closed vocabularies only, no recorded text). `--learned export-reviewed`, `replay` and `follow-up` link decisions to what the hook saw after
+them, turn your reviews into datasets and try a rule on reviewed cases before you adopt it (see
+"Operational feedback" in `docs/design/learn.md`). Not built yet: exporting from the ledger, and any
+measurement of whether learned rules generalize on real projects.

@@ -21,6 +21,36 @@ instead of rewritten:
 - The Codex exit status and the unmeasured crates in "Open" were not rechecked in this pass. The
   surviving `veritas-infer` mutants were rerun on 2026-12-25 (see *Test quality*).
 
+## After P6 to P11 (2026-12-27, `2f9fda180` plus the working tree)
+
+Linux 7.3.10, 8 threads, Rust 1.95.0. Working-tree results, not a commit's; no CI run was observed.
+
+format check and clippy: clean. Workspace tests: 1280 passed, 0 failed, 2 ignored (1250 before this
+work). `scripts/observatory-browser.mjs`: all checks passed. Boundary mutations OB-*: 12 of 12
+detected, OB-5.1 only after its test was fixed. Not run: cargo-deny (not installed), gitleaks (its
+local shim fails), fuzzing, macOS and Windows.
+
+**Latency** (`scripts/bench-decide.py`, release build, 32 MiB synthetic tree, median of 21 calls in ms;
+"before" is the build of `2f9fda180`, the two "after" columns are two runs):
+
+| Case | Backlog's figure | Before | After | After |
+|---|---|---|---|---|
+| `decide`, state disabled | 6.52 | 4.49 | 4.30 | 4.06 |
+| `decide`, empty session evidence | 101.53 | 4.97 | 4.36 | 4.45 |
+| `decide`, observed test run | 197.67 | 86.91 | 91.73 | 88.84 |
+| the same, with the activity log | | | 90.49 | 88.18 |
+| hook process, `git status` | | 102.37 | 111.58 | 107.90 |
+| the same, with the activity log | | | 106.94 | 108.07 |
+
+The backlog's figures come from an earlier session, so read them for the size of the change: with
+no evidence the tree is not read, and with evidence it is read once instead of twice. Runs of one
+build differ by up to 30% on this machine (one run of the old build gave 117 ms for the third case), so
+the 5 ms the hook gained is not shown to be real, and the log's cost is below what this can measure.
+What is left is reading the tree, which is what lets an unseen edit invalidate evidence.
+
+**Workspace graph.** Unchanged and acyclic; `proof`, `calc`, `infer` and `docs` depend on no workspace
+crate. The activity log is in `veritas-knowledge` because both servers already depend on it.
+
 ## Baseline of the ten crates (2026-12-24, revision `a48a6ec3d`)
 
 Taken for the backlog's Baseline item. Linux 7.3.10, rustc and cargo 1.95.0 (the pinned
@@ -92,6 +122,18 @@ reopened by this pass.
 
 Not measured: Windows and macOS for the changes made after that run; the `--eval` accuracy against
 an independent labeling; any comparison with and without VeritasAxiom beyond `eval/trial`.
+
+## Routing and decisions on labeled data (2026-12-26, todo P4)
+
+Method and the full tables are in [`docs/design/corpus.md`](../design/corpus.md). **There is no
+independent evaluation set, so there is no verdict against the 85% / 95% / 2% targets.** What was
+measured: the operator's 60 requests (regression) 73.3% skill, 76.7% risk, 1 underestimate; 172
+model-written English and Portuguese requests (not independent) 22 of 28 skills and 20 of 28 risks
+on the test part with 5 underestimates, 13 of 20 and 10 of 20 on the adversarial part with 10
+underestimates; 39 decision cases, 37 as the constitution says, none blocked in error, two
+adversarial requests let through by text alone. Learned word rules (102 training requests) are worse
+than the keyword list on every part but one cell of one request. Peak memory of the largest
+report run was 17 MB.
 
 ## Test quality (mutation testing, `cargo-mutants`)
 
@@ -478,3 +520,48 @@ touches the filesystem and SQLite-adjacent state (`store.rs`, `decisions.rs`, `l
 `evidence.rs`, `capability.rs`, ...); its largest files are `main.rs` (1,400 lines), `hook.rs`
 (1,235) and `lib.rs` (1,105). File size alone is no finding.
 
+
+
+#### Learner, rechecked 2026-12-26 (todo.md item 4)
+
+`cargo run --release -p veritas-learn --example bench_learn`, median of 7 runs, same machine, two
+runs shown where they differ (timings moved by up to 2x between runs; the counts did not).
+
+Measuring one clause, `chosen(X) :- item(X).`
+
+| Examples | Run 1 | Run 2 |
+|---|---|---|
+| 1 000 | 2.9 ms | 3.6 ms |
+| 2 000 | 5.6 ms | 7.2 ms |
+| 4 000 | 13.7 ms | 15.1 ms |
+| 8 000 | 36.1 ms | 31.8 ms |
+
+Still proportional to the examples (the original 17.7, 73.5 and 269 ms at 1 000, 2 000 and 4 000 were
+quadratic). A whole search now reports every solve by stage (`stages`: base, recursive, pruning,
+rescoring, whole-hypothesis), checked against a counter in the evaluator that the search does not
+write:
+
+| Search | Time (run 1 / run 2) | Generated | Skipped | Exhausted | Solves: base, recursive, pruning, rescoring, whole |
+|---|---|---|---|---|---|
+| grandparent, 10 chains | 26 / 49 ms | 120 | 0 | no | 120, 0, 0, 0, 2 |
+| grandparent, 50 chains | 357 / 377 ms | 120 | 9 | yes | 120, 0, 0, 0, 2 |
+| grandparent, 200 chains | 834 / 808 ms | 120 | 52 | yes | 120, 0, 0, 0, 2 |
+| ancestor (recursion), 6, 10, 14 edges | 27 to 194 ms | 71 | 0 | no | 24, 93, 3, 2, 4 |
+
+The 1 262 candidates of 2026-12-23 are 120 generated now. The generator changed since (linked bodies,
+canonical order, literals that add nothing left out); the drop was not attributed to one of them. The skips at 50 and 200 chains are still candidates that
+reach the step budget, and still mark the search exhausted.
+
+Memory and the worst case (`crates/veritas-learn/tests/memory.rs`, release): the largest dataset the
+format accepts (10 000 background facts, 10 000 positives and 10 000 negatives, recursion and negation
+on) with 30 evaluations took 2.5 s and a peak of 67 MB (17 MB at start); with the default limits
+it took 194 s, peak 88 MB, and ended `exhausted` (392 base and 1 003 recursive solves). Memory is
+small; time is not: the limits are step counts, the library has no clock, so the default budget on
+the largest input is minutes. An operator who needs less sets `max_evaluations` or `max_steps` in the
+bias file. The agent's `learn` is capped far below this (2 000 candidates, 300 solves).
+
+Against `solve_naive`: `evaluation_agrees_with_the_naive_reference` (`eval_tests.rs`, property test)
+gives the same coverage for any subset of a pool with recursion and negation, labeled positive and
+negative, under budgets of 40, 400 and a million steps, and requires that the fast loop may finish
+where the naive one cannot, never the reverse; `recursive_hypotheses_measure_the_same_under_the_naive_loop`
+(`search_tests.rs`) does the same for whole searches. Not measured: memory.

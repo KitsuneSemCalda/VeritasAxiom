@@ -151,6 +151,11 @@ impl Server {
         server
     }
 
+    /// The process id, to read its memory from the operating system.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
     }

@@ -127,9 +127,8 @@ pub(crate) fn decide_checked(
     // The classifier's verdict is computed here; the caller cannot supply it.
     let routing = match input.text {
         Some(text) => {
-            let got = classifier
-                .classify(text)
-                .map_err(|e| invalid(e.to_string()))?;
+            let got =
+                crate::boundary::classify(classifier, text).map_err(|e| invalid(e.to_string()))?;
             task.push(
                 TaskFact::computed(&format!("text_risk({})", got.risk.name()), "classifier")
                     .map_err(|e| invalid(e.to_string()))?,
@@ -206,7 +205,7 @@ pub(crate) fn decide_checked(
                 measurement.name, measurement.function
             )));
         }
-        let result = veritas_calc::call(&measurement.function, &measurement.args)
+        let result = crate::boundary::calc(&measurement.function, &measurement.args)
             .map_err(|e| invalid(e.to_string()))?;
         let [value] = result.as_slice() else {
             return Err(invalid(format!(
@@ -236,9 +235,8 @@ pub(crate) fn decide_checked(
         return Err(invalid(format!("at most {MAX_TASK_FACTS} facts per call")));
     }
 
-    let model = model
-        .with_task_facts(&task)
-        .map_err(|e| invalid(e.to_string()))?;
+    let model =
+        crate::boundary::with_task_facts(model, &task).map_err(|e| invalid(e.to_string()))?;
     let internal = |message: String| DecideError::Internal(message);
     let overall = column(&model, "overall(O)", "O");
     let [decision] = overall.as_slice() else {

@@ -252,7 +252,7 @@ fn what_the_lists_do_not_know_asks() {
             .as_str()
             .unwrap();
         assert!(
-            reason.contains("not in the constitution's command lists"),
+            reason.contains("does not recognize"),
             "{command:?}: {reason}"
         );
     }
@@ -588,10 +588,10 @@ fn a_push_is_blocked_until_the_session_has_seen_the_tests_pass() {
         assert!(answer.is_some(), "{command} went through with no tests run");
         let why = reason(&answer);
         assert!(
-            why.contains("own plain command")
+            why.contains("command of its own")
                 && why.contains("blocked_pending")
                 && why.contains("tests_passed")
-                && why.contains("owed before this runs"),
+                && why.contains("owed: "),
             "{why}"
         );
     }
@@ -645,7 +645,7 @@ fn changing_the_constitution_is_denied_not_asked() {
         )
         .expect("an answer");
     assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert!(reason(&Some(answer)).contains("only its operator"));
+    assert!(reason(&Some(answer)).contains("Only the operator can do this"));
     // Reading it is not restricted.
     assert!(!rig.asks(
         "Read",

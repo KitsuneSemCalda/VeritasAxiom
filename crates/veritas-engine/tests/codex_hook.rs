@@ -184,7 +184,7 @@ fn large_ordinary_patch_passes_without_showing_a_truncated_approval() {
 fn no_or_malformed_approval_never_allows_the_call() {
     let (_dir, mut server) = server();
     for (id, result, said) in [
-        (201, json!({"action": "cancel"}), "cancelled"),
+        (201, json!({"action": "cancel"}), "without an answer"),
         (206, json!({"action": "decline"}), "declined"),
         (
             202,

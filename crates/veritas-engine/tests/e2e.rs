@@ -1282,3 +1282,75 @@ fn a_query_about_a_name_or_arity_the_rules_do_not_have_is_an_error_not_false() {
     }
     assert!(server.alive(), "{}", server.stderr());
 }
+
+/// Learning is optional. A damaged report or dataset in the state directory is named by `doctor`
+/// and never read as one, but it does not fail the check, stop a server, or change a decision.
+#[test]
+fn damaged_learning_state_is_reported_and_governance_goes_on() {
+    let b = Bench::new(&[]);
+    let c = b.fx.constitution.clone();
+    let state = b.fx.temp.path().join("state");
+    let state_arg = state.to_str().unwrap();
+    let (exit, _, err) = b.run(
+        &["install", "codex", "--state", state_arg],
+        &b.home,
+        &[("VERITAS_CONSTITUTION", &c)],
+    );
+    assert_eq!(exit, Some(0), "{err}");
+    let (exit, clean, err) = b.run(&["doctor", "codex", "--state", state_arg], &b.home, &[]);
+    assert_eq!(exit, Some(0), "{clean}{err}");
+    assert!(clean.contains("learning:"), "{clean}");
+    assert!(clean.contains("reports: 0 valid, 0 invalid"), "{clean}");
+
+    // A report whose id is not its hash, a file that is not JSON, a dataset under the wrong name.
+    for (dir, name, text) in [
+        ("learned", "bad.json", "not json"),
+        (
+            "learned",
+            format!("{}.json", "0".repeat(64)).leak(),
+            r#"{"id":"x","canonical":"y"}"#,
+        ),
+        (
+            "datasets",
+            "wrong.json",
+            r#"{"positives":[],"negatives":[]}"#,
+        ),
+    ] {
+        std::fs::create_dir_all(state.join(dir)).unwrap();
+        std::fs::write(state.join(dir).join(name), text).unwrap();
+    }
+    let (exit, damaged, err) = b.run(&["doctor", "codex", "--state", state_arg], &b.home, &[]);
+    assert_eq!(
+        exit,
+        Some(0),
+        "learning damage failed the check: {damaged}{err}"
+    );
+    assert!(damaged.contains("WARN"), "{damaged}");
+    assert!(damaged.contains("0 valid, 2 invalid"), "{damaged}");
+    assert!(damaged.contains("wrong.json"), "{damaged}");
+
+    // The server starts and answers as it did without any of it.
+    let mut args = b.fx.args();
+    args.extend(["--state".into(), state.clone().into()]);
+    let mut with_damage = Server::start(EXE, &args);
+    let asked = with_damage
+        .tool("infer", json!({"query": "needs_human(A)"}))
+        .json();
+    let mut clean_args = b.fx.args();
+    clean_args.push("--no-state".into());
+    let mut without = Server::start(EXE, &clean_args);
+    let baseline = without
+        .tool("infer", json!({"query": "needs_human(A)"}))
+        .json();
+    assert_eq!(asked, baseline);
+
+    // What is required still fails closed: a constitution that does not load starts nothing.
+    std::fs::write(c.join("RULES.md"), "# tampered\n").unwrap();
+    let (exit, _, err) = b.run(
+        &["doctor", "codex", "--state", state_arg],
+        &b.home,
+        &[("VERITAS_CONSTITUTION", &c)],
+    );
+    assert_eq!(exit, Some(1), "{err}");
+    assert!(err.contains("does not load"), "{err}");
+}

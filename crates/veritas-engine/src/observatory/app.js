@@ -39,6 +39,38 @@ function fail(view, data) {
   return false;
 }
 
+// What a person was looking at, kept while they open a decision and come back.
+const kept = { timeline: { offset: 0 }, inventory: { offset: 0 } };
+const query = (state) => Object.entries(state)
+  .filter(([, v]) => v !== '' && v !== null && v !== undefined)
+  .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
+const spent = (us) => (us >= 1000 ? (us / 1000).toFixed(1) + ' ms' : us + ' µs');
+const instant = (ms) => new Date(ms).toLocaleString();
+const button = (text, onclick) => { const b = el('button', text); b.addEventListener('click', onclick); return b; };
+
+function chooser(filters, state, key, values, redraw) {
+  const s = el('select'); s.setAttribute('aria-label', key);
+  const any = el('option', 'any ' + key); any.value = ''; s.appendChild(any);
+  values.forEach((v) => { const o = el('option', v); o.value = v; s.appendChild(o); });
+  s.value = state[key] || '';
+  s.addEventListener('change', () => { state[key] = s.value; restart(state); redraw(); });
+  filters.appendChild(s);
+}
+// A changed filter starts again at the first page, read now.
+function restart(state) { state.offset = 0; delete state.until; }
+
+function pager(holder, data, state, redraw) {
+  const p = el('p');
+  if (data.offset > 0) p.appendChild(button('newer', () => { state.offset = Math.max(0, state.offset - 100); redraw(); }));
+  if (data.next !== null && data.next !== undefined) p.appendChild(button('older', () => { state.offset = data.next; redraw(); }));
+  holder.appendChild(p);
+}
+
+const CRATES = ['calc', 'classify', 'constitution', 'docs', 'engine', 'infer', 'knowledge', 'learn', 'library', 'proof'].map((c) => 'veritas-' + c);
+const OPERATIONS = ['start', 'command', 'hook_pre_tool_use', 'hook_post_tool_use', 'hook_user_prompt_submit', 'hook_stop', 'infer', 'infer_explain', 'route', 'decide', 'knowledge', 'calc', 'constitution_get', 'constitution_load', 'tree_check', 'confined_write', 'library_open', 'library_query', 'skill_get', 'library_write', 'solve', 'explain', 'verify', 'classify', 'learn', 'decision_hook', 'decision_decide'];
+const OUTCOMES = ['ok', 'refused', 'error', 'allow', 'allow_with_checks', 'ask_human', 'ask_owner', 'blocked_pending', 'deny'];
+const RISKS = ['low', 'medium', 'high', 'critical', 'unknown', 'unrecorded', 'none'];
+
 const views = {
   async Overview(view) {
     const o = await api('overview');
@@ -60,6 +92,95 @@ const views = {
     const d = el('p');
     Object.entries(o.decisions.by_decision).forEach(([k, v]) => { d.appendChild(badge(k + ' ' + v, k)); d.appendChild(document.createTextNode(' ')); });
     view.appendChild(d);
+  },
+
+  async Timeline(view) {
+    const state = kept.timeline;
+    const filters = el('div', null, 'filters'); view.appendChild(filters);
+    const holder = el('div'); view.appendChild(holder);
+    const draw = async () => {
+      const t = await api('timeline?' + query(state));
+      clear(holder);
+      if (fail(holder, t)) return;
+      state.until = t.until;
+      if (t.log_error) holder.appendChild(el('p', 'Activity log: ' + t.log_error + '. Only the record of decisions is shown.', 'err'));
+      if (t.log_lines_skipped) holder.appendChild(el('p', t.log_lines_skipped + ' log lines are not events and are not shown.', 'err'));
+      holder.appendChild(el('p', t.shown ? (t.offset + 1) + ' to ' + (t.offset + t.shown) + ' of ' + t.total : 'nothing matches', 'muted'));
+      const rows = t.rows.map((r) => ({ cells: [instant(r.at), r.crate, r.operation, badge(r.outcome),
+        r.code || '', r.risk, r.duration_us === undefined ? '' : spent(r.duration_us) + (r.calls > 1 ? ' in ' + r.calls + ' calls' : ''),
+        r.decision ? button(r.decision, () => showDecision(r.decision, 'Timeline')) : '', r.id || ''] }));
+      holder.appendChild(table(['when', 'crate', 'operation', 'outcome', 'code', 'risk', 'time', 'decision', 'request'], rows));
+      pager(holder, t, state, draw);
+    };
+    chooser(filters, state, 'crate', CRATES, draw); chooser(filters, state, 'operation', OPERATIONS, draw);
+    chooser(filters, state, 'risk', RISKS, draw); chooser(filters, state, 'outcome', OUTCOMES, draw);
+    ['from', 'to'].forEach((key) => {
+      const i = el('input'); i.type = 'datetime-local'; i.setAttribute('aria-label', key);
+      if (state[key]) i.value = new Date(state[key] - new Date(state[key]).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      i.addEventListener('change', () => { state[key] = i.value ? new Date(i.value).getTime() : ''; restart(state); draw(); });
+      filters.appendChild(i);
+    });
+    filters.appendChild(button('now', () => { restart(state); draw(); }));
+    await draw();
+  },
+
+  async Inventory(view) {
+    const state = kept.inventory;
+    const filters = el('div', null, 'filters'); view.appendChild(filters);
+    const holder = el('div'); view.appendChild(holder);
+    const detail = el('div'); view.appendChild(detail);
+    const draw = async () => {
+      const d = await api('inventory?' + query(state));
+      clear(holder);
+      if (fail(holder, d)) return;
+      Object.entries(d.unavailable).forEach(([k, v]) => holder.appendChild(el('p', k + ' unavailable: ' + v, 'err')));
+      holder.appendChild(el('p', d.total + ' found', 'muted'));
+      holder.appendChild(table(['kind', 'name', 'about', 'entities', 'decisions that used it'], d.items.map((x) => {
+        const links = el('span');
+        x.entities.forEach((n) => links.appendChild(button(n, () => showEntity(detail, n))));
+        return { cells: [x.kind, x.name, x.detail, links, x.decisions || ''] };
+      })));
+      pager(holder, d, state, draw);
+    };
+    chooser(filters, state, 'kind', ['crate', 'rule', 'skill', 'library', 'capability', 'learned'], draw);
+    const text = el('input'); text.placeholder = 'search'; text.value = state.q || '';
+    text.addEventListener('change', () => { state.q = text.value; restart(state); draw(); });
+    filters.appendChild(text);
+    await draw();
+  },
+
+  async Health(view) {
+    const h = await api('health');
+    if (fail(view, h)) return;
+    view.appendChild(el('p', h.meaning + '.', 'muted'));
+    if (h.silent.length) view.appendChild(el('p', 'No line yet from: ' + h.silent.join(', '), 'muted'));
+    if (h.lines_skipped) view.appendChild(el('p', h.lines_skipped + ' lines are not events and are not counted.', 'err'));
+    view.appendChild(table(['crate', 'operation', 'ok', 'refused', 'errors', 'median', '95%', 'slowest', 'last'],
+      h.rows.map((r) => ({ cells: [r.crate, r.operation, r.ok, r.refused, r.errors, spent(r.median_us), spent(r.p95_us), spent(r.max_us), instant(r.last)] }))));
+  },
+
+  async Interventions(view) {
+    const d = await api('interventions');
+    if (fail(view, d)) return;
+    const u = d.only_not_in_the_lists;
+    view.appendChild(el('p', d.meaning + '.', 'muted'));
+    view.appendChild(table(['tool calls', 'passed in silence', 'required approval', 'check the agent can meet', 'only not in the lists', 'of these: asked again in the session', 'ran afterwards', 'nothing seen afterwards', 'cannot be linked'],
+      [{ cells: [d.calls, d.passed_in_silence, d.required_approval, d.check_the_agent_can_meet, u.total, u.same_tool_and_shape_again_in_the_session, u.ran_afterwards, u.nothing_seen_afterwards, u.cannot_be_linked] }]));
+    [['By reason', u.by_reason], ['By tool', u.by_tool], ['By shape', u.by_shape]].forEach(([title, list]) => {
+      view.appendChild(el('h2', title));
+      view.appendChild(table(['', 'questions'], list.map((x) => ({ cells: [x.name, x.times] }))));
+    });
+  },
+
+  async Replays(view) {
+    const d = await api('replays');
+    if (fail(view, d)) return;
+    view.appendChild(el('p', d.meaning + '.', 'muted'));
+    const cases = (list) => { const c = el('span'); (list || []).forEach((x) => c.appendChild(button(x.decision + ' (' + (x.recorded_outcome || 'outcome not recorded') + ')', () => showDecision(x.decision, 'Replays')))); return c; };
+    view.appendChild(table(['report', 'cases from', 'errors corrected', 'regressions', 'unchanged (wrong/right)', 'insufficient evidence', 'corrected cases', 'regression cases'],
+      d.replays.map((r) => ({ cells: [String(r.report).slice(0, 12), r.partition, r.corrected, r.regressions,
+        r.unchanged ? r.unchanged.still_wrong + '/' + r.unchanged.still_right : '', r.cases ? r.cases.insufficient_evidence : '',
+        r.cases_hidden ? 'hidden: test partition' : cases(r.corrected_cases), r.cases_hidden ? 'hidden: test partition' : cases(r.regression_cases)] }))));
   },
 
   async Entities(view) {
@@ -133,7 +254,7 @@ const views = {
     const draw = () => {
       const rows = d.decisions.slice().reverse()
         .filter((x) => (outcome.value === 'all' || x.decision === outcome.value) && (session.value === 'all sessions' || x.session === session.value))
-        .map((x) => ({ cells: [when(x.at), x.source, x.session, x.tool, x.commands.join(' ; '), x.actions.join(', '), badge(x.decision),
+        .map((x) => ({ cells: [button(when(x.at), () => showDecision(x.id, 'Decisions')), x.source, x.session, x.tool, x.commands.join(' ; '), x.actions.join(', '), badge(x.decision),
           x.per_action.map((p) => p[0] + ':' + p[1]).join(', '), x.owed.map((o) => o[0] + ' (' + o[1] + ')').join(', '),
           consultedCell(d.entities, x.consulted || [], detail)] }));
       clear(holder).appendChild(table(['when', 'by', 'session', 'tool', 'command', 'actions', 'decision', 'per action', 'owed', 'consulted'], rows));
@@ -171,7 +292,7 @@ const views = {
         const d = s.rejected ? s.rejected.below_min_support + '/' + s.rejected.over_max_false_positives : old;
         const n = s.rejected ? String(s.rejected.not_judged_out_of_steps) : old;
         const src = s.sources ? s.sources.map((x) => x.source + ': ' + x.positives + '/' + x.negatives).join('; ') : old;
-        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout), s.exhausted ? 'yes' : 'no', b, d, n, src] };
+        return { cells: [r.id.slice(0, 12), badge('id matches text', 'verified'), s.hypothesis.map((h) => h.clause).join(' ; '), m(s.train), m(s.holdout) + (s.holdout_warning ? ' (' + s.holdout_warning + ')' : ''), s.exhausted ? 'yes' : 'no', b, d, n, src] };
       })));
   },
 };
@@ -221,6 +342,54 @@ async function showEntity(target, name) {
   target.appendChild(el('h2', 'History'));
   target.appendChild(table(['#', 'axis', 'step', 'rule', 'origin', 'why'],
     e.history.map((h) => ({ cells: [h.seq, h.axis, h.from + ' → ' + h.to, h.rule, badge(h.origin, h.origin === 'agent_declared' ? 'agent' : 'verified'), h.justification] }))));
+}
+
+// One decision: what was recorded about it when it was made, and what is not known.
+async function showDecision(id, back) {
+  const view = clear($('view'));
+  view.appendChild(button('back to ' + back, () => show(back)));
+  const d = await api('decision?id=' + encodeURIComponent(id));
+  view.appendChild(el('h2', 'Decision ' + id));
+  if (fail(view, d)) return;
+  const e = d.entry; const w = d.explanation;
+  const dl = el('dl');
+  const add = (k, v) => { dl.appendChild(el('dt', k)); const dd = el('dd'); dd.appendChild(v instanceof Node ? v : document.createTextNode(v === null || v === undefined ? '' : String(v))); dl.appendChild(dd); };
+  add('when', when(e.at)); add('by', e.source + ', ' + e.tool); add('command', e.commands.join(' ; '));
+  add('outcome', badge(e.decision)); add('per action', e.per_action.map((p) => p[0] + ': ' + p[1]).join(', '));
+  add('risk', d.risk);
+  add('owed before running', e.owed.map((o) => o[0] + ' (' + o[1] + ')').join(', '));
+  add('what ran', d.after.found ? d.after.ran : 'not known: ' + d.after.why);
+  add('what the person answered', d.human_answer);
+  view.appendChild(dl);
+  view.appendChild(el('h2', 'Why'));
+  if (!w) view.appendChild(el('p', d.explanation_missing, 'err'));
+  else {
+    const x = el('dl');
+    const put = (k, v) => { x.appendChild(el('dt', k)); x.appendChild(el('dd', v)); };
+    put('constitution', w.constitution + (d.same_constitution_as_today ? '' : ' (not the one loaded now)'));
+    put('proof', d.proof);
+    put('absences it assumes', w.assumed_absent.join(', ') || 'none');
+    put('hints from the words', w.text_risk ? 'risk ' + w.text_risk + (w.risk_defaulted ? ' (default)' : '') + ', skill ' + (w.skill || 'none') : 'no text was given');
+    put('risk of each action', w.action_risk.map((a) => a[0] + ': ' + a[1]).join(', '));
+    put('reasons', w.reasons.join(', ')); put('checks missing', w.missing.map((m) => m[0] + ' (' + m[1] + ')').join(', ') || 'none');
+    view.appendChild(x);
+    view.appendChild(el('h2', 'Rules in the proof'));
+    const ul = el('ul'); w.rules.forEach((r) => ul.appendChild(el('li', r))); view.appendChild(ul);
+    view.appendChild(el('h2', 'Steps of the proof'));
+    if (w.omitted) view.appendChild(el('p', w.omitted + ' more steps were not kept', 'muted'));
+    view.appendChild(table(['#', 'conclusion', 'from', 'premises'], w.proof.map((n) => ({ cells: [n.id + (n.id === w.root ? ' (the decision)' : ''), n.pred, n.basis, n.premises.join(', ')] }))));
+  }
+  const detail = el('div');
+  if (d.consulted.length) {
+    view.appendChild(el('h2', 'Evidence and profiles'));
+    view.appendChild(table(['name', 'part it played', ''], d.consulted.map((c) => ({ cells: [c.name,
+      c.role === 'premise' ? 'a premise the rules used' : 'only shown to the person; the rules did not read it',
+      c.in_ledger ? button('open', () => showEntity(detail, c.name)) : 'not in the ledger'] }))));
+  }
+  view.appendChild(detail);
+  view.appendChild(el('h2', 'What ran inside this request'));
+  if (d.log_error) view.appendChild(el('p', d.log_error, 'muted'));
+  view.appendChild(table(['crate', 'operation', 'outcome', 'time', 'calls'], d.events.map((v) => ({ cells: [v.crate, v.operation, badge(v.outcome), spent(v.duration_us), v.calls] }))));
 }
 
 async function show(name) {

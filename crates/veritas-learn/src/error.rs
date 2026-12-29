@@ -72,6 +72,17 @@ pub enum LearnError {
     /// An example is about some other predicate than the target.
     #[error("example {0} is not about the target predicate")]
     ExampleNotTarget(String),
+    /// A hard constraint is not a clause with a `violation(...)` head of arity 1 to 4, or there are
+    /// too many of them, or the target or a body predicate is `violation`.
+    #[error("constraint: {0}")]
+    Constraint(String),
+    /// The hypothesis the search ended with derives a `violation` atom. Never returned for a
+    /// hypothesis the search checked; a backstop that says the checks have a hole.
+    #[error("the final hypothesis violates a hard constraint")]
+    ConstraintViolated,
+    /// An example's provenance does not hold together.
+    #[error("provenance: {0}")]
+    Provenance(String),
     /// The JSON is malformed or has a field the format does not define.
     #[error("dataset JSON: {0}")]
     Json(String),

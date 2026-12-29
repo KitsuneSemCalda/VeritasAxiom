@@ -191,13 +191,238 @@ pub fn export(
         "negatives": labels.negatives.iter().map(example).collect::<Vec<_>>(),
     })
     .to_string();
-    let dataset = Dataset::from_json(&body).map_err(|e| e.to_string())?;
+    write_dataset(state, &body)
+}
+
+/// Check `body` as a dataset and keep it as `<state>/datasets/<version>.json`.
+fn write_dataset(state: &Path, body: &str) -> Result<(std::path::PathBuf, String), String> {
+    let dataset = Dataset::from_json(body).map_err(|e| e.to_string())?;
     let version = dataset.version().as_str().to_owned();
     let dir = state.join("datasets");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{version}.json"));
     let temporary = dir.join(format!("{version}.json.tmp"));
-    std::fs::write(&temporary, &body).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    std::fs::write(&temporary, body).map_err(|e| format!("{}: {e}", temporary.display()))?;
     std::fs::rename(&temporary, &path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok((path, version))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewFile {
+    /// The predicate to learn: it holds for a decision that was an error.
+    target: String,
+    /// Who reviewed; the annotator of every example.
+    reviewer: String,
+    /// `training`, `validation` or `test`: which part of the reviewed cases this file is.
+    partition: String,
+    reviews: Vec<crate::feedback::Review>,
+}
+
+/// The dataset's name for a part of the reviewed cases; `learned replay` reads it back.
+#[must_use]
+pub fn partition_name(partition: &str) -> String {
+    format!("operational-{partition}")
+}
+
+/// Build a dataset from decisions the operator reviewed against what happened afterwards, and
+/// write it to `<state>/datasets/<version>.json`. The target holds for a decision that was an
+/// error: positives are decisions judged wrong, negatives decisions judged right, and a decision
+/// the evidence does not settle (no outcome, an ambiguous match, a result nobody judged, a run
+/// nobody monitored) is an explicit *unknown*, never a label. Each example carries its provenance:
+/// observed, reviewed, annotated by the reviewer. A decision's facts are the closed vocabularies
+/// of [`export`] plus what the harness said about the call (`ran_succeeded`, `ran_failed`,
+/// `ran_unknown`), so nothing recorded as text reaches the dataset.
+///
+/// # Errors
+/// A reviews file that is too large or malformed, a target the constitution uses, a partition that
+/// is not one of the three, a review with a word it may not use, a decision named twice or not in
+/// the record, or a dataset the learner refuses.
+pub fn export_reviewed(
+    model: &Model,
+    state: &Path,
+    reviews: &Path,
+) -> Result<(std::path::PathBuf, String, serde_json::Value), String> {
+    use crate::feedback::{self, Link, Verdict};
+    use std::io::Read as _;
+    let mut text = String::new();
+    std::fs::File::open(reviews)
+        .map_err(|e| format!("reviews {}: {e}", reviews.display()))?
+        .take(LABELS_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("reviews {}: {e}", reviews.display()))?;
+    if text.len() as u64 > LABELS_BYTES {
+        return Err(format!(
+            "the reviews file is larger than {LABELS_BYTES} bytes"
+        ));
+    }
+    let file: ReviewFile =
+        serde_json::from_str(&text).map_err(|e| format!("the reviews file: {e}"))?;
+    if file.reviews.len() > LABELS_LIMIT {
+        return Err(format!("at most {LABELS_LIMIT} reviewed decisions"));
+    }
+    if !matches!(file.partition.as_str(), "training" | "validation" | "test") {
+        return Err("`partition` is training, validation or test".to_owned());
+    }
+    let target =
+        word(&file.target).ok_or("the target is a lowercase name of letters, digits and _")?;
+    if model.knows(&target) {
+        return Err(format!(
+            "the constitution already uses `{target}`; pick another target"
+        ));
+    }
+    let vocab = Vocabulary {
+        actions: vocabulary(model, "action"),
+        checks: vocabulary(model, "check"),
+        outcomes: vocabulary(model, "outcome"),
+    };
+    let record = decisions::read(state, RECORD_LIMIT);
+    let by_id: std::collections::BTreeMap<String, &Entry> =
+        record.iter().map(|e| (e.id(), e)).collect();
+    let links = feedback::link(&record, &feedback::read(state));
+    let mut seen = BTreeSet::new();
+    let mut background = BTreeSet::new();
+    let (mut positives, mut negatives, mut unknowns) = (Vec::new(), Vec::new(), Vec::new());
+    let mut reasons: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for review in &file.reviews {
+        review.check()?;
+        let id = &review.decision;
+        if !seen.insert(id.clone()) {
+            return Err(format!("decision {id} is reviewed twice"));
+        }
+        let entry = by_id.get(id).ok_or_else(|| {
+            format!("decision {id} is not in the record: compacted away or never recorded")
+        })?;
+        let link = &links[id];
+        background.extend(facts(entry, id, &vocab));
+        if let Link::Matched(outcome) = link {
+            let ran = match outcome.ran.as_str() {
+                feedback::RAN_SUCCEEDED => "succeeded",
+                feedback::RAN_FAILED => "failed",
+                _ => "unknown",
+            };
+            background.insert(format!("ran_{ran}({id})"));
+        }
+        let example = |extra: Option<&str>| {
+            let mut e = json!({
+                "id": id, "atom": format!("{target}({id})"), "source": file.reviewer,
+                "origin": "observed", "review": "reviewed", "annotator": file.reviewer,
+            });
+            if let Some(why) = extra {
+                e["uncertainty"] = json!(why);
+            }
+            e
+        };
+        match review.verdict(entry, link) {
+            Verdict::Wrong => positives.push(example(None)),
+            Verdict::Right => negatives.push(example(None)),
+            Verdict::Unlabeled(why) => {
+                *reasons.entry(why).or_default() += 1;
+                unknowns.push(example(Some(why)));
+            }
+        }
+    }
+    let body = json!({
+        "background": background,
+        "positives": positives,
+        "negatives": negatives,
+        "unknowns": unknowns,
+        "meta": {"name": partition_name(&file.partition), "domain": "operational", "task": target},
+    })
+    .to_string();
+    let (path, version) = write_dataset(state, &body)?;
+    let summary = json!({
+        "partition": file.partition,
+        "target": target,
+        "meaning": "the target holds for a decision that was an error",
+        "wrong": positives.len(), "right": negatives.len(), "unlabeled": unknowns.len(),
+        "unlabeled_because": reasons,
+    });
+    Ok((path, version, summary))
+}
+
+fn link_name(link: &crate::feedback::Link) -> &'static str {
+    use crate::feedback::Link;
+    match link {
+        Link::Matched(_) => "matched",
+        Link::NoCorrelation => "no_correlation",
+        Link::NoOutcome => "no_outcome",
+        Link::Ambiguous => "ambiguous",
+    }
+}
+
+/// How a stored dataset labels a decision, and what part of the reviewed cases it is.
+fn labels_in(data: &veritas_learn::Dataset, id: &str) -> Option<&'static str> {
+    let has = |list: &[veritas_learn::Example]| list.iter().any(|e| e.id().as_str() == id);
+    if has(data.positives()) {
+        Some("error")
+    } else if has(data.negatives()) {
+        Some("held_up")
+    } else if has(data.unknowns()) {
+        Some("unlabeled")
+    } else {
+        None
+    }
+}
+
+/// Trace a reviewed case in either direction. A decision id (`d` and twelve hex digits) gives the
+/// decision, how it links to an outcome and every stored dataset that holds it, with its label; a
+/// dataset version gives its cases, each with whether the decision is still in the record and how
+/// it links. Read-only.
+///
+/// # Errors
+/// Neither a decision id nor a dataset version in the state directory.
+pub fn trace(state: &Path, key: &str) -> Result<serde_json::Value, String> {
+    let record = decisions::read(state, RECORD_LIMIT);
+    let links = crate::feedback::link(&record, &crate::feedback::read(state));
+    let dir = state.join("datasets");
+    let stored = |version: &str| -> Option<veritas_learn::Dataset> {
+        let text = std::fs::read_to_string(dir.join(format!("{version}.json"))).ok()?;
+        Dataset::from_json(&text).ok()
+    };
+    let partition =
+        |d: &veritas_learn::Dataset| d.meta().name.as_ref().map(|n| n.as_str().to_owned());
+    if key.len() == 13 && key.starts_with('d') {
+        let entry = record.iter().find(|e| e.id() == key);
+        let mut held_by = Vec::new();
+        for file in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some(version) = name.strip_suffix(".json") else {
+                continue;
+            };
+            if let Some(data) = stored(version)
+                && let Some(label) = labels_in(&data, key)
+            {
+                held_by.push(json!({"dataset": version, "part": partition(&data), "label": label}));
+            }
+        }
+        held_by.sort_by_key(|v| v["dataset"].to_string());
+        if entry.is_none() && held_by.is_empty() {
+            return Err(format!(
+                "{key} is neither in the record nor in a stored dataset"
+            ));
+        }
+        return Ok(json!({
+            "decision": key,
+            "in_record": entry.map(|e| json!({"at": e.at, "tool": e.tool, "actions": e.actions, "decision": e.decision})),
+            "outcome": links.get(key).map(link_name),
+            "datasets": held_by,
+        }));
+    }
+    let data = stored(key)
+        .ok_or_else(|| format!("{key} is not a decision id or a stored dataset version"))?;
+    let cases: Vec<serde_json::Value> = data
+        .positives()
+        .iter()
+        .map(|e| (e, "error"))
+        .chain(data.negatives().iter().map(|e| (e, "held_up")))
+        .chain(data.unknowns().iter().map(|e| (e, "unlabeled")))
+        .take(500)
+        .map(|(e, label)| {
+            let id = e.id().as_str();
+            json!({"decision": id, "label": label, "in_record": links.contains_key(id),
+                   "outcome": links.get(id).map(link_name)})
+        })
+        .collect();
+    Ok(json!({"dataset": key, "part": partition(&data), "cases": cases}))
 }

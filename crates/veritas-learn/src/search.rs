@@ -11,7 +11,7 @@ use crate::clause::Clause;
 use crate::dataset::{Dataset, Example};
 use crate::error::LearnError;
 use crate::eval::{Coverage, evaluate};
-use crate::report::{Budget, LearnedClause, Report, SearchStats};
+use crate::report::{Budget, LearnedClause, Report, SearchStats, Stage, Stages};
 
 /// Search for clauses that derive the positive examples and few or none of the negative ones.
 ///
@@ -45,7 +45,9 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         skipped_refused: 0,
         rejected_support: 0,
         rejected_false_positives: 0,
+        rejected_constraints: 0,
         exhausted: truncated,
+        stages: Stages::default(),
     };
     let mut kept: Vec<Candidate> = Vec::new();
     for text in &texts {
@@ -57,7 +59,7 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
             stats.skip_refused();
             continue;
         };
-        stats.evaluated += 1;
+        stats.count(Stage::Base);
         match evaluate(&train, std::slice::from_ref(&clause), limits.solve) {
             Ok(coverage) => {
                 let positives: Vec<usize> = coverage
@@ -67,7 +69,10 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
                     .filter_map(|(i, &c)| c.then_some(i))
                     .collect();
                 let negatives = coverage.negatives().iter().filter(|&&c| c).count();
-                if negatives > bias.max_false_positives {
+                if coverage.violations() > 0 {
+                    // A hard constraint outranks the score, and is checked first.
+                    stats.rejected_constraints += 1;
+                } else if negatives > bias.max_false_positives {
                     stats.rejected_false_positives += 1;
                 } else if positives.len() < bias.min_support {
                     stats.rejected_support += 1;
@@ -87,7 +92,23 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         }
     }
 
-    let chosen = cover(&kept, train.positives().len());
+    let mut chosen = cover(&kept, train.positives().len());
+    if !train.constraints().is_empty() {
+        // Each clause was safe alone; together they may not be (a constraint can use `not`), so
+        // the clauses are added in the order chosen, each only if the sum still violates nothing.
+        let mut accepted: Vec<usize> = Vec::new();
+        for &i in &chosen {
+            let mut trial: Vec<Clause> = accepted.iter().map(|&a| kept[a].clause.clone()).collect();
+            trial.push(kept[i].clause.clone());
+            stats.count(Stage::Whole);
+            if evaluate(&train, &trial, limits.solve)?.violations() > 0 {
+                stats.rejected_constraints += 1;
+            } else {
+                accepted.push(i);
+            }
+        }
+        chosen = accepted;
+    }
     let mut hypothesis: Vec<LearnedClause> = chosen
         .iter()
         .map(|&i| LearnedClause {
@@ -101,14 +122,25 @@ pub fn learn(dataset: &Dataset, bias: &Bias, limits: &SearchLimits) -> Result<Re
         add_recursive(&train, &bias, &limits, &mut hypothesis, &mut stats)?;
     }
     let clauses: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
+    // The two measurements of the result: counted as whole-hypothesis solves, not capped.
+    stats.count(Stage::Whole);
+    stats.count(Stage::Whole);
+    let final_train = evaluate(&train, &clauses, limits.solve)?;
+    if final_train.violations() > 0 {
+        return Err(LearnError::ConstraintViolated);
+    }
+    let train_metrics = final_train.metrics();
+    let holdout_metrics = evaluate(&holdout, &clauses, limits.solve)?.metrics();
     Ok(Report {
         dataset: dataset.version(),
+        background: background_digest(dataset),
+        constraints: dataset.constraints().len(),
         bias_digest: bias.digest(),
         learner: env!("CARGO_PKG_VERSION"),
         train_examples: (train.positives().len(), train.negatives().len()),
         holdout_examples: (holdout.positives().len(), holdout.negatives().len()),
-        train: evaluate(&train, &clauses, limits.solve)?.metrics(),
-        holdout: evaluate(&holdout, &clauses, limits.solve)?.metrics(),
+        train: train_metrics,
+        holdout: holdout_metrics,
         hypothesis,
         search: stats,
         restrictions: bias
@@ -152,6 +184,7 @@ fn add_recursive(
         }
     }
     let mut current: Vec<Clause> = hypothesis.iter().map(|l| l.clause.clone()).collect();
+    stats.count(Stage::Whole);
     let mut covered = evaluate(train, &current, limits.solve)?;
     let count = |list: &[bool]| list.iter().filter(|&&c| c).count();
     while hypothesis.iter().filter(|l| l.recursive).count() < MAX_RECURSIVE_CLAUSES {
@@ -166,14 +199,16 @@ fn add_recursive(
                 stats.exhausted = true;
                 break;
             }
-            stats.evaluated += 1;
+            stats.count(Stage::Recursive);
             let mut trial = current.clone();
             trial.push(candidate.clone());
             match evaluate(train, &trial, limits.solve) {
                 Ok(now) => {
                     let gain = count(now.positives()).saturating_sub(had_positives);
                     let negatives = count(now.negatives());
-                    if negatives > bias.max_false_positives {
+                    if now.violations() > 0 {
+                        stats.rejected_constraints += 1;
+                    } else if negatives > bias.max_false_positives {
                         stats.rejected_false_positives += 1;
                     } else if gain < bias.min_support {
                         stats.rejected_support += 1;
@@ -220,6 +255,7 @@ fn prune(
     let count = |list: &[bool]| list.iter().filter(|&&c| c).count();
     let texts =
         |list: &[LearnedClause]| -> Vec<Clause> { list.iter().map(|l| l.clause.clone()).collect() };
+    stats.count(Stage::Whole);
     let whole = evaluate(train, &texts(hypothesis), limits.solve)?;
     let mut at = 0;
     while at < hypothesis.len() && hypothesis.len() > 1 {
@@ -231,9 +267,9 @@ fn prune(
         }
         let mut rest = texts(hypothesis);
         rest.remove(at);
-        stats.evaluated += 1;
+        stats.count(Stage::Pruning);
         match evaluate(train, &rest, limits.solve) {
-            Ok(now) if now.positives() == whole.positives() => {
+            Ok(now) if now.positives() == whole.positives() && now.violations() == 0 => {
                 hypothesis.remove(at);
             }
             Ok(_) => at += 1,
@@ -249,7 +285,7 @@ fn prune(
     }
     let (mut before_positives, mut before_negatives) = (0, 0);
     for upto in 1..=hypothesis.len() {
-        stats.evaluated += 1;
+        stats.count(Stage::Rescoring);
         let now = evaluate(train, &texts(&hypothesis[..upto]), limits.solve)?;
         let (positives, negatives) = (count(now.positives()), count(now.negatives()));
         hypothesis[upto - 1].positives = positives.saturating_sub(before_positives);
@@ -290,12 +326,47 @@ fn cover(kept: &[Candidate], positives: usize) -> Vec<usize> {
     }
 }
 
+/// SHA-256 of the background facts in their canonical order, one per line.
+fn background_digest(dataset: &Dataset) -> String {
+    let mut hasher = Sha256::new();
+    for fact in dataset.background() {
+        hasher.update(fact.as_str().as_bytes());
+        hasher.update(b"\n");
+    }
+    crate::bias::hex(&hasher.finalize())
+}
+
 fn check_dataset(dataset: &Dataset, bias: &Bias) -> Result<(), LearnError> {
     let target = &bias.target;
+    if target.pred == crate::dataset::VIOLATION
+        || bias
+            .body
+            .iter()
+            .any(|b| b.pred == crate::dataset::VIOLATION)
+    {
+        return Err(LearnError::Constraint(format!(
+            "`{}` is the constraints' predicate and cannot be the target or a body predicate",
+            crate::dataset::VIOLATION
+        )));
+    }
+    if dataset
+        .background()
+        .iter()
+        .any(|f| f.pred() == crate::dataset::VIOLATION)
+    {
+        return Err(LearnError::Constraint(
+            "the background has a `violation` fact, so every hypothesis would violate".to_owned(),
+        ));
+    }
     if dataset.background().iter().any(|f| f.pred() == target.pred) {
         return Err(LearnError::TargetDefined(target.pred.clone()));
     }
-    for example in dataset.positives().iter().chain(dataset.negatives()) {
+    for example in dataset
+        .positives()
+        .iter()
+        .chain(dataset.negatives())
+        .chain(dataset.unknowns())
+    {
         let atom = example.atom();
         if atom.pred() != target.pred || atom.atom().args.len() != target.arity {
             return Err(LearnError::ExampleNotTarget(atom.as_str().to_owned()));
@@ -341,7 +412,8 @@ pub(crate) fn split(dataset: &Dataset, one_in: usize) -> Result<(Dataset, Datase
             dataset.background().to_vec(),
             pick(dataset.positives()),
             pick(dataset.negatives()),
-        )
+        )?
+        .with_constraints(dataset.constraints().to_vec())
     };
     Ok((part(false)?, part(true)?))
 }
@@ -456,6 +528,44 @@ impl Generator<'_> {
         }
     }
 
+    /// Whether a body is one the search may propose: every head variable and every variable of a
+    /// negated literal is bound by a positive literal (the evaluator would refuse it otherwise), and,
+    /// when the bias asks, the literals are linked to the head.
+    fn admissible(&self, head: usize, chosen: &[Literal]) -> bool {
+        let bound = |v: usize| {
+            chosen
+                .iter()
+                .any(|((_, negated), args)| !negated && args.contains(&v))
+        };
+        (0..head).all(bound)
+            && chosen
+                .iter()
+                .all(|((_, negated), args)| !negated || args.iter().all(|&v| bound(v)))
+            && (!self.bias.linked || linked(head, chosen))
+    }
+
+    /// Whether some body literal can be left out without changing what the clause means: the whole
+    /// body maps into the rest by a renaming of its own variables (the head's stay), so the two
+    /// clauses derive the same atoms from any facts.
+    ///
+    /// The rest need not be a candidate itself. When a body maps into a proper part of itself, it
+    /// maps onto a smallest such part (its core), and the core is safe and linked whenever the body
+    /// is: the head's variables stay, a negated literal's variables are the images of bound ones, and
+    /// every literal stays connected through the images. So the core is generated, and it is the
+    /// clause that is kept.
+    fn has_redundant_literal(&self, chosen: &[Literal]) -> bool {
+        let head = self.bias.target.arity;
+        (0..chosen.len()).any(|k| {
+            let rest: Vec<Literal> = chosen
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != k)
+                .map(|(_, l)| l.clone())
+                .collect();
+            maps_into(head, chosen, &rest)
+        })
+    }
+
     /// The name and arity of predicate number `p`: a body predicate, or the target.
     fn predicate(&self, p: usize) -> (&str, usize) {
         match self.bias.body.get(p) {
@@ -475,19 +585,8 @@ impl Generator<'_> {
                 return;
             }
         }
-        let positive: BTreeSet<usize> = chosen
-            .iter()
-            .filter(|((_, negated), _)| !negated)
-            .flat_map(|(_, args)| args.iter().copied())
-            .collect();
         let head = self.bias.target.arity;
-        let bound = |v: usize| positive.contains(&v);
-        if !(0..head).all(bound)
-            || chosen
-                .iter()
-                .any(|((_, negated), args)| *negated && !args.iter().all(|&v| bound(v)))
-            || (self.bias.linked && !linked(head, chosen))
-        {
+        if !self.admissible(head, chosen) || self.has_redundant_literal(chosen) {
             return;
         }
         let text = self.canonical(head, chosen);
@@ -669,4 +768,37 @@ fn sources(dataset: &Dataset) -> Vec<(String, usize, usize)> {
     by.into_iter()
         .map(|(label, (p, n))| (label, p, n))
         .collect()
+}
+
+/// Whether every literal of `from` can be sent onto a literal of `into` of the same predicate and
+/// sign by one renaming of the variables at or above `head` (the first `head` stay as they are).
+fn maps_into(head: usize, from: &[Literal], into: &[Literal]) -> bool {
+    fn go(i: usize, from: &[Literal], into: &[Literal], map: &mut Vec<(usize, usize)>) -> bool {
+        let Some((key, args)) = from.get(i) else {
+            return true;
+        };
+        'target: for (other_key, other_args) in into {
+            if other_key != key || other_args.len() != args.len() {
+                continue;
+            }
+            let mark = map.len();
+            for (&a, &b) in args.iter().zip(other_args) {
+                match map.iter().find(|(from_var, _)| *from_var == a) {
+                    Some(&(_, to)) if to != b => {
+                        map.truncate(mark);
+                        continue 'target;
+                    }
+                    Some(_) => {}
+                    None => map.push((a, b)),
+                }
+            }
+            if go(i + 1, from, into, map) {
+                return true;
+            }
+            map.truncate(mark);
+        }
+        false
+    }
+    let mut map: Vec<(usize, usize)> = (0..head).map(|v| (v, v)).collect();
+    go(0, from, into, &mut map)
 }

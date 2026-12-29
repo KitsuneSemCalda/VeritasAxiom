@@ -19,15 +19,27 @@ pub use bias::{
     MAX_BODY_PREDICATES, MAX_RECURSIVE_CLAUSES, MAX_VARS, SearchLimits,
 };
 pub use clause::{Clause, MAX_CLAUSE_BYTES};
-pub use dataset::{Dataset, DatasetVersion, Example, MAX_BACKGROUND, MAX_EXAMPLES, MAX_JSON_BYTES};
+pub use dataset::{
+    DATASET_FIELDS, Dataset, DatasetVersion, EXAMPLE_FIELDS, Example, MAX_BACKGROUND,
+    MAX_CONSTRAINTS, MAX_EXAMPLES, MAX_JSON_BYTES, META_FIELDS, Meta, Origin, Provenance, Review,
+    VIOLATION,
+};
 pub use error::LearnError;
 pub use eval::{Coverage, MAX_CLAUSES, Metrics, Ratio, evaluate};
 pub use fact::{Fact, Label, MAX_FACT_BYTES, MAX_LABEL_CHARS};
-pub use report::{Budget, LearnedClause, Report, SearchStats};
+pub use report::{
+    Budget, HOLDOUT_MIN_PER_CLASS, HoldoutReading, LearnedClause, Report, SearchStats, Stages,
+};
 pub use search::learn;
 
 #[cfg(test)]
+mod constraints_tests;
+#[cfg(test)]
 mod eval_tests;
+#[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
+mod provenance_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

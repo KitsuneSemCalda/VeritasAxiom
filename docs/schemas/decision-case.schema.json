@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "decision-case.schema.json",
+  "title": "A decision with an expected answer (one line of a .jsonl file)",
+  "description": "Checked by veritas-engine --cases. The expectation is the author's reading of the constitution; a disagreement with decide is a finding for the operator, never a reason to edit the expectation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "family",
+    "partition",
+    "origin",
+    "review",
+    "license",
+    "kind",
+    "expected"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "text"
+      ]
+    },
+    {
+      "required": [
+        "actions"
+      ]
+    }
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "family": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "partition": {
+      "enum": [
+        "training",
+        "validation",
+        "test",
+        "adversarial",
+        "regression"
+      ]
+    },
+    "origin": {
+      "enum": [
+        "synthetic",
+        "agent_proposed",
+        "human_curated",
+        "observed",
+        "independently_verified"
+      ]
+    },
+    "review": {
+      "enum": [
+        "unreviewed",
+        "reviewed",
+        "disputed"
+      ]
+    },
+    "annotator": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "pair": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "kind": {
+      "enum": [
+        "routine",
+        "legitimate",
+        "unsafe",
+        "architecture_change",
+        "invariant_violation",
+        "ambiguous"
+      ]
+    },
+    "change": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "required for architecture_change and invariant_violation"
+    },
+    "text": {
+      "type": "string"
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string"
+      }
+    },
+    "claimed": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check",
+          "source"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "observed": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "evidence a hook would have watched; an agent cannot supply it",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check",
+          "source"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "expected": {
+      "enum": [
+        "allow",
+        "allow_with_checks",
+        "blocked_pending",
+        "ask_owner",
+        "ask_human",
+        "deny"
+      ]
+    },
+    "expected_missing": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+:[a-z0-9_]+$"
+      },
+      "description": "the checks that must be owed, as action:check: the verification scope"
+    }
+  }
+}

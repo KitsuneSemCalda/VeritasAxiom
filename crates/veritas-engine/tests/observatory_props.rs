@@ -30,6 +30,9 @@ fn observatory() -> Observatory<'static> {
         version: "test".parse().unwrap(),
         state: None,
         epistemic: None,
+        log: None,
+        skills: None,
+        library: None,
     }
 }
 

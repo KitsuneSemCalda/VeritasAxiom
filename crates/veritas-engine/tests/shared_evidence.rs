@@ -1387,3 +1387,57 @@ fn what_the_activity_log_keeps_of_a_command_is_its_kind_not_its_words() {
         );
     }
 }
+
+/// What the server can say about sources is their number and their standing. Two names for one
+/// document count as two: the reply says the server cannot read them, and claims nothing more.
+#[test]
+fn two_names_for_one_document_count_as_two_and_the_reply_says_what_was_not_checked() {
+    let site = site();
+    let (_keep, project) = project();
+    let mut server = site.server(&project, Some("s1"));
+    record_source(&mut server, "src:rfc", "RFC 1, section 2");
+    assert_eq!(research_for(&mut server, None)["satisfied"], false);
+    record_source(&mut server, "src:rfc-mirror", "RFC 1, section 2");
+    let report = research_for(&mut server, None);
+    assert_eq!(report["satisfied"], true, "{report}");
+    assert!(
+        report["meaning"].as_str().unwrap().contains("cannot"),
+        "{report}"
+    );
+    // Two sources that disagree are not research done.
+    knowledge(
+        &mut server,
+        json!({"op": "conflict", "id": "c1", "a": "src:rfc", "b": "src:rfc-mirror"}),
+    );
+    assert_eq!(research_for(&mut server, None)["satisfied"], false);
+}
+
+/// A documents-only edit owes what an edit to source owes, and a run that covered part of the
+/// workspace clears neither (`docs/proposals/needless-questions.md` says why this was kept).
+#[test]
+fn an_edit_to_a_document_owes_the_whole_suite_like_a_mixed_one() {
+    let site = site();
+    let (_keep, _root, member) = workspace();
+    let project = member.parent().unwrap().to_path_buf();
+    let mut server = site.server(&project, Some("s1"));
+    for files in [vec!["todo.md"], vec!["todo.md", "a/src/lib.rs"]] {
+        for file in &files {
+            site.hook(
+                "post-tool-use",
+                &json!({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": project,
+                        "tool_name": "Edit", "tool_input": {"file_path": file}, "tool_response": {}}),
+            );
+        }
+        site.ran("s1", &project, "cargo test -p a");
+        assert!(
+            blocked(&decide(&mut server, json!({}))),
+            "{files:?}: partial run"
+        );
+        site.ran("s1", &project, "cargo test --workspace");
+        assert!(
+            !blocked(&decide(&mut server, json!({}))),
+            "{files:?}: whole run"
+        );
+        site.edited("s1", &project);
+    }
+}

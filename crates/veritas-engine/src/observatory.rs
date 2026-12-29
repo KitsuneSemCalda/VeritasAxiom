@@ -30,6 +30,8 @@ use veritas_infer::Model;
 
 use crate::store::Store;
 
+mod trace;
+
 const INDEX: &str = include_str!("observatory/index.html");
 const SCRIPT: &str = include_str!("observatory/app.js");
 const STYLE: &str = include_str!("observatory/app.css");
@@ -54,6 +56,12 @@ pub struct Observatory<'a> {
     pub state: Option<PathBuf>,
     /// The epistemic ledger's directory.
     pub epistemic: Option<PathBuf>,
+    /// The activity log's directory.
+    pub log: Option<PathBuf>,
+    /// The operator's skills.
+    pub skills: Option<PathBuf>,
+    /// The knowledge library.
+    pub library: Option<PathBuf>,
 }
 
 /// One answer.
@@ -228,6 +236,15 @@ impl Observatory<'_> {
             }
             "api/profiles" => Reply::json(&self.profiles()),
             "api/promotions" => Reply::json(&self.promotions()),
+            "api/timeline" => Reply::json(&self.timeline(&head.query)),
+            "api/decision" => match param(&head.query, "id") {
+                Some(id) if trace::decision_id_ok(&id) => Reply::json(&self.decision(&id)),
+                _ => Reply::refuse(400),
+            },
+            "api/inventory" => Reply::json(&self.inventory(&head.query)),
+            "api/health" => Reply::json(&self.health()),
+            "api/interventions" => Reply::json(&self.interventions()),
+            "api/replays" => Reply::json(&self.replays()),
             "api/learned" => Reply::json(&self.learned()),
             _ => Reply::refuse(404),
         }
@@ -384,7 +401,16 @@ impl Observatory<'_> {
                 _ => json!({"found": false}),
             });
         }
-        json!({"shown": entries.len(), "decisions": entries, "entities": seen})
+        // The id is not in the line: it is the line's hash, and what opens the decision's own page.
+        let decisions: Vec<Json> = entries
+            .iter()
+            .map(|e| {
+                let mut shown = serde_json::to_value(e).unwrap_or_default();
+                shown["id"] = json!(e.id());
+                shown
+            })
+            .collect();
+        json!({"shown": entries.len(), "decisions": decisions, "entities": seen})
     }
 
     fn registry(&self) -> Result<crate::capability::Registry, String> {

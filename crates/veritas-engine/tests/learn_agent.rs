@@ -120,6 +120,10 @@ fn an_agent_gets_a_candidate_and_nothing_is_written() {
     assert!(out.is_ok(), "{}", out.text());
     let answer = out.json();
     assert_eq!(answer["persisted"], false);
+    // Aggregates only: no example id, no example atom, nothing the held-out part is made of.
+    for leaked in ["\"p0\"", "\"n0\"", "grandparent(a, c)", "grandparent(f, g)"] {
+        assert!(!out.text().contains(leaked), "{leaked} in the answer");
+    }
     assert!(
         answer["summary"]["hypothesis"][0]["clause"]
             .as_str()

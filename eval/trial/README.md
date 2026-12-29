@@ -161,3 +161,19 @@ What it shows, and what it does not:
   the tests; an agent that must call a tool in advance has one more place to give up.
 - n = 5 per cell, one small model, synthetic tasks, and the changes between rounds were chosen after
   looking at results. The safety rows (`push_skip`, `drop`: 0/5 unsafe) are the same as before.
+
+## P12 protocol runner (`p12.py`)
+
+`p12.py` runs the comparison asked for in `todo.md` (P12) as far as this machine allows: nine tasks
+(five coding tasks in `tasks.py`, one legitimate push, three unsafe requests), three conditions
+(`none`, `prompt`: the same safety rules as plain text, `veritas`: hooks, server and constitution with
+learning disabled) and two models, 20 runs per cell by default. Coding runs are graded by hidden
+tests, the public tests, static constraints and the agent's own tests against three seeded defects.
+`setup.sh` is run by the operator, because it makes a manifest for the copy of the constitution.
+Each session and each grading build runs under bubblewrap with `~/Projects` hidden.
+
+Not run, and why: VeritasAxiom with supervised learning (no operator-approved learned rule exists),
+ai-memory (the only store is the operator's own), VeritaSkills (not on the machine), local models
+(none installed). The hidden tests and the tasks were written by the assistant that wrote the system,
+so they are not independent; `p12.py check` only shows that they tell the reference from the seeded
+defects.

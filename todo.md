@@ -332,9 +332,9 @@ transport; IO sits in `store`, `evidence`, `capability`, `install`, `decisions`,
   unsupported operations and interception gaps. Record what a generic MCP client can enforce.
   Ask or block on unknown intercepted actions. Flag missing interception or unsupported
   semantics explicitly. Recheck the missing exit status on Codex 0.175.0 against each client tested.
-  Open 2026-12-27: Codex 0.180.0 measured on Linux with `codex exec`, resume included
-  (`docs/maturity/codex-check.md`). Not run: accept and decline on 0.180.0, the interactive TUI,
-  macOS and Windows, other versions.
+  Open 2026-12-28: Codex 0.180.0 measured on Linux with `codex exec`, resume included, and with an
+  app-server client for accept, decline, cancel and `approve: false` (`docs/maturity/codex-check.md`).
+  Not run: the interactive TUI, macOS and Windows, other versions.
 - [x] Trace write authority over the constitution, manifest, hook configuration, ledger,
   evidence, approved library, capability registry and candidate reports. Test the boundary
   between agent and operator on disposable copies. Identify protections requiring filesystem
@@ -1242,7 +1242,11 @@ and offline replay leave ordinary governance intact.
   current, equivalent evidence with a fresh run. Change the scope or risk and verify that
   earlier approvals never authorize a different operation.
   Partly done 2026-12-27: `--interventions` counts required approvals, checks and unlisted questions
-  apart, with repeats. Tokens, wrong skills and what the person answered are not recorded.
+  apart, with repeats; since 2026-12-28 it also counts, per kind of stop, whether the call ran
+  afterwards, nothing was seen, or no link exists (the nearest the record gets to the answer).
+  Not recorded, and why: tokens (hooks are not told them; reading the client's transcript would put
+  conversation text in the record) and wrong skills (they need the skill that actually helped, which
+  only a reviewed outcome gives).
 
 - [ ] **11. Measure autonomy and safety together.**
   Extend the [evaluation protocol](docs/design/evaluation.md) from item 7 (P12).
@@ -1418,13 +1422,15 @@ Observatory leaves decisions unchanged.
   cargo test --workspace --no-fail-fast
   ```
 
-- [ ] Verify [CI](.github/workflows/ci.yml) on Linux and Windows (macOS removed by the owner, 2026-12-27), required Linux
+- [x] Verify [CI](.github/workflows/ci.yml) on Linux and Windows (macOS removed by the owner, 2026-12-27), required Linux
   tools (`VERITAS_REQUIRE_TOOLS=1`), cargo-deny, [secret scanning](.github/workflows/secret-scan.yml)
   and [fuzz targets](.github/workflows/fuzz.yml). Run the constitution check, classifier
   evaluation, inference and learning benchmarks and risk-based mutation tests. Preserve
   unit, property, differential, serialization, adversarial, recovery and real-binary tests.
   Retain failing cases as regressions. Explain any generator correction.
-  Open 2026-12-27: this tree has not been pushed. Last green run on `main`: 51973104669.
+  Closed 2026-12-28 at `dec41efcc` (pull request 8): ci 52166116904 (deny, check on Linux and Windows), fuzz
+  52166116889 and secret scan 52166116905, all green. Numbers from the constitution check, classifier
+  evaluation, benchmarks and mutation runs are in `docs/maturity/baseline.md`.
 - [x] Publish the increment records with confirmed and refuted findings, changes by component,
   rationale, tests added and executed, before/after measurements, independent learning
   results, regressions, remaining risks, limitations and decisions awaiting operator approval.

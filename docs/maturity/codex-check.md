@@ -143,3 +143,32 @@ configuration was regenerated before any run). Hook trust was bypassed. One run 
 
 Not measured on 0.180.0: a person or client accepting or declining the form, the interactive TUI, the
 hook trust flow, macOS and Windows.
+
+## Follow-up: approve and decline on Codex CLI 0.180.0 (2026-12-28)
+
+Linux, the account's default model, the release binary of this tree, the temporary `CODEX_HOME` of
+`eval/trial/setup.sh`, hooks trusted in that home's own `config.toml` only. A client written for the
+purpose (`eval/codex-appserver/`) drove `codex app-server` over stdio, with `approvalPolicy: on-request`
+and a `read-only` sandbox. Each case was one turn asking the agent to run `sh ./probe.sh`, an unlisted
+script that prints a marker and writes nothing. One run per case.
+
+| Client's answer to the form | The hook | The command |
+|---|---|---|
+| `accept`, `approve: true` | allowed | ran once, marker in the output |
+| `accept`, `approve: false` | "The person declined", blocked | did not run |
+| `decline` | "The person declined", blocked | did not run |
+| `cancel` | "The question was closed without an answer", blocked | did not run |
+| `accept`, `approve: true`, client does not declare form support | the form was still delivered; allowed | ran once |
+| `accept`, `approve: true`, thread policy `never` | **no form reached the client**; blocked as declined | did not run |
+
+The last row matters for anybody driving Codex non-interactively: with `approvalPolicy: never` Codex
+refuses the hook's question itself, so every unlisted call is blocked, whoever is on the other end.
+That fails closed, and it explains why `decide` (named `mcp__veritas_engine__decide` by Codex, not in
+the list) cannot be called in `codex exec`. The form's text names the command, the reason and the
+session id, and the approval covers only that call.
+
+Not measured: the interactive TUI with a person, other versions, macOS and Windows, concurrent
+approvals, `apply_patch` and MCP calls under this client. One run per case gives no estimate of
+variation; the model also did what it was asked in every case, so nothing here says what it does when
+the call is refused beyond reporting it.
+

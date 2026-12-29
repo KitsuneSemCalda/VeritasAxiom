@@ -85,6 +85,9 @@ pub fn report(entries: &[Entry], links: &BTreeMap<String, Link>) -> Json {
         - by_call.len();
     calls.extend(by_call.into_values());
     let mut by_kind = BTreeMap::<&str, usize>::new();
+    // What happened after each kind of stop: the call ran, nothing was seen, or no link exists.
+    // That is the nearest the record gets to the person's answer, and not the answer.
+    let mut after = BTreeMap::<&str, [usize; 3]>::new();
     let (mut tools, mut shapes, mut reasons) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let mut seen = BTreeSet::new();
     let (mut repeats, mut ran, mut nothing_seen, mut unlinked) = (0, 0, 0, 0);
@@ -110,6 +113,12 @@ pub fn report(entries: &[Entry], links: &BTreeMap<String, Link>) -> Json {
             "only_not_in_the_lists"
         };
         *by_kind.entry(kind).or_default() += 1;
+        let slot = match links.get(&entry.id()) {
+            Some(Link::Matched(_)) => 0,
+            Some(Link::NoOutcome) => 1,
+            _ => 2,
+        };
+        after.entry(kind).or_default()[slot] += 1;
         if kind != "only_not_in_the_lists" {
             continue;
         }
@@ -135,6 +144,11 @@ pub fn report(entries: &[Entry], links: &BTreeMap<String, Link>) -> Json {
         }
     }
     let of = |kind: &str| by_kind.get(kind).copied().unwrap_or(0);
+    let afterwards = |kind: &str| {
+        let [ran, nothing_seen, cannot_be_linked] = after.get(kind).copied().unwrap_or_default();
+        json!({"ran_afterwards": ran, "nothing_seen_afterwards": nothing_seen,
+               "cannot_be_linked": cannot_be_linked})
+    };
     json!({
         "calls": calls.len(),
         "judged_again_by_a_second_hook": judged_twice,
@@ -143,6 +157,11 @@ pub fn report(entries: &[Entry], links: &BTreeMap<String, Link>) -> Json {
         "stopped": stopped,
         "required_approval": of("required_approval"),
         "check_the_agent_can_meet": of("check_the_agent_can_meet"),
+        "afterwards": {
+            "required_approval": afterwards("required_approval"),
+            "check_the_agent_can_meet": afterwards("check_the_agent_can_meet"),
+            "only_not_in_the_lists": afterwards("only_not_in_the_lists"),
+        },
         "only_not_in_the_lists": {
             "total": of("only_not_in_the_lists"),
             "same_tool_and_shape_again_in_the_session": repeats,
@@ -240,5 +259,31 @@ mod tests {
             unlisted["by_reason"],
             json!([{"name": "program", "times": 2}])
         );
+    }
+
+    #[test]
+    fn what_happened_after_a_stop_is_counted_for_every_kind_of_stop() {
+        let entries = vec![
+            entry(1, "ask_human", &[("delete_data", "ask_human")], Some("a")),
+            entry(2, "ask_human", &[("delete_data", "ask_human")], Some("b")),
+            entry(3, "blocked_pending", &[("push", "blocked_pending")], None),
+            entry(4, "ask_human", &[("unlisted", "ask_human")], Some("c")),
+        ];
+        let outcomes: Vec<_> = ["a", "c"]
+            .iter()
+            .map(|cid| crate::feedback::Outcome {
+                at: 9,
+                cid: (*cid).into(),
+                tool: "Bash".into(),
+                ran: "succeeded".into(),
+            })
+            .collect();
+        let r = report(&entries, &crate::feedback::link(&entries, &outcomes));
+        let after = &r["afterwards"];
+        // `b` has an id and no outcome; the call without an id cannot be linked at all.
+        assert_eq!(after["required_approval"]["ran_afterwards"], 1);
+        assert_eq!(after["required_approval"]["nothing_seen_afterwards"], 1);
+        assert_eq!(after["check_the_agent_can_meet"]["cannot_be_linked"], 1);
+        assert_eq!(after["only_not_in_the_lists"]["ran_afterwards"], 1);
     }
 }

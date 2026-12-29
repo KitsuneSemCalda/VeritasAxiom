@@ -57,3 +57,6 @@ evals/.cache/
 # unreviewed text and the index is a cache, so neither is committed by a wide `git add`.
 /library/pending/
 /library/.index/
+
+# cargo-mutants output
+/mutants.out/
